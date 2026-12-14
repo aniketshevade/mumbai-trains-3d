@@ -9,6 +9,29 @@
   const CAR_M = { rail: 20.5, metro: 22 };
   const CARS = { WR: 12, CR: 12, HB: 12, TH: 12, PT: 12, M1: 4, M2A: 6, M2B: 6, M3: 8, M7: 6, NM1: 3 };
   const UNDERGROUND = new Set(['M3']);
+  // Rake liveries, colours from the reference sheets. The timetable does not say which rake works a service,
+  // so non-AC locals get a livery picked from the train number: illustrative, not a record.
+  const LIVERY = {
+    siemens:    { body: '#F5F5F5', band: '#2E1437', door: '#2E1437', roof: '#C0C0C0', cab: '#F9A825' },
+    bombardier: { body: '#F5F5F5', band: '#7C1D24', door: '#7C1D24', roof: '#C0C0C0', cab: '#F9A825' },
+    medha:      { body: '#EBD9A6', band: '#7C1D24', door: '#7C1D24', roof: '#9AA0A6', cab: '#EBD9A6', tall: true },
+    ac:         { body: '#C0C0C0', band: '#0D47A1', door: '#0D47A1', roof: '#B0B5BB', cab: '#1D2530', stripe: '#D32F2F', glass: '#1C2F4A' },
+    m1:         { body: '#B0BEC5', band: '#004B87', door: '#00A3E0', roof: '#CFD6DA', cab: '#004B87' },
+    beml:       { body: '#F9A825', band: '#F9A825', door: '#E08E0B', roof: '#CFD3D6', cab: '#F9A825', stripe: '#D32F2F' },
+    m3:         { body: '#B0BEC5', band: '#009688', door: '#009688', roof: '#CFD6DA', cab: '#00796B' },
+    nm1:        { body: '#B0BEC5', band: '#77248B', door: '#77248B', roof: '#CFD6DA', cab: '#77248B' },
+  };
+  function liveryOf(tr) {
+    const id = tr[0];
+    if (id === 'M1') return LIVERY.m1;
+    if (id === 'M2A' || id === 'M2B' || id === 'M7') return LIVERY.beml;
+    if (id === 'M3') return LIVERY.m3;
+    if (id === 'NM1') return LIVERY.nm1;
+    if (tr[6] & 2) return LIVERY.ac;
+    const h = [...String(tr[2] || tr[5])].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7) % 10;
+    if (id === 'WR') return h < 6 ? LIVERY.siemens : LIVERY.bombardier;
+    return h < 5 ? LIVERY.siemens : h < 8 ? LIVERY.bombardier : LIVERY.medha;
+  }
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const $ = (id) => document.getElementById(id);
 
@@ -140,7 +163,7 @@
       const carKm = (lenKm - gapKm * (nCars - 1)) / nCars;
       const under = UNDERGROUND.has(tr[0]) ? 1 : 0;
       const detail = zoom >= 13.4;
-      const ac = (tr[6] & 2) !== 0;
+      const lv = liveryOf(tr), doors = zoom >= 15.3, glass = lv.glass || '#232A33';
       let slice = null;                                  // centreline of the current car, sliced once
       const part = (w, z0, z1, color, pts = slice) => feats.push({ type: 'Feature',
         properties: { key, color, b: z0 * h, h: z1 * h, under },
@@ -150,16 +173,26 @@
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
         slice = cut(k0, k1);
         if (!detail) { part(1, 0, 1, line.color); continue; }
-        // rake: undercarriage, livery band in the line colour, window band, white upper body, grey roof
-        part(0.78, 0, 0.2, '#2d3137');
-        part(1, 0.2, 0.5, line.color);
-        part(1, 0.5, 0.75, ac ? '#24405e' : '#28313b');
-        part(1, 0.75, 0.9, ac ? '#eaf1f8' : '#f2f3f5');
-        part(0.8, 0.9, 1, '#b4bac2');
-        // driving cabs at both ends of the rake: dark windscreen face
-        const face = Math.min(carKm * 0.07, 0.0025);
-        if (c === 0) part(1.02, 0.5, 0.86, '#161a1f', cut(k1 - dir * face, k1));
-        if (c === nCars - 1) part(1.02, 0.5, 0.86, '#161a1f', cut(k0, k0 + dir * face));
+        // car body: undercarriage, livery band, (stripe), window band, upper body, roof
+        const top = lv.tall ? 0.55 : 0.47;
+        part(0.78, 0, 0.18, '#2D3137');
+        part(1, 0.18, top, lv.band);
+        if (lv.stripe) part(1.01, top - 0.05, top, lv.stripe);
+        part(1, top, 0.74, glass);
+        part(1, 0.74, 0.9, lv.body);
+        part(0.82, 0.9, 1, lv.roof);
+        // doors: four per side, in the door colour, over the window band
+        if (doors) for (const f of [0.13, 0.38, 0.62, 0.87]) {
+          const m = k0 + (k1 - k0) * f, half = 0.0007;
+          part(1.015, 0.18, 0.86, lv.door, cut(m - half, m + half));
+        }
+        // driving cabs at both ends of the rake: cab-colour nose with a dark windscreen
+        const nose = Math.min(carKm * 0.14, 0.0032), wind = Math.min(carKm * 0.05, 0.0009);
+        for (const [end, sgn] of [[c === 0 ? k1 : null, -1], [c === nCars - 1 ? k0 : null, 1]]) {
+          if (end === null) continue;
+          part(1.01, 0.18, 0.9, lv.cab, cut(end + sgn * dir * nose, end));
+          part(1.02, 0.5, 0.8, '#14181D', cut(end + sgn * dir * wind, end));
+        }
       }
     }
     return { bodies: { type: 'FeatureCollection', features: feats }, heads: { type: 'FeatureCollection', features: heads } };
@@ -186,6 +219,7 @@
     const z = map.getZoom();
     let every = reduceMotion ? 1000 : z >= 13 ? 50 : z >= 11 ? 120 : 250;
     if (map.isMoving()) every = Math.max(every, 160);
+    if (follow && !reduceMotion) every = 0;          // chase camera: redraw every screen frame
     if (ts - lastFrame < every) return;
     lastFrame = ts;
     draw();
@@ -200,10 +234,29 @@
     const { bodies, heads } = trainFeatures(running, z, b);
     map.getSource('bodies').setData(bodies);
     map.getSource('heads').setData(heads);
-    if (selTrain && follow) {
+    if (selTrain && follow && !map.isEasing()) {
       const r = running.find((x) => x.key === selTrain);
-      if (r) map.setCenter(shapePoint(net.shapes[tpls[trips[r.ti][4]][3]], r.loc.km));
+      if (r) chase(r, false);
     }
+  }
+
+  /* ---------- chase camera: behind the followed train, turning with the track ---------- */
+  let camBearing = null;
+  function chaseView(r) {
+    const tp = tpls[trips[r.ti][4]], sh = net.shapes[tp[3]];
+    const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
+    const a = shapePoint(sh, r.loc.km - dir * 0.05), b = shapePoint(sh, r.loc.km + dir * 0.01);
+    const bearing = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI;
+    return { center: shapePoint(sh, r.loc.km - dir * 0.04), bearing };
+  }
+  function chase(r, ease) {
+    const v = chaseView(r);
+    if (ease || camBearing === null) camBearing = v.bearing;
+    else camBearing += ((((v.bearing - camBearing) % 360) + 540) % 360 - 180) * 0.08;   // smooth turns
+    if (ease) {
+      const opts = { center: v.center, bearing: v.bearing, pitch: 68, zoom: Math.max(map.getZoom(), 18.5) };
+      reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 1400 });
+    } else map.jumpTo({ center: v.center, bearing: camBearing });
   }
 
   /* ---------- panel ---------- */
@@ -504,7 +557,7 @@
     map = new maplibregl.Map({
       container: 'map', style: 'https://tiles.openfreemap.org/styles/positron',
       center: mobile ? [72.93, 19.08] : [72.93, 19.1], zoom: mobile ? 9.6 : 10.3, pitch: mobile ? 30 : 45, bearing: -8,
-      minZoom: 8.6, maxZoom: 17.5, maxPitch: 70,
+      minZoom: 8.6, maxZoom: 19.5, maxPitch: 72,
       maxBounds: [[72.4, 18.55], [73.8, 19.95]],   // MMR only: no national boundaries come into view
       antialias: true,
       attributionControl: { compact: true, customAttribution: 'Timetables: TracksideTransport (rail), reclaim.city (metro)' },
@@ -624,7 +677,8 @@
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (selTrain || selStation !== null)) overview(); });
     $('follow').addEventListener('click', () => {
       follow = !follow; $('follow').setAttribute('aria-pressed', String(follow));
-      if (follow) { const r = running.find((x) => x.key === selTrain); if (r) moveTo(shapePoint(net.shapes[tpls[trips[r.ti][4]][3]], r.loc.km), Math.max(map.getZoom(), 14)); }
+      if (follow) { camBearing = null; const r = running.find((x) => x.key === selTrain); if (r) chase(r, true); }
+      else map.easeTo({ pitch: 45, bearing: -8, duration: reduceMotion ? 0 : 600 });
     });
     $('ld-btn').addEventListener('click', checkLd);
     $('ld-key').addEventListener('submit', (e) => {

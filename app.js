@@ -127,10 +127,11 @@
       const cars = CARS[tr[0]] || 6, carM = CAR_M[line.mode];
       const realLen = cars * carM / 1000;
       const lenKm = Math.max(realLen, lenPx * mpp / 1000);
-      const hw = Math.max(1.9, widthPx / 2 * mpp), h = Math.max(4.2, widthPx * 1.2 * mpp);
+      // half-width: pixel floor when zoomed out; close to a real 3.7 m car (tracks ~5 m apart) when zoomed in
+      const hw = Math.max(2.2, Math.min(widthPx / 2 * mpp, 2.5 + 9 * Math.max(0, 15 - zoom))), h = Math.max(4.4, hw * 2.3);
       const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
       // left-hand running: each train sits left of its direction of travel, fast trains one track further out
-      const shift = dir * hw * (tr[6] & 1 ? 3.4 : 1.15);
+      const shift = sh.t ? 0 : dir * hw * (tr[6] & 1 ? 3.4 : 1.15);   // shapes on real OSM tracks need no offset
       const nCars = zoom >= 14.2 ? cars : zoom >= 12.6 ? 3 : 1;
       const gapKm = nCars > 1 ? Math.max(0.0012, 1.4 * mpp / 1000) : 0;
       const carKm = (lenKm - gapKm * (nCars - 1)) / nCars;
@@ -440,9 +441,9 @@
       const w = (rail, metro) => ['interpolate', ['linear'], ['zoom'], 9, ['case', ['get', 'metro'], metro[0], rail[0]], 14, ['case', ['get', 'metro'], metro[1], rail[1]], 17, ['case', ['get', 'metro'], metro[2], rail[2]]];
       map.addLayer({ id: 'track-casing', type: 'line', source: 'tracks', filter: ['==', ['get', 'running'], true],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-width': w([3.2, 5.5, 5], [2.6, 4.5, 4.5]) } }, firstSymbol);
+        paint: { 'line-color': '#ffffff', 'line-width': w([3.2, 5.5, 5], [2.6, 4.5, 4.5]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 1, 15, 0] } }, firstSymbol);
       map.addLayer({ id: 'track', type: 'line', source: 'tracks', layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': ['get', 'color'], 'line-width': w([1.6, 3.2, 2.4], [1.3, 2.6, 2.2]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 14, 1, 17, 0.7] } }, firstSymbol);
+        paint: { 'line-color': ['get', 'color'], 'line-width': w([1.6, 3.2, 2.4], [1.3, 2.6, 2.2]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 1, 15.5, 0.45] } }, firstSymbol);
       map.addLayer({ id: 'track-static', type: 'line', source: 'tracks', layout: { 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-opacity': 0.75, 'line-width': w([1.4, 3, 4], [1.2, 2.4, 3.5]), 'line-dasharray': [2, 1.6] } }, firstSymbol);
 

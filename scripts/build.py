@@ -129,6 +129,136 @@ def smooth(pts, step=0.012, half=0.09):
     return res
 
 
+class RailGraph:
+    """OSM railway=rail ways as a graph, for putting each train pattern on real tracks."""
+    CELL = 60.0
+
+    def __init__(self):
+        data = json.load(gzip.open(os.path.join(RAW, 'rail_overpass.json.gz')))
+        self.xy, self.edges, self.adj = {}, [], collections.defaultdict(list)
+        self.grid = collections.defaultdict(list)
+        for w in data['elements']:
+            g = w.get('geometry')
+            if not g:
+                continue
+            tags = w.get('tags', {})
+            svc = tags.get('service')
+            mult = 1.0 if not svc else 1.6 if svc == 'crossover' else 8.0
+            if tags.get('usage') in ('industrial', 'freight') or 'Freight Corridor' in tags.get('name', ''):
+                mult = max(mult, 8.0)
+            keys = []
+            for p in g:
+                k = (round(p['lon'], 7), round(p['lat'], 7))
+                self.xy[k] = xy(*k)
+                keys.append(k)
+            for a, b in zip(keys, keys[1:]):
+                if a == b:
+                    continue
+                e = len(self.edges)
+                ax, ay = self.xy[a]; bx, by = self.xy[b]
+                self.edges.append((a, b, math.hypot(bx - ax, by - ay), mult, svc is None))
+                self.adj[a].append(e); self.adj[b].append(e)
+                for cx in range(int(min(ax, bx) // self.CELL), int(max(ax, bx) // self.CELL) + 1):
+                    for cy in range(int(min(ay, by) // self.CELL), int(max(ay, by) // self.CELL) + 1):
+                        self.grid[(cx, cy)].append(e)
+
+    def route(self, pts, corridor=40.0):
+        """Path over real tracks that follows a shape [(lon, lat, km)], preferring tracks on the left of the
+        corridor centre (Indian Railways run on the left). Returns [(lon, lat, km)] or None."""
+        sxy = [xy(lon, lat) for lon, lat, _ in pts]
+        cand = {}
+        for i in range(len(sxy) - 1):
+            (ax, ay), (bx, by) = sxy[i], sxy[i + 1]
+            for cx in range(int((min(ax, bx) - corridor) // self.CELL), int((max(ax, bx) + corridor) // self.CELL) + 1):
+                for cy in range(int((min(ay, by) - corridor) // self.CELL), int((max(ay, by) + corridor) // self.CELL) + 1):
+                    for e in self.grid.get((cx, cy), ()):
+                        a, b = self.edges[e][0], self.edges[e][1]
+                        mx = (self.xy[a][0] + self.xy[b][0]) / 2; my = (self.xy[a][1] + self.xy[b][1]) / 2
+                        t, d = seg_proj(mx, my, ax, ay, bx, by)
+                        if d <= corridor and (e not in cand or d < cand[e][0]):
+                            side = (bx - ax) * (my - ay) - (by - ay) * (mx - ax)
+                            cand[e] = (d, d if side >= 0 else -d, i)
+        if not cand:
+            return None
+        # local corridor centre per shape segment: median lateral offset of nearby main tracks
+        near = collections.defaultdict(list)
+        for e, (d, sd, i) in cand.items():
+            if self.edges[e][4] and d <= 30:
+                near[i].append(sd)
+        centre = {i: sorted(v)[len(v) // 2] for i, v in near.items()}
+        cost = {}
+        for e, (d, sd, i) in cand.items():
+            L, mult = self.edges[e][2], self.edges[e][3]
+            rel = sd - centre.get(i, 0.0)
+            cost[e] = L * mult * (1.0 + (1.2 if rel < -0.8 else 0.0)) + L * 0.004 * d
+
+        nodes = {n for e in cand for n in self.edges[e][:2]}
+
+        def pick(x0, y0):
+            best, bd = None, 1e18
+            for n in nodes:
+                d = math.hypot(self.xy[n][0] - x0, self.xy[n][1] - y0)
+                if d < bd:
+                    best, bd = n, d
+            return best if bd < 120 else None
+
+        a, b = pick(*sxy[0]), pick(*sxy[-1])
+        if a is None or b is None:
+            return None
+        dist, prev, pq = {a: 0.0}, {}, [(0.0, a)]
+        while pq:
+            d, u = heapq.heappop(pq)
+            if u == b:
+                break
+            if d > dist[u]:
+                continue
+            for e in self.adj[u]:
+                if e not in cost:
+                    continue
+                v = self.edges[e][1] if self.edges[e][0] == u else self.edges[e][0]
+                nd = d + cost[e]
+                if nd < dist.get(v, 1e18):
+                    dist[v], prev[v] = nd, u
+                    heapq.heappush(pq, (nd, v))
+        if b not in dist:
+            return None
+        path = [b]
+        while path[-1] != a:
+            path.append(prev[path[-1]])
+        path.reverse()
+        # reject detours: a real-track path should be about as long as the shape
+        out, km = [], 0.0
+        for j, n in enumerate(path):
+            if j:
+                km += math.dist(self.xy[n], self.xy[path[j - 1]]) / 1000
+            out.append((n[0], n[1], km))
+        span = pts[-1][2] - pts[0][2]
+        if span > 0 and not (0.9 * span < km < 1.12 * span + 0.3):
+            return None
+        return out
+
+
+def project_stops(shape_xy, stops_lonlat, orig_km):
+    """km along shape_xy [(x, y, km)] for each stop, in order, near the expected distance from the previous stop."""
+    out, prev_km, out_ok = [], None, 0.0
+    for (lon, lat), ok in zip(stops_lonlat, orig_km):
+        px, py = xy(lon, lat)
+        lo = -1e9 if prev_km is None else prev_km - 0.05
+        hi = 1e9 if prev_km is None else prev_km + (ok - out_ok) + 3.0
+        best = (1e18, prev_km or 0.0)
+        for i in range(len(shape_xy) - 1):
+            a, b = shape_xy[i], shape_xy[i + 1]
+            if b[2] < lo or a[2] > hi:
+                continue
+            t, d = seg_proj(px, py, a[0], a[1], b[0], b[1])
+            if d < best[0]:
+                best = (d, a[2] + t * (b[2] - a[2]))
+        km = max(best[1], prev_km) if prev_km is not None else best[1]
+        out.append(km)
+        prev_km, out_ok = km, ok
+    return out
+
+
 def calendar_row(c):
     return {'days': [int(c[d]) for d in DAYS], 'start': c['start_date'], 'end': c['end_date']}
 
@@ -150,11 +280,12 @@ class Out:
             s['lines'].append(line)
         return self.st_index[key]
 
-    def shape(self, line, pts_lonlat_km):
-        p = [(*xy(lon, lat), (lon, lat, km)) for lon, lat, km in smooth(pts_lonlat_km)]
-        s = simplify(p, 2.5)
-        self.shapes.append({'c': [[round(q[2][0], 5), round(q[2][1], 5)] for q in s],
-                            'd': [round(q[2][2], 3) for q in s]})
+    def shape(self, line, pts_lonlat_km, on_track=False):
+        src = pts_lonlat_km if on_track else smooth(pts_lonlat_km)
+        p = [(*xy(lon, lat), (lon, lat, km)) for lon, lat, km in src]
+        s = simplify(p, 1.2 if on_track else 2.5)
+        self.shapes.append({'c': [[round(q[2][0], 6), round(q[2][1], 6)] for q in s],
+                            'd': [round(q[2][2], 4) for q in s], 't': 1 if on_track else 0})
         self.shape_line.append(line)
         return len(self.shapes) - 1, [(q[0], q[1], q[2][2]) for q in s]
 
@@ -188,10 +319,16 @@ def suburban(o):
         raw_shapes[r['shape_id']].append((int(r['shape_pt_sequence']), float(r['shape_pt_lon']),
                                           float(r['shape_pt_lat']), float(r['shape_dist_traveled'])))
     shape_line = {t['shape_id']: ROUTE_LINE[t['route_id']] for t in trips}
-    shape_idx, shape_xy = {}, {}
+    shape_idx, shape_xy, disp_xy = {}, {}, {}
+    graph = RailGraph()
+    routed_n = 0
     for sid in sorted(raw_shapes):
-        shape_idx[sid], shape_xy[sid] = o.shape(shape_line.get(sid),
-                                                [(lon, lat, km) for _, lon, lat, km in sorted(raw_shapes[sid])])
+        pts = [(lon, lat, km) for _, lon, lat, km in sorted(raw_shapes[sid])]
+        shape_xy[sid] = [(*xy(lon, lat), km) for lon, lat, km in pts]      # source geometry, for fast/slow
+        routed = graph.route(pts)
+        routed_n += routed is not None
+        shape_idx[sid], disp_xy[sid] = o.shape(shape_line.get(sid), routed or pts, on_track=routed is not None)
+    print(f'suburban: {routed_n}/{len(raw_shapes)} shapes put on real OSM tracks')
 
     st = collections.defaultdict(list)
     for r in rd(RAW, 'stop_times.txt'):
@@ -239,7 +376,9 @@ def suburban(o):
         sidx = [o.station(c, stops[c]['stop_name'], float(stops[c]['stop_lon']), float(stops[c]['stop_lat']), line)
                 for c in codes]
         start = rows[0][2]
-        tpl = o.template(sidx, [r[2] - start for r in rows], [r[3] for r in rows], shape_idx[t['shape_id']])
+        kms = project_stops(disp_xy[t['shape_id']], [(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes],
+                            [r[3] for r in rows])
+        tpl = o.template(sidx, [r[2] - start for r in rows], kms, shape_idx[t['shape_id']])
         ac = 2 if t['route_id'] in AC_ROUTES else 0
         o.trips.append([line, o.service(t['service_id']), t['trip_short_name'], o.headsign(t['trip_headsign']),
                         tpl, start, fast | ac])
@@ -267,7 +406,8 @@ def metro(o):
             line['source'] = ('Operator headways, so train positions are approximate' if rid in approx
                               else 'Operator departure times')
         else:
-            line['note'] = line['source'] = 'Track only: the metro feed lists no service days for it.'
+            line['note'] = line['source'] = ('Suspended: services stopped in Sep 2025 for new trains and signalling; '
+                                             'the metro feed lists no service days.')
         o.lines.append(line)
 
     raw_shapes = collections.defaultdict(list)

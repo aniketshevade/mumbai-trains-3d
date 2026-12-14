@@ -23,7 +23,7 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 
 `data/network.json` and `data/trips.json` are a derived database of the above and are offered under the **Open Database License 1.0**. © OpenStreetMap contributors. The code (`index.html`, `app.js`, `style.css`, `scripts/`) is MIT.
 
-Changes from the sources: 112 Western-line trips that repeated Harbour CSMT/Panvel – Goregaon trains with wrong stations were dropped; a train is marked fast when it passes a station of its own line without stopping.
+Changes from the sources: each suburban train pattern is re-routed onto real OpenStreetMap tracks (left-hand running, main lines preferred over yards and sidings); 112 Western-line trips that repeated Harbour CSMT/Panvel – Goregaon trains with wrong stations were dropped; a train is marked fast when it passes a station of its own line without stopping.
 
 ## Rebuild the data
 

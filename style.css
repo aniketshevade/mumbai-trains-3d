@@ -181,13 +181,35 @@ input:focus-visible { outline-offset: 0; border-color: var(--ink); }
 .maplibregl-popup.hover .maplibregl-popup-tip { display: none; }
 .maplibregl-ctrl-group { border-radius: 8px !important; }
 
+/* foldable line groups */
+.group-toggle { width: 100%; display: flex; align-items: center; gap: var(--s2); min-height: 44px; padding: 0; border: 0; background: none; color: var(--ink); cursor: pointer; text-align: left; }
+.group-toggle .label { margin: 0; }
+.group-toggle .gcount { margin-left: auto; font: 800 16px/1 var(--dot); }
+.group-toggle svg { flex: none; transition: transform .2s ease-out; }
+.group-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+.sheet-toggle { display: none; }
+
 /* phones: map on top, panel below */
 @media (max-width: 760px) {
   #app { display: grid; grid-template-rows: 54dvh 1fr; }
   #map { position: relative; inset: auto; }
   #panel { position: relative; inset: auto; width: auto; border-radius: var(--r) var(--r) 0 0; margin-top: -12px; gap: var(--s4); box-shadow: 0 -4px 18px rgba(16, 24, 32, .14); }
   #panel > section, #panel > .foot { padding: 0 var(--s4); }
-  .nameboard h1 { font-size: 26px; }
-  .clock { font-size: 32px; }
+  .top { position: relative; }
+  .nb-dev { display: none; }
+  .nameboard { padding: var(--s2) 60px; }
+  .nameboard h1 { font-size: 22px; }
+  .indicator { padding: var(--s2) var(--s4); }
+  .clock { font-size: 26px; }
+  #summary { padding: var(--s2) var(--s4) 0; }
+  /* collapse the whole panel to its header so the map gets the screen */
+  .sheet-toggle { display: grid; place-items: center; position: absolute; top: 4px; right: 8px; width: 44px; height: 44px; z-index: 1;
+    border: 0; border-radius: 8px; background: rgba(17, 18, 20, .1); color: var(--ink); cursor: pointer; }
+  .sheet-toggle svg { transition: transform .2s ease-out; }
+  #app.sheet-min { grid-template-rows: 1fr auto; }
+  #app.sheet-min #panel { overflow: hidden; gap: 0; padding-bottom: 0; }
+  #app.sheet-min #panel > :not(.top), #app.sheet-min #summary { display: none; }
+  #app.sheet-min .sheet-toggle svg { transform: rotate(180deg); }
 }
+@media (prefers-reduced-motion: reduce) { .group-toggle svg, .sheet-toggle svg { transition: none; } }
 @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }

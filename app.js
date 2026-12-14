@@ -298,8 +298,7 @@
     const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
     const a = shapePoint(sh, r.loc.km - dir * 0.05), b = shapePoint(sh, r.loc.km + dir * 0.01);
     const tb = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI;
-    const tr = trips[r.ti], half = (CARS[tr[0]] || 6) * CAR_M[lineById[tr[0]].mode] / 2000;
-    return { center: shapePoint(sh, r.loc.km - dir * half), trackBearing: tb };   // centre on the middle of the rake
+    return { center: shapePoint(sh, r.loc.km), trackBearing: tb };   // the engine (front cab) is the follow point
   }
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
   function chase(r, ease) {
@@ -319,11 +318,20 @@
     if (ease) map.easeTo({ ...opts, pitch: 62, zoom: Math.max(map.getZoom(), 18.3), duration: reduceMotion ? 0 : 1400 });
     else map.jumpTo(opts);
   }
+  const isPhone = () => matchMedia('(max-width: 760px)').matches;
+  function setSheet(open) {
+    if (!isPhone()) return;
+    $('app').classList.toggle('sheet-min', !open);
+    $('sheet-toggle').setAttribute('aria-expanded', String(open));
+    $('sheet-toggle').setAttribute('aria-label', open ? 'Hide panel' : 'Show panel');
+    requestAnimationFrame(() => map && map.resize());
+  }
   function startFollow() {
     follow = true; camBearing = null; relBearing = 38;
     $('follow').setAttribute('aria-pressed', 'true');
     $('follow-hint').hidden = false;
     map.dragPan.disable();                              // dragging now orbits instead of moving the map away
+    setSheet(false);                                    // phones: give the follow view the whole screen
     const r = running.find((x) => x.key === selTrain);
     if (r) chase(r, true); else holdAtOrigin(true);
   }
@@ -432,6 +440,10 @@
       if (el && l.running) el.textContent = visible.has(l.id) ? (counts[l.id] || 0) : '–';
     }
     $('summary').textContent = `${WEEKDAY[d.getUTCDay()]} · ${moving.length} trains moving`;
+    for (const mode of ['rail', 'metro']) {
+      const el = document.querySelector(`[data-gcount="${mode}"]`);
+      if (el) el.textContent = net.lines.filter((l) => l.mode === mode && visible.has(l.id)).reduce((n, l) => n + (counts[l.id] || 0), 0);
+    }
     const empty = $('empty');
     if (!moving.length) {
       empty.hidden = false;
@@ -466,13 +478,22 @@
   function buildLineList() {
     const groups = [['rail', 'Suburban rail'], ['metro', 'Metro and monorail']];
     $('lines').innerHTML = groups.map(([mode, title]) => `
-      <li class="group"><span class="label">${title}</span><ul>${net.lines.filter((l) => l.mode === mode).map((l) => `
+      <li class="group"><button type="button" class="group-toggle" aria-expanded="${!isPhone()}" data-mode="${mode}">
+        <span class="label">${title}</span><span class="gcount" data-gcount="${mode}"></span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button><ul${isPhone() ? ' hidden' : ''}>${net.lines.filter((l) => l.mode === mode).map((l) => `
         <li><button type="button" class="line" data-line="${l.id}" aria-pressed="true" ${l.running ? '' : 'data-static'}>
           <span class="swatch${l.running ? '' : ' dashed'}" style="--c:${l.color}"></span>
           <span class="lname">${l.name}${l.approx ? '<span class="approx" title="Timetable gives headways only, so positions are approximate">≈</span>' : ''}</span>
           <span class="count" ${l.running ? `data-count="${l.id}"` : ''}>${l.running ? '' : 'track only'}</span>
         </button></li>`).join('')}</ul></li>`).join('');
     $('lines').addEventListener('click', (e) => {
+      const g = e.target.closest('button.group-toggle');
+      if (g) {
+        const open = g.getAttribute('aria-expanded') !== 'true';
+        g.setAttribute('aria-expanded', String(open)); g.nextElementSibling.hidden = !open;
+        return;
+      }
       const b = e.target.closest('button.line'); if (!b) return;
       const id = b.dataset.line, on = !visible.has(id);
       on ? visible.add(id) : visible.delete(id);
@@ -496,6 +517,7 @@
   /* train view */
   function selectTrain(key, fly = true) {
     stopFollow(false);
+    setSheet(true);
     selTrain = key; selStation = null; lastStopIdx = -1;
     const [ti, off] = key.split(':').map(Number);
     const tr = trips[ti], tp = tpls[tr[4]], line = lineById[tr[0]];
@@ -544,6 +566,7 @@
 
   /* station view */
   function selectStation(si, fly = true) {
+    setSheet(true);
     selStation = si; selTrain = null; follow = false;
     map.setFilter('sel-halo', ['==', ['get', 'key'], '']);
     const s = net.stations[si];
@@ -888,6 +911,7 @@
       if (follow) stopFollow(true); else if (selTrain || selStation !== null) overview();
     });
     $('follow').addEventListener('click', () => { follow ? stopFollow(true) : startFollow(); });
+    $('sheet-toggle').addEventListener('click', () => setSheet($('app').classList.contains('sheet-min')));
     $('ld-btn').addEventListener('click', checkLd);
     $('ld-key').addEventListener('submit', (e) => {
       e.preventDefault();

@@ -6,6 +6,9 @@
 <title>Mumbai trains, right now</title>
 <meta name="description" content="Every Mumbai suburban local and metro train on one 3D map, placed by the published timetables.">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700;800&family=Doto:wght@800&family=Noto+Sans+Devanagari:wght@600&display=swap">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -14,9 +17,15 @@
 
   <aside id="panel" aria-live="polite">
     <header class="top">
-      <h1>Mumbai trains, right now</h1>
-      <div class="clock"><span id="clock">--:--:--</span> <span class="tz">IST</span></div>
-      <p id="summary" class="muted">Loading timetable…</p>
+      <div class="nameboard">
+        <span class="nb-dev" lang="mr">मुंबई लोकल आणि मेट्रो</span>
+        <h1>Mumbai Local &amp; Metro</h1>
+      </div>
+      <div class="indicator">
+        <span id="clock" class="clock">--:--:--</span>
+        <span class="tz"><b>IST</b>Every train, right now</span>
+      </div>
+      <p id="summary">Loading timetable…</p>
     </header>
 
     <!-- overview -->
@@ -65,7 +74,7 @@
       <p id="s-lines" class="muted"></p>
       <h3 class="label board-title">Next departures</h3>
       <table class="board">
-        <thead><tr><th scope="col">Time</th><th scope="col">To</th><th scope="col">Type</th><th scope="col" class="num">In</th></tr></thead>
+        <thead><tr><th scope="col">Time</th><th scope="col">To</th><th scope="col">F/S</th><th scope="col" class="num">In</th></tr></thead>
         <tbody id="s-board"></tbody>
       </table>
       <p id="s-empty" class="muted" hidden></p>

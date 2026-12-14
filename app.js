@@ -142,7 +142,7 @@
     headByKey.clear();
     // on-screen size floor so trains stay visible when zoomed out, small enough not to merge into bands
     const zf = Math.min(1, Math.max(0, (zoom - 9.5) / 4.5));
-    const lenPx = 10 + 14 * zf, widthPx = 3 + 9 * Math.pow(zf, 1.6);
+    const lenPx = 16 + 10 * zf, widthPx = 5 + 7 * Math.pow(zf, 1.6);
     for (const r of list) {
       const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], line = lineById[tr[0]];
       const head = shapePoint(sh, r.loc.km);
@@ -172,7 +172,7 @@
       for (let c = 0; c < nCars; c++) {
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
         slice = cut(k0, k1);
-        if (!detail) { part(1, 0, 1, line.color); continue; }
+        if (!detail) { part(1, 0, 0.72, '#1B1E23'); part(1, 0.72, 1, '#FFFFFF'); continue; }
         // car body: undercarriage, livery band, (stripe), window band, upper body, roof
         const top = lv.tall ? 0.55 : 0.47;
         part(0.78, 0, 0.18, '#2D3137');
@@ -203,6 +203,11 @@
     const line = lineById[tr[0]];
     const kind = line.mode === 'rail' ? (tr[6] & 1 ? ' fast' : ' slow') : '';
     return `${net.headsigns[tr[3]]}${kind}`;
+  }
+  function typeBadge(tr) {
+    if (lineById[tr[0]].mode !== 'rail') return '<span class="fs m" title="Metro">M</span>';
+    const f = tr[6] & 1;
+    return `<span class="fs ${f ? 'f' : 's'}" title="${f ? 'Fast' : 'Slow'}">${f ? 'F' : 'S'}</span>` + (tr[6] & 2 ? '<span class="fs ac" title="Air-conditioned">AC</span>' : '');
   }
   function typeOf(tr) {
     const line = lineById[tr[0]];
@@ -342,6 +347,7 @@
     if (tr[2]) bits.push(`Train ${tr[2]}`);
     if (line.approx) bits.push('position approximate');
     $('t-meta').textContent = bits.join(' · ');
+    $('t-stops').style.setProperty('--lc', line.color);
     $('follow').setAttribute('aria-pressed', 'false');
     show('train');
     renderTrain(nowSec());
@@ -412,7 +418,7 @@
     $('s-board').innerHTML = top.map((r) => {
       const tr = trips[r.ti], line = lineById[tr[0]], m = Math.max(0, Math.round((r.at - t) / 60));
       return `<tr data-key="${r.ti}:${r.off}" tabindex="0"><td class="num">${hhmm(r.at)}</td>
-        <td>${lineDot(line)}${net.headsigns[tr[3]]}</td><td class="muted">${typeOf(tr)}</td>
+        <td>${lineDot(line)}${net.headsigns[tr[3]]}</td><td>${typeBadge(tr)}</td>
         <td class="num">${m === 0 ? 'now' : m + ' min'}</td></tr>`;
     }).join('');
   }
@@ -584,19 +590,23 @@
 
       map.addSource('stations', { type: 'geojson', data: stationGeoJSON() });
       map.addLayer({ id: 'stations', type: 'circle', source: 'stations', minzoom: 9.5,
-        paint: { 'circle-color': '#ffffff', 'circle-stroke-color': '#2b3036',
+        paint: { 'circle-color': '#FFD100', 'circle-stroke-color': '#111214',
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 9.5, ['+', 1.6, ['get', 'big']], 13, ['+', 3.5, ['*', 1.5, ['get', 'big']]], 16, 6],
           'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9.5, 0.8, 14, 1.6] } });
       map.addSource('bodies', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32, tolerance: 0.2 });
-      map.addLayer({ id: 'trains-under', type: 'fill-extrusion', source: 'bodies', filter: ['==', ['get', 'under'], 1],
+      map.addLayer({ id: 'trains-under', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, filter: ['==', ['get', 'under'], 1],
         paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 0.5 } });
-      map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', filter: ['==', ['get', 'under'], 0],
+      map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, filter: ['==', ['get', 'under'], 0],
         paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'],
           'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
       map.addSource('heads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32 });
       map.addLayer({ id: 'sel-halo', type: 'circle', source: 'heads', filter: ['==', ['get', 'key'], ''],
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 11, 15, 22], 'circle-color': 'rgba(0,0,0,0)',
           'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } });
+      // zoomed out: each train is a white dot ringed in its line colour (stations are yellow dots)
+      map.addLayer({ id: 'train-dots', type: 'circle', source: 'heads', maxzoom: 12.3,
+        paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 4, 12.3, 6.5], 'circle-color': '#ffffff',
+          'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12.3, 3.5] } });
       map.addLayer({ id: 'train-hit', type: 'circle', source: 'heads',
         paint: { 'circle-radius': 14, 'circle-color': '#000', 'circle-opacity': 0 } });
       map.addLayer({ id: 'train-labels', type: 'symbol', source: 'heads', minzoom: 13.6,

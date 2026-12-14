@@ -177,7 +177,9 @@
       const hw = Math.max(2.2, Math.min(widthPx / 2 * mpp, 2.5 + 9 * Math.max(0, 15 - zoom))), h = Math.max(4.4, hw * 2.3);
       const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
       // left-hand running: each train sits left of its direction of travel, fast trains one track further out
-      const shift = sh.t ? 0 : dir * hw * (tr[6] & 1 ? 3.4 : 1.15);   // shapes on real OSM tracks need no offset
+      // on real OSM tracks no offset, except stretches the build marked as shared head-on: there keep left of the track
+      const headOn = sh.h && sh.h.some(([a, b]) => r.loc.km >= a && r.loc.km <= b);
+      const shift = sh.t && !headOn ? 0 : dir * hw * (sh.t ? 1.1 : tr[6] & 1 ? 3.4 : 1.15);
       const nCars = zoom >= 14.2 ? cars : zoom >= 12.6 ? 3 : 1;
       const gapKm = nCars > 1 ? Math.max(0.0012, 1.4 * mpp / 1000) : 0;
       const carKm = (lenKm - gapKm * (nCars - 1)) / nCars;

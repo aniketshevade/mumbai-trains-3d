@@ -131,6 +131,31 @@ def smooth(pts, step=0.012, half=0.09):
     return res
 
 
+def track_label(name):
+    """(owner line, lane) from an OSM railway name, e.g. 'Western Railway (Slow)' -> ('WR', 'slow')."""
+    n = (name or '').lower()
+    if not n:
+        owner = ''
+    elif 'freight' in n or 'konkan' in n or 'jnpt' in n or 'karjat' in n:
+        owner = 'X'                                         # not a suburban track
+    elif 'trans-harbour' in n or 'trans harbour' in n:
+        owner = 'TH'
+    elif 'harbour' in n:
+        owner = 'HB'
+    elif 'uran' in n:
+        owner = 'PT'
+    elif 'roha' in n:
+        owner = 'VD'
+    elif 'western' in n or 'delhi' in n or 'virar' in n:
+        owner = 'WR'
+    elif 'central' in n or 'pune' in n or 'nagpur' in n:
+        owner = 'CR'
+    else:
+        owner = ''
+    lane = 'express' if 'express' in n else 'fast' if 'fast' in n else 'slow' if 'slow' in n else ''
+    return owner, lane
+
+
 class RailGraph:
     """OSM railway=rail ways as a graph, for putting each train pattern on real tracks."""
     CELL = 60.0
@@ -158,13 +183,15 @@ class RailGraph:
                     continue
                 e = len(self.edges)
                 ax, ay = self.xy[a]; bx, by = self.xy[b]
-                self.edges.append((a, b, math.hypot(bx - ax, by - ay), mult, svc is None))
+                self.edges.append((a, b, math.hypot(bx - ax, by - ay), mult, svc is None, *track_label(tags.get('name'))))
                 self.adj[a].append(e); self.adj[b].append(e)
                 for cx in range(int(min(ax, bx) // self.CELL), int(max(ax, bx) // self.CELL) + 1):
                     for cy in range(int(min(ay, by) // self.CELL), int(max(ay, by) // self.CELL) + 1):
                         self.grid[(cx, cy)].append(e)
 
-    def route(self, pts, corridor=40.0):
+    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None):
+        if line:
+            corridor = 90.0                                 # wide enough to see every track of a 10-track approach
         """Path over real tracks that follows a shape [(lon, lat, km)], preferring tracks on the left of the
         corridor centre (Indian Railways run on the left). Returns [(lon, lat, km)] or None."""
         sxy = [xy(lon, lat) for lon, lat, _ in pts]
@@ -183,16 +210,33 @@ class RailGraph:
         if not cand:
             return None
         # local corridor centre per shape segment: median lateral offset of nearby main tracks
-        near = collections.defaultdict(list)
+        # left/right is judged from the centre of the train's OWN line's tracks (not the whole bundle), so that e.g.
+        # Harbour trains keep left on the Harbour pair even where Central tracks lie alongside
+        near_own, near_any = collections.defaultdict(list), collections.defaultdict(list)
         for e, (d, sd, i) in cand.items():
-            if self.edges[e][4] and d <= 30:
-                near[i].append(sd)
-        centre = {i: sorted(v)[len(v) // 2] for i, v in near.items()}
+            if not self.edges[e][4]:
+                continue
+            if d <= 30:
+                near_any[i].append(sd)
+            if line and self.edges[e][5] == line and d <= 75:
+                near_own[i].append(sd)
+        centre = {}
+        for i in set(near_any) | set(near_own):
+            v = sorted(set(round(x, 1) for x in near_own[i])) if len(near_own.get(i, ())) >= 2 else sorted(near_any.get(i, [0.0]))
+            centre[i] = (v[0] + v[-1]) / 2 if v else 0.0
         cost = {}
         for e, (d, sd, i) in cand.items():
-            L, mult = self.edges[e][2], self.edges[e][3]
+            L, mult, owner, lane = self.edges[e][2], self.edges[e][3], self.edges[e][5], self.edges[e][6]
+            if line:
+                # own line's tracks first, then unnamed ones; other lines', freight and Konkan tracks only when nothing else fits
+                mult *= 1.0 if owner == line else 1.25 if owner == '' else 4.0 if owner == 'X' else 3.0
+                # fast trains on fast tracks, slow on slow; locals keep off the express (long-distance) tracks
+                if lane == 'express':
+                    mult *= 1.8
+                elif lane:
+                    mult *= 0.9 if lane == ('fast' if fast else 'slow') else 1.6
             rel = sd - centre.get(i, 0.0)
-            cost[e] = L * mult * (1.0 + (1.2 if rel < -0.8 else 0.0)) + L * 0.004 * d
+            cost[e] = L * mult * (1.0 + (0.8 if rel < -0.8 else 0.0)) + L * 0.004 * d
 
         nodes = {n for e in cand for n in self.edges[e][:2]}
 
@@ -218,7 +262,13 @@ class RailGraph:
                 if e not in cost:
                     continue
                 v = self.edges[e][1] if self.edges[e][0] == u else self.edges[e][0]
-                nd = d + cost[e]
+                w = cost[e]
+                if used is not None:
+                    if (v, u) in used:
+                        w *= 10.0                           # a track already used the other way: head-on, avoid
+                    elif (u, v) in used and group not in used[(u, v)]:
+                        w *= 1.4                            # another service's track, same way: allowed, not preferred
+                nd = d + w
                 if nd < dist.get(v, 1e18):
                     dist[v], prev[v] = nd, u
                     heapq.heappush(pq, (nd, v))
@@ -228,6 +278,7 @@ class RailGraph:
         while path[-1] != a:
             path.append(prev[path[-1]])
         path.reverse()
+        self.last_path = path
         # reject detours: a real-track path should be about as long as the shape
         out, km = [], 0.0
         for j, n in enumerate(path):
@@ -360,15 +411,10 @@ def suburban(o):
                                           float(r['shape_pt_lat']), float(r['shape_dist_traveled'])))
     shape_line = {t['shape_id']: ROUTE_LINE[t['route_id']] for t in trips}
     shape_idx, shape_xy, disp_xy = {}, {}, {}
-    graph = RailGraph()
-    routed_n = 0
+    shape_pts = {}
     for sid in sorted(raw_shapes):
-        pts = [(lon, lat, km) for _, lon, lat, km in sorted(raw_shapes[sid])]
-        shape_xy[sid] = [(*xy(lon, lat), km) for lon, lat, km in pts]      # source geometry, for fast/slow
-        routed = graph.route(pts)
-        routed_n += routed is not None
-        shape_idx[sid], disp_xy[sid] = o.shape(shape_line.get(sid), routed or pts, on_track=routed is not None)
-    print(f'suburban: {routed_n}/{len(raw_shapes)} shapes put on real OSM tracks')
+        shape_pts[sid] = [(lon, lat, km) for _, lon, lat, km in sorted(raw_shapes[sid])]
+        shape_xy[sid] = [(*xy(lon, lat), km) for lon, lat, km in shape_pts[sid]]   # source geometry, for fast/slow
 
     st = collections.defaultdict(list)
     for r in rd(RAW, 'stop_times.txt'):
@@ -398,6 +444,79 @@ def suburban(o):
                         found.append((code, km))
             near[(sid, line)] = found
         return near[(sid, line)]
+
+    shape_fast = {}
+    for t in trips:
+        sid = t['shape_id']
+        if sid in shape_fast or t['trip_id'] in dupes or len(st[t['trip_id']]) < 2:
+            continue
+        rows = sorted(st[t['trip_id']]); codes = [r[1] for r in rows]
+        shape_fast[sid] = any(rows[0][3] + 0.3 < k < rows[-1][3] - 0.3 and c not in codes
+                              for c, k in on_shape(sid, ROUTE_LINE[t['route_id']]))
+
+    graph = RailGraph()
+    routed_n, use_old, use_new = 0, collections.defaultdict(set), collections.defaultdict(set)
+    n_trips = collections.Counter(t['shape_id'] for t in trips if t['trip_id'] not in dupes)
+    paths = {}
+    for sid in sorted(raw_shapes, key=lambda x: (-n_trips[x], x)):   # busiest patterns pick their tracks first
+        line, fast = shape_line.get(sid), shape_fast.get(sid, False)
+        group = (line, 'fast' if fast else 'slow')
+        if graph.route(shape_pts[sid]) is not None:          # the old rule, only to report how much it shared
+            for a, b in zip(graph.last_path, graph.last_path[1:]):
+                use_old[(a, b)].add(group)
+        routed = graph.route(shape_pts[sid], line=line, fast=fast, used=use_new, group=group)
+        if routed is not None:
+            paths[sid] = (list(graph.last_path), [p[2] for p in routed])
+            for a, b in zip(graph.last_path, graph.last_path[1:]):
+                use_new[(a, b)].add(group)
+        routed_n += routed is not None
+        shape_idx[sid], disp_xy[sid] = o.shape(line, routed or shape_pts[sid], on_track=routed is not None)
+    print(f'suburban: {routed_n}/{len(raw_shapes)} shapes put on real OSM tracks')
+    # stretches still shared head-on: the map draws trains there offset to their left, so they pass side by side
+    for sid, (nodes, kms) in paths.items():
+        ranges = []
+        for j in range(len(nodes) - 1):
+            if (nodes[j + 1], nodes[j]) in use_new:
+                k0, k1 = round(kms[j], 3), round(kms[j + 1], 3)
+                if ranges and k0 - ranges[-1][1] < 0.15:
+                    ranges[-1][1] = k1
+                else:
+                    ranges.append([k0, k1])
+        if ranges:
+            o.shapes[shape_idx[sid]]['h'] = [[max(0, a - 0.1), b + 0.1] for a, b in ranges]
+    # where does head-on sharing happen, and is there a second track alongside?
+    ho = [(a, b) for (a, b) in use_new if (b, a) in use_new and a < b]
+    eid = {}
+    for e, ed in enumerate(graph.edges):
+        eid[(ed[0], ed[1])] = e; eid[(ed[1], ed[0])] = e
+    by_owner, lone = collections.Counter(), 0.0
+    for a, b in ho:
+        ed = graph.edges[eid[(a, b)]]
+        L = ed[2] / 1000
+        by_owner[(ed[5] or '-', ', '.join(sorted({x[0] for x in use_new[(a, b)] | use_new[(b, a)]})))] += L
+        mx, my = (graph.xy[a][0] + graph.xy[b][0]) / 2, (graph.xy[a][1] + graph.xy[b][1]) / 2
+        cx, cy = int(mx // graph.CELL), int(my // graph.CELL)
+        other = False
+        for gx in (cx - 1, cx, cx + 1):
+            for gy in (cy - 1, cy, cy + 1):
+                for e2 in graph.grid.get((gx, gy), ()):
+                    o2 = graph.edges[e2]
+                    if e2 == eid[(a, b)] or not o2[4]:
+                        continue
+                    t, d = seg_proj(mx, my, *graph.xy[o2[0]], *graph.xy[o2[1]])
+                    if 2.5 < d < 12:
+                        other = True
+        if not other:
+            lone += L
+    print(f'  head-on: {sum(by_owner.values()):.1f} km, of which {lone:.1f} km has NO second track within 12 m in OSM')
+    for k, v in by_owner.most_common(8):
+        print('    ', k, f'{v:.1f} km')
+    for label, use in (('before', use_old), ('after', use_new)):
+        km = lambda pred: sum(math.dist(graph.xy[a], graph.xy[b]) for (a, b), g in use.items() if pred(g)) / 1000
+        headon = sum(math.dist(graph.xy[a], graph.xy[b]) for (a, b) in use if (b, a) in use) / 2000
+        print(f'  track sharing {label}: {headon:.1f} km used in BOTH directions (head-on),'
+              f' {km(lambda g: len({x[0] for x in g}) > 1):.1f} km by two lines one way,'
+              f' {km(lambda g: len(g) > 1):.1f} km by two services one way')
 
     for c in rd(RAW, 'calendar.txt'):
         o.calendar[c['service_id']] = calendar_row(c)

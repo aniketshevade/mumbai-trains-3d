@@ -1,0 +1,56 @@
+{
+ "siemens_wr": {
+  "cab": "siemens_wr_cab.png",
+  "mid": "siemens_wr_mid.png",
+  "front": "siemens_wr_front.png",
+  "back": "siemens_wr_back.png"
+ },
+ "ac": {
+  "cab": "ac_cab.png",
+  "mid": "ac_mid.png",
+  "front": "ac_front.png",
+  "back": "ac_back.png"
+ },
+ "bombardier": {
+  "cab": "bombardier_cab.png",
+  "mid": "bombardier_mid.png",
+  "front": "bombardier_front.png",
+  "back": "bombardier_back.png"
+ },
+ "medha": {
+  "cab": "medha_cab.png",
+  "mid": "medha_mid.png",
+  "front": "medha_front.png",
+  "back": "medha_back.png"
+ },
+ "siemens_cr": {
+  "cab": "siemens_cr_cab.png",
+  "mid": "siemens_cr_mid.png",
+  "front": "siemens_cr_front.png",
+  "back": "siemens_cr_back.png"
+ },
+ "metro_l1": {
+  "cab": "metro_l1_cab.png",
+  "mid": "metro_l1_mid.png",
+  "front": "metro_l1_front.png",
+  "back": "metro_l1_back.png"
+ },
+ "metro_l3": {
+  "cab": "metro_l3_cab.png",
+  "mid": "metro_l3_mid.png",
+  "front": "metro_l3_front.png",
+  "back": "metro_l3_back.png"
+ },
+ "metro_beml": {
+  "cab": "metro_beml_cab.png",
+  "mid": "metro_beml_mid.png",
+  "front": "metro_beml_front.png",
+  "back": "metro_beml_back.png"
+ },
+ "metro_nm1": {
+  "cab": "metro_nm1_cab.png",
+  "mid": "metro_nm1_mid.png",
+  "front": "metro_nm1_front.png",
+  "back": "metro_nm1_back.png"
+ }
+}

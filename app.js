@@ -21,6 +21,22 @@
     m3:         { body: '#B0BEC5', band: '#009688', door: '#009688', roof: '#CFD6DA', cab: '#00796B' },
     nm1:        { body: '#B0BEC5', band: '#77248B', door: '#77248B', roof: '#CFD6DA', cab: '#77248B' },
   };
+  // Textured 3D cars, cut from the rake asset sheets (assets/rakes, built by scripts/make_rake_textures.py)
+  const RAKE_Z = 16;                                           // from this zoom the textured cars replace the simple boxes
+  const CAR_DIM = { rail: [20.7, 3.66, 4.15], metro: [22, 3.2, 3.9] };   // length, width, height in metres
+  let rakeCars = [];
+  function rakeTypeOf(tr) {
+    const id = tr[0];
+    if (id === 'M1') return 'metro_l1';
+    if (id === 'M3') return 'metro_l3';
+    if (id === 'NM1') return 'metro_nm1';
+    if (id === 'M2A' || id === 'M2B' || id === 'M7') return 'metro_beml';
+    if (tr[6] & 2) return 'ac';
+    const lv = liveryOf(tr);
+    if (lv === LIVERY.medha) return 'medha';
+    if (lv === LIVERY.bombardier) return 'bombardier';
+    return id === 'WR' ? 'siemens_wr' : 'siemens_cr';
+  }
   function liveryOf(tr) {
     const id = tr[0];
     if (id === 'M1') return LIVERY.m1;
@@ -140,6 +156,9 @@
     const mpp = 78271.517 * Math.cos(19.1 * Math.PI / 180) / Math.pow(2, zoom);
     const feats = [], heads = [];
     headByKey.clear();
+    rakeCars = [];
+    const rake3d = zoom >= RAKE_Z && rakesReady;
+    const sw = Math.min(2.4, Math.max(1, Math.pow(2, 17.4 - zoom)));   // widen cars a little until they read on screen
     // on-screen size floor so trains stay visible when zoomed out, small enough not to merge into bands
     const zf = Math.min(1, Math.max(0, (zoom - 9.5) / 4.5));
     const lenPx = 16 + 10 * zf, widthPx = 5 + 7 * Math.pow(zf, 1.6);
@@ -171,6 +190,17 @@
       const cut = (a0, b0) => shapeSlice(sh, Math.min(a0, b0), Math.max(a0, b0));
       for (let c = 0; c < nCars; c++) {
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
+        if (rake3d) {
+          const pf = shapePoint(sh, k1), pb = shapePoint(sh, k0);
+          const dE = (pf[0] - pb[0]) * KX, dN = (pf[1] - pb[1]) * KY, L = Math.hypot(dE, dN) || 1;
+          let lon = (pf[0] + pb[0]) / 2, lat = (pf[1] + pb[1]) / 2;
+          if (shift) { const o = dir * shift / L; lon += -dN * o / KX; lat += dE * o / KY; }
+          const [, cw, ch] = CAR_DIM[line.mode];
+          const rearCab = c === nCars - 1 && c !== 0;
+          rakeCars.push({ key, type: rakeTypeOf(tr), cab: c === 0 || rearCab, lon, lat, len: L - 0.6,
+            w: cw * sw, h: ch * sw, yaw: Math.atan2(dN, dE) + (rearCab ? Math.PI : 0) });
+          continue;
+        }
         slice = cut(k0, k1);
         if (!detail) { part(1, 0, 0.72, '#1B1E23'); part(1, 0.72, 1, '#FFFFFF'); continue; }
         // car body: undercarriage, livery band, (stripe), window band, upper body, roof
@@ -238,6 +268,7 @@
     if (b) b.extend([b.getWest() - 0.02, b.getSouth() - 0.02]).extend([b.getEast() + 0.02, b.getNorth() + 0.02]);
     const { bodies, heads } = trainFeatures(running, z, b);
     map.getSource('bodies').setData(bodies);
+    if (rakeCars.length) map.triggerRepaint();
     map.getSource('heads').setData(heads);
     if (selTrain && follow && !map.isEasing()) {
       const r = running.find((x) => x.key === selTrain);
@@ -251,17 +282,87 @@
     const tp = tpls[trips[r.ti][4]], sh = net.shapes[tp[3]];
     const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
     const a = shapePoint(sh, r.loc.km - dir * 0.05), b = shapePoint(sh, r.loc.km + dir * 0.01);
-    const bearing = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI;
-    return { center: shapePoint(sh, r.loc.km - dir * 0.04), bearing };
+    // look along the train from 38 degrees off its axis, so its side livery is in view; centre on the middle of the rake
+    const bearing = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI + 38;
+    const tr = trips[r.ti], half = (CARS[tr[0]] || 6) * CAR_M[lineById[tr[0]].mode] / 2000;
+    return { center: shapePoint(sh, r.loc.km - dir * half), bearing };
   }
   function chase(r, ease) {
     const v = chaseView(r);
     if (ease || camBearing === null) camBearing = v.bearing;
     else camBearing += ((((v.bearing - camBearing) % 360) + 540) % 360 - 180) * 0.08;   // smooth turns
     if (ease) {
-      const opts = { center: v.center, bearing: v.bearing, pitch: 68, zoom: Math.max(map.getZoom(), 18.5) };
+      const opts = { center: v.center, bearing: v.bearing, pitch: 62, zoom: Math.max(map.getZoom(), 18.3) };
       reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 1400 });
     } else map.jumpTo({ center: v.center, bearing: camBearing });
+  }
+
+  /* ---------- textured 3D rakes: three.js inside the map ---------- */
+  let rakesReady = false;
+  function makeRakeLayer() {
+    let renderer, scene, camera;
+    const meshes = {}, MAX = 600, texCache = {};
+    return {
+      id: 'rakes-3d', type: 'custom', renderingMode: '3d',
+      onAdd(m, gl) {
+        camera = new THREE.Camera();
+        scene = new THREE.Scene();
+        scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+        const sun = new THREE.DirectionalLight(0xffffff, 1.1); sun.position.set(0.5, 1, 0.7); scene.add(sun);
+        renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
+        renderer.autoClear = false;
+        const aniso = renderer.capabilities.getMaxAnisotropy(), loader = new THREE.TextureLoader();
+        const tex = (file, mirror) => {
+          const k = file + (mirror ? ':m' : '');
+          if (texCache[k]) return texCache[k];
+          const t = loader.load('assets/rakes/' + file, () => m.triggerRepaint());
+          t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso;
+          if (mirror) { t.wrapS = THREE.RepeatWrapping; t.repeat.x = -1; }
+          return (texCache[k] = t);
+        };
+        const geo = new THREE.BoxGeometry(1, 1, 1);
+        const lam = (o) => new THREE.MeshLambertMaterial(o);
+        fetch('assets/rakes/manifest.json').then((r) => r.json()).then((man) => {
+          for (const [type, p] of Object.entries(man)) {
+            const roof = lam({ color: type.startsWith('metro') ? 0xc9d1d6 : 0xb9bec5 }), under = lam({ color: 0x2a2d31 });
+            for (const kind of ['cab', 'mid']) {
+              // box faces: +x front end, -x rear end, +y roof, -y floor, +z and -z sides. The car points along +x.
+              // Drawings have the cab on the left, so the +z side (front on the viewer's right) is mirrored.
+              const mats = [lam({ map: tex(kind === 'cab' ? p.front : p.back) }), lam({ map: tex(p.back) }), roof, under,
+                lam({ map: tex(p[kind], true) }), lam({ map: tex(p[kind]) })];
+              const mesh = new THREE.InstancedMesh(geo, mats, MAX);
+              mesh.count = 0; mesh.frustumCulled = false;
+              meshes[type + ':' + kind] = mesh; scene.add(mesh);
+            }
+          }
+          rakesReady = true; lastFrame = 0; m.triggerRepaint();
+        }).catch(() => { /* textures missing: the simple boxes stay */ });
+      },
+      render(gl, matrix) {
+        if (!rakesReady || map.getZoom() < RAKE_Z) return;
+        const c = map.getCenter(), kx = 111320 * Math.cos(c.lat * Math.PI / 180);
+        const origin = maplibregl.MercatorCoordinate.fromLngLat(c, 0), s = origin.meterInMercatorCoordinateUnits();
+        for (const mesh of Object.values(meshes)) mesh.count = 0;
+        const M = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+        const pos = new THREE.Vector3(), sc = new THREE.Vector3();
+        for (const car of rakeCars) {
+          const mesh = meshes[car.type + ':' + (car.cab ? 'cab' : 'mid')];
+          if (!mesh || mesh.count >= MAX) continue;
+          // local metres around the map centre: x east, y up, z south
+          pos.set((car.lon - c.lng) * kx, car.h / 2, -(car.lat - c.lat) * KY);
+          q.setFromAxisAngle(up, car.yaw);
+          sc.set(car.len, car.h, car.w);
+          mesh.setMatrixAt(mesh.count++, M.compose(pos, q, sc));
+        }
+        for (const mesh of Object.values(meshes)) mesh.instanceMatrix.needsUpdate = true;
+        const model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, origin.z)
+          .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+        camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(model);
+        renderer.resetState();
+        renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+        renderer.render(scene, camera);
+      },
+    };
   }
 
   /* ---------- panel ---------- */
@@ -594,11 +695,12 @@
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 9.5, ['+', 1.6, ['get', 'big']], 13, ['+', 3.5, ['*', 1.5, ['get', 'big']]], 16, 6],
           'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9.5, 0.8, 14, 1.6] } });
       map.addSource('bodies', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32, tolerance: 0.2 });
-      map.addLayer({ id: 'trains-under', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, filter: ['==', ['get', 'under'], 1],
+      map.addLayer({ id: 'trains-under', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, maxzoom: RAKE_Z, filter: ['==', ['get', 'under'], 1],
         paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 0.5 } });
-      map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, filter: ['==', ['get', 'under'], 0],
+      map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, maxzoom: RAKE_Z, filter: ['==', ['get', 'under'], 0],
         paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'],
           'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
+      if (window.THREE) map.addLayer(makeRakeLayer());
       map.addSource('heads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32 });
       map.addLayer({ id: 'sel-halo', type: 'circle', source: 'heads', filter: ['==', ['get', 'key'], ''],
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 11, 15, 22], 'circle-color': 'rgba(0,0,0,0)',
@@ -640,6 +742,14 @@
         const pa = map.project(a.geometry.coordinates), pb = map.project(b.geometry.coordinates);
         return Math.hypot(pa.x - pt.x, pa.y - pt.y) - Math.hypot(pb.x - pt.x, pb.y - pt.y);
       })[0];
+      if (rakeCars.length) {
+        let best = null, bd = 28;
+        for (const car of rakeCars) {
+          const p = map.project([car.lon, car.lat]), d = Math.hypot(p.x - pt.x, p.y - pt.y);
+          if (d < bd && headByKey.has(car.key)) { bd = d; best = car; }
+        }
+        if (best) return { train: headByKey.get(best.key) };
+      }
       const body = map.queryRenderedFeatures([[pt.x - 6, pt.y - 6], [pt.x + 6, pt.y + 6]], { layers: ['trains', 'trains-under'] })
         .find((f) => headByKey.has(f.properties.key));
       if (body) return { train: headByKey.get(body.properties.key) };

@@ -52,8 +52,10 @@
 
   // centreline points from km a to km b (a < b), including shape vertices in between
   function shapeSlice(sh, a, b) {
-    const pts = [shapePoint(sh, a)];
-    for (let i = 0; i < sh.d.length; i++) if (sh.d[i] > a && sh.d[i] < b) pts.push(sh.c[i]);
+    const d = sh.d, pts = [shapePoint(sh, a)];
+    let lo = 0, hi = d.length - 1;                     // first vertex after a, by binary search
+    while (lo < hi) { const m = (lo + hi) >> 1; if (d[m] <= a) lo = m + 1; else hi = m; }
+    for (let i = lo; i < d.length && d[i] < b; i++) pts.push(sh.c[i]);
     pts.push(shapePoint(sh, b));
     return pts;
   }
@@ -114,6 +116,7 @@
   function trainFeatures(list, zoom, bounds) {
     const mpp = 78271.517 * Math.cos(19.1 * Math.PI / 180) / Math.pow(2, zoom);
     const feats = [], heads = [];
+    headByKey.clear();
     // on-screen size floor so trains stay visible when zoomed out, small enough not to merge into bands
     const zf = Math.min(1, Math.max(0, (zoom - 9.5) / 4.5));
     const lenPx = 10 + 14 * zf, widthPx = 3 + 9 * Math.pow(zf, 1.6);
@@ -121,9 +124,9 @@
       const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], line = lineById[tr[0]];
       const head = shapePoint(sh, r.loc.km);
       const key = r.key;
-      heads.push({ type: 'Feature', id: r.ti * 2 + (r.off ? 1 : 0), properties: { key, color: line.color, label: labelOf(tr) },
-        geometry: { type: 'Point', coordinates: head } });
       if (bounds && !bounds.contains(head)) continue;
+      const hf = { type: 'Feature', properties: { key, color: line.color, label: labelOf(tr) }, geometry: { type: 'Point', coordinates: head } };
+      heads.push(hf); headByKey.set(key, hf);
       const cars = CARS[tr[0]] || 6, carM = CAR_M[line.mode];
       const realLen = cars * carM / 1000;
       const lenKm = Math.max(realLen, lenPx * mpp / 1000);
@@ -138,22 +141,25 @@
       const under = UNDERGROUND.has(tr[0]) ? 1 : 0;
       const detail = zoom >= 13.4;
       const ac = (tr[6] & 2) !== 0;
-      const push = (a0, b0, w, z0, z1, color) => feats.push({ type: 'Feature',
+      let slice = null;                                  // centreline of the current car, sliced once
+      const part = (w, z0, z1, color, pts = slice) => feats.push({ type: 'Feature',
         properties: { key, color, b: z0 * h, h: z1 * h, under },
-        geometry: { type: 'Polygon', coordinates: [ribbon(shapeSlice(sh, Math.min(a0, b0), Math.max(a0, b0)), hw * w, shift)] } });
+        geometry: { type: 'Polygon', coordinates: [ribbon(pts, hw * w, shift)] } });
+      const cut = (a0, b0) => shapeSlice(sh, Math.min(a0, b0), Math.max(a0, b0));
       for (let c = 0; c < nCars; c++) {
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
-        if (!detail) { push(k0, k1, 1, 0, 1, line.color); continue; }
+        slice = cut(k0, k1);
+        if (!detail) { part(1, 0, 1, line.color); continue; }
         // rake: undercarriage, livery band in the line colour, window band, white upper body, grey roof
-        push(k0, k1, 0.78, 0, 0.2, '#2d3137');
-        push(k0, k1, 1, 0.2, 0.5, line.color);
-        push(k0, k1, 1, 0.5, 0.75, ac ? '#24405e' : '#28313b');
-        push(k0, k1, 1, 0.75, 0.9, ac ? '#eaf1f8' : '#f2f3f5');
-        push(k0, k1, 0.8, 0.9, 1, '#b4bac2');
+        part(0.78, 0, 0.2, '#2d3137');
+        part(1, 0.2, 0.5, line.color);
+        part(1, 0.5, 0.75, ac ? '#24405e' : '#28313b');
+        part(1, 0.75, 0.9, ac ? '#eaf1f8' : '#f2f3f5');
+        part(0.8, 0.9, 1, '#b4bac2');
         // driving cabs at both ends of the rake: dark windscreen face
         const face = Math.min(carKm * 0.07, 0.0025);
-        if (c === 0) push(k1 - dir * face, k1, 1.02, 0.5, 0.86, '#161a1f');
-        if (c === nCars - 1) push(k0, k0 + dir * face, 1.02, 0.5, 0.86, '#161a1f');
+        if (c === 0) part(1.02, 0.5, 0.86, '#161a1f', cut(k1 - dir * face, k1));
+        if (c === nCars - 1) part(1.02, 0.5, 0.86, '#161a1f', cut(k0, k0 + dir * face));
       }
     }
     return { bodies: { type: 'FeatureCollection', features: feats }, heads: { type: 'FeatureCollection', features: heads } };
@@ -173,10 +179,13 @@
 
   /* ---------- frame loop ---------- */
   let running = [];
+  const headByKey = new Map();
   function frame(ts) {
     requestAnimationFrame(frame);
     if (document.hidden || !ready) return;
-    const every = reduceMotion ? 1000 : 50;
+    const z = map.getZoom();
+    let every = reduceMotion ? 1000 : z >= 13 ? 50 : z >= 11 ? 120 : 250;
+    if (map.isMoving()) every = Math.max(every, 160);
     if (ts - lastFrame < every) return;
     lastFrame = ts;
     draw();
@@ -325,6 +334,7 @@
     $('s-lines').innerHTML = s.lines.map((id) => `${lineDot(lineById[id])}${lineById[id].name}`).join('<span class="sep"></span>');
     show('station');
     renderStation(nowSec());
+    ldReset(si);
     if (fly) moveTo([s.lon, s.lat], 16.3, 58);   // bird's-eye view of the station
   }
 
@@ -403,6 +413,77 @@
     });
   }
 
+  /* ---------- live long-distance trains (RailRadar, with the visitor's own key) ---------- */
+  const RR = 'https://api.railradar.in/v1';
+  const ldCache = new Map();                       // station code -> { at, data }; saves requests for 2 minutes
+  const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const rrKey = () => localStorage.getItem('rrKey') || '';
+  const LIVE = { 'at-station': 'At platform', upcoming: 'Arriving', 'not-started': 'Starts here', departed: 'Departed', cancelled: 'Cancelled', scheduled: 'No live data' };
+
+  async function rr(path) {
+    const r = await fetch(RR + path, { headers: { Authorization: `Bearer ${rrKey()}` } });
+    const left = r.headers.get('X-RateLimit-Remaining-Month');
+    if (left !== null) { localStorage.setItem('rrLeft', left); showQuota(); }
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 401 || r.status === 403) throw new Error('RailRadar did not accept the key. Check it, or forget it and paste it again.');
+    if (r.status === 429) throw new Error('Request limit reached. Try again later.');
+    if (!r.ok || !body.success) throw new Error((body.error && body.error.message) || `RailRadar error ${r.status}.`);
+    return body.data;
+  }
+  function showQuota() {
+    const l = localStorage.getItem('rrLeft');
+    $('ld-quota').textContent = rrKey() && l ? `${l} requests left this month.` : '';
+    $('ld-forget').hidden = !rrKey();
+  }
+  function ldReset(si) {
+    const s = net.stations[si], ok = !s.id.startsWith('m:');
+    $('ld').hidden = !ok; $('ld-list').innerHTML = ''; $('ld-msg').textContent = ''; $('ld-key').hidden = true;
+    map.getSource('ld')?.setData({ type: 'FeatureCollection', features: [] });
+    showQuota();
+    const c = ldCache.get(s.id);
+    if (ok && c && Date.now() - c.at < 120000) renderLd(c.data);
+  }
+  async function checkLd() {
+    if (!rrKey()) { $('ld-key').hidden = false; $('ld-key-input').focus(); return; }
+    const code = net.stations[selStation].id, c = ldCache.get(code);
+    if (c && Date.now() - c.at < 120000) { renderLd(c.data); return; }
+    $('ld-btn').disabled = true; $('ld-msg').textContent = 'Checking…';
+    try { const data = await rr(`/stations/${encodeURIComponent(code)}/live?hours=2`); ldCache.set(code, { at: Date.now(), data }); renderLd(data); }
+    catch (e) { $('ld-msg').textContent = e.message; }
+    finally { $('ld-btn').disabled = false; }
+  }
+  function renderLd(data) {
+    const list = (data.trains || []).filter((x) => !/suburban/i.test(x.train.type || ''));
+    $('ld-msg').textContent = list.length ? `As of ${hhmm(nowSec())}. Tap a train to see where it is.` : 'No long-distance trains here in the next 2 hours.';
+    $('ld-list').innerHTML = list.map((x) => {
+      const L = x.live || {}, st = x.stop || {}, d = L.delayMinutes || 0;
+      const iso = L.expectedDepartureTime || L.expectedArrivalTime;
+      const time = iso ? iso.slice(11, 16) : (st.departure || st.arrival || '');
+      const delay = L.type === 'cancelled' ? '' : d > 0 ? `<span class="${d >= 5 ? 'late' : ''}">${d} min late</span>`
+        : L.type === 'scheduled' ? '' : '<span class="ontime">on time</span>';
+      return `<li><button type="button" data-num="${esc(x.train.number)}"><span class="num">${esc(time)}</span>
+        <span><span class="nm">${esc(x.train.number)} ${esc(x.train.name)}</span>
+        <span class="sub">${esc(x.train.source)} → ${esc(x.train.destination)} · <span class="${L.type === 'cancelled' ? 'late' : ''}">${esc(LIVE[L.type] || L.type || '')}</span>${delay ? ' · ' + delay : ''}</span></span>
+        <span class="pf">${st.platform ? 'PF ' + esc(st.platform) : ''}</span></button></li>`;
+    }).join('');
+  }
+  async function locateLd(num) {
+    $('ld-msg').textContent = `Finding ${num}…`;
+    try {
+      const d = await rr(`/trains/${encodeURIComponent(num)}/live?includeCoordinates=true`);
+      const cl = d.currentLocation || {}, c = cl.coordinates;
+      if (!c) { $('ld-msg').textContent = `${num}: no live position yet (${d.status || 'not running'}).`; return; }
+      const delay = d.delayMinutes > 0 ? `${d.delayMinutes} min late` : 'on time';
+      const where = cl.status === 'at-station' || !cl.distanceFromLastStationKm ? `at ${cl.stationName}` : `${cl.distanceFromLastStationKm} km past ${cl.stationName}`;
+      const inside = c.lng > 72.4 && c.lng < 73.8 && c.lat > 18.55 && c.lat < 19.95;
+      map.getSource('ld').setData({ type: 'FeatureCollection', features: inside ? [{ type: 'Feature',
+        properties: { label: `${num} · ${delay}` }, geometry: { type: 'Point', coordinates: [c.lng, c.lat] } }] : [] });
+      $('ld-msg').textContent = `${num} ${d.trainName || ''} is ${where}, ${delay}. From passengers' GPS, updated ${(d.lastUpdatedAt || '').slice(11, 16)}.`
+        + (inside ? '' : ' That is outside the Mumbai region, so it is not on this map.');
+      if (inside) moveTo([c.lng, c.lat], 15.2, 55);
+    } catch (e) { $('ld-msg').textContent = e.message; }
+  }
+
   /* ---------- map ---------- */
   function trackGeoJSON() {
     return { type: 'FeatureCollection', features: net.shapes.map((sh, i) => {
@@ -428,6 +509,7 @@
       antialias: true,
       attributionControl: { compact: true, customAttribution: 'Timetables: TracksideTransport (rail), reclaim.city (metro)' },
     });
+    if (new URLSearchParams(location.search).has('debug')) window.__map = map;
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     if (!mobile) map.setPadding({ left: 400, top: 0, right: 0, bottom: 0 });   // keep the centre clear of the panel
     map.on('load', () => {
@@ -452,13 +534,13 @@
         paint: { 'circle-color': '#ffffff', 'circle-stroke-color': '#2b3036',
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 9.5, ['+', 1.6, ['get', 'big']], 13, ['+', 3.5, ['*', 1.5, ['get', 'big']]], 16, 6],
           'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9.5, 0.8, 14, 1.6] } });
-      map.addSource('bodies', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addSource('bodies', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32, tolerance: 0.2 });
       map.addLayer({ id: 'trains-under', type: 'fill-extrusion', source: 'bodies', filter: ['==', ['get', 'under'], 1],
         paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 0.5 } });
       map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', filter: ['==', ['get', 'under'], 0],
         paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'],
           'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
-      map.addSource('heads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addSource('heads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32 });
       map.addLayer({ id: 'sel-halo', type: 'circle', source: 'heads', filter: ['==', ['get', 'key'], ''],
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 11, 15, 22], 'circle-color': 'rgba(0,0,0,0)',
           'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } });
@@ -468,6 +550,12 @@
         layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 11.5,
           'text-offset': [0, -2.1], 'text-allow-overlap': false, 'text-optional': true },
         paint: { 'text-color': '#16191d', 'text-halo-color': '#ffffff', 'text-halo-width': 1.4 } });
+      map.addSource('ld', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({ id: 'ld-dot', type: 'circle', source: 'ld', paint: { 'circle-radius': 9, 'circle-color': '#0b2545',
+        'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'map' } });
+      map.addLayer({ id: 'ld-label', type: 'symbol', source: 'ld', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'],
+        'text-size': 13, 'text-offset': [0, -1.7], 'text-allow-overlap': true },
+        paint: { 'text-color': '#0b2545', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
       map.addLayer({ id: 'station-labels', type: 'symbol', source: 'stations', minzoom: 11.2,
         layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'],
           'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10.5, 15, 13], 'text-offset': [0.8, 0], 'text-anchor': 'left',
@@ -489,6 +577,9 @@
         const pa = map.project(a.geometry.coordinates), pb = map.project(b.geometry.coordinates);
         return Math.hypot(pa.x - pt.x, pa.y - pt.y) - Math.hypot(pb.x - pt.x, pb.y - pt.y);
       })[0];
+      const body = map.queryRenderedFeatures([[pt.x - 6, pt.y - 6], [pt.x + 6, pt.y + 6]], { layers: ['trains', 'trains-under'] })
+        .find((f) => headByKey.has(f.properties.key));
+      if (body) return { train: headByKey.get(body.properties.key) };
       const tr = map.queryRenderedFeatures(box, { layers: ['train-hit'] });
       if (tr.length) return { train: near(tr) };
       const st = map.queryRenderedFeatures(box, { layers: ['stations'] });
@@ -535,6 +626,18 @@
       follow = !follow; $('follow').setAttribute('aria-pressed', String(follow));
       if (follow) { const r = running.find((x) => x.key === selTrain); if (r) moveTo(shapePoint(net.shapes[tpls[trips[r.ti][4]][3]], r.loc.km), Math.max(map.getZoom(), 14)); }
     });
+    $('ld-btn').addEventListener('click', checkLd);
+    $('ld-key').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const v = $('ld-key-input').value.trim();
+      if (!/^rg_[A-Za-z0-9]{8,}$/.test(v)) { $('ld-msg').textContent = 'That does not look like a RailRadar key. It starts with rg_.'; return; }
+      localStorage.setItem('rrKey', v); $('ld-key-input').value = ''; $('ld-key').hidden = true; checkLd();
+    });
+    $('ld-forget').addEventListener('click', () => {
+      localStorage.removeItem('rrKey'); localStorage.removeItem('rrLeft'); showQuota();
+      $('ld-msg').textContent = 'Key removed from this browser.';
+    });
+    $('ld-list').addEventListener('click', (e) => { const b = e.target.closest('button[data-num]'); if (b) locateLd(b.dataset.num); });
     $('s-board').addEventListener('click', (e) => { const r = e.target.closest('tr[data-key]'); if (r) selectTrain(r.dataset.key); });
     $('s-board').addEventListener('keydown', (e) => { const r = e.target.closest('tr[data-key]'); if (r && e.key === 'Enter') selectTrain(r.dataset.key); });
   }

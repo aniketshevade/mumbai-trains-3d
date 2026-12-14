@@ -101,6 +101,34 @@ def project_km(shape_xy, lon, lat):
     return best
 
 
+def smooth(pts, step=0.012, half=0.09):
+    """Resample a (lon, lat, km) line every `step` km and take a moving average over +-`half` km.
+    Removes the sideways jogs some source shapes have where routing hops between parallel tracks
+    at a station; moves gentle curves by a few metres at most. km values are kept."""
+    if len(pts) < 3 or pts[-1][2] - pts[0][2] < 4 * half:
+        return pts
+    out, j = [], 0
+    k = pts[0][2]
+    while k <= pts[-1][2]:
+        while j < len(pts) - 2 and pts[j + 1][2] < k:
+            j += 1
+        a, b = pts[j], pts[j + 1]
+        f = 0 if b[2] == a[2] else (k - a[2]) / (b[2] - a[2])
+        out.append((a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, k))
+        k += step
+    out.append(pts[-1])
+    n, w = len(out), max(1, round(half / step))
+    cx = [0.0] * (n + 1); cy = [0.0] * (n + 1)
+    for i, q in enumerate(out):
+        cx[i + 1] = cx[i] + q[0]; cy[i + 1] = cy[i] + q[1]
+    res = []
+    for i, q in enumerate(out):
+        r = min(w, i, n - 1 - i)           # shrink the window at the ends so they stay put
+        a, b = i - r, i + r + 1
+        res.append(((cx[b] - cx[a]) / (b - a), (cy[b] - cy[a]) / (b - a), q[2]))
+    return res
+
+
 def calendar_row(c):
     return {'days': [int(c[d]) for d in DAYS], 'start': c['start_date'], 'end': c['end_date']}
 
@@ -123,8 +151,8 @@ class Out:
         return self.st_index[key]
 
     def shape(self, line, pts_lonlat_km):
-        p = [(*xy(lon, lat), (lon, lat, km)) for lon, lat, km in pts_lonlat_km]
-        s = simplify(p, 5.0)
+        p = [(*xy(lon, lat), (lon, lat, km)) for lon, lat, km in smooth(pts_lonlat_km)]
+        s = simplify(p, 2.5)
         self.shapes.append({'c': [[round(q[2][0], 5), round(q[2][1], 5)] for q in s],
                             'd': [round(q[2][2], 3) for q in s]})
         self.shape_line.append(line)

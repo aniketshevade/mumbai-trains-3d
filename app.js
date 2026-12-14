@@ -59,15 +59,16 @@
   }
 
   // a curved box following the track: polygon ring around the centreline, half-width hw metres
-  function ribbon(pts, hw) {
+  function ribbon(pts, hw, shift = 0) {
     const m = pts.map(([lon, lat]) => [lon * KX, lat * KY]);
     const L = [], R = [];
     for (let i = 0; i < m.length; i++) {
       const p = m[Math.max(0, i - 1)], n = m[Math.min(m.length - 1, i + 1)];
       let dx = n[0] - p[0], dy = n[1] - p[1];
       const len = Math.hypot(dx, dy) || 1; dx /= len; dy /= len;
-      L.push([(m[i][0] - dy * hw) / KX, (m[i][1] + dx * hw) / KY]);
-      R.push([(m[i][0] + dy * hw) / KX, (m[i][1] - dx * hw) / KY]);
+      const l = shift + hw, r = shift - hw;
+      L.push([(m[i][0] - dy * l) / KX, (m[i][1] + dx * l) / KY]);
+      R.push([(m[i][0] - dy * r) / KX, (m[i][1] + dx * r) / KY]);
     }
     const ring = L.concat(R.reverse()); ring.push(ring[0]);
     return ring;
@@ -115,7 +116,7 @@
     const feats = [], heads = [];
     // on-screen size floor so trains stay visible when zoomed out, small enough not to merge into bands
     const zf = Math.min(1, Math.max(0, (zoom - 9.5) / 4.5));
-    const lenPx = 10 + 14 * zf, widthPx = 3 + 3.5 * zf;
+    const lenPx = 10 + 14 * zf, widthPx = 3 + 9 * Math.pow(zf, 1.6);
     for (const r of list) {
       const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], line = lineById[tr[0]];
       const head = shapePoint(sh, r.loc.km);
@@ -126,18 +127,32 @@
       const cars = CARS[tr[0]] || 6, carM = CAR_M[line.mode];
       const realLen = cars * carM / 1000;
       const lenKm = Math.max(realLen, lenPx * mpp / 1000);
-      const hw = Math.max(2, widthPx / 2 * mpp), h = Math.max(4.5, widthPx * 1.25 * mpp);
+      const hw = Math.max(1.9, widthPx / 2 * mpp), h = Math.max(4.2, widthPx * 1.2 * mpp);
       const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
+      // left-hand running: each train sits left of its direction of travel, fast trains one track further out
+      const shift = dir * hw * (tr[6] & 1 ? 3.4 : 1.15);
       const nCars = zoom >= 14.2 ? cars : zoom >= 12.6 ? 3 : 1;
-      const gapKm = nCars > 1 ? Math.max(0.0015, 1.6 * mpp / 1000) : 0;
+      const gapKm = nCars > 1 ? Math.max(0.0012, 1.4 * mpp / 1000) : 0;
       const carKm = (lenKm - gapKm * (nCars - 1)) / nCars;
       const under = UNDERGROUND.has(tr[0]) ? 1 : 0;
+      const detail = zoom >= 13.4;
+      const ac = (tr[6] & 2) !== 0;
+      const push = (a0, b0, w, z0, z1, color) => feats.push({ type: 'Feature',
+        properties: { key, color, b: z0 * h, h: z1 * h, under },
+        geometry: { type: 'Polygon', coordinates: [ribbon(shapeSlice(sh, Math.min(a0, b0), Math.max(a0, b0)), hw * w, shift)] } });
       for (let c = 0; c < nCars; c++) {
-        const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;
-        const a = Math.min(k0, k1), b = Math.max(k0, k1);
-        const nose = c === 0;
-        feats.push({ type: 'Feature', properties: { key, color: line.color, h: nose ? h * 1.04 : h, under },
-          geometry: { type: 'Polygon', coordinates: [ribbon(shapeSlice(sh, a, b), hw)] } });
+        const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
+        if (!detail) { push(k0, k1, 1, 0, 1, line.color); continue; }
+        // rake: undercarriage, livery band in the line colour, window band, white upper body, grey roof
+        push(k0, k1, 0.78, 0, 0.2, '#2d3137');
+        push(k0, k1, 1, 0.2, 0.5, line.color);
+        push(k0, k1, 1, 0.5, 0.75, ac ? '#24405e' : '#28313b');
+        push(k0, k1, 1, 0.75, 0.9, ac ? '#eaf1f8' : '#f2f3f5');
+        push(k0, k1, 0.8, 0.9, 1, '#b4bac2');
+        // driving cabs at both ends of the rake: dark windscreen face
+        const face = Math.min(carKm * 0.07, 0.0025);
+        if (c === 0) push(k1 - dir * face, k1, 1.02, 0.5, 0.86, '#161a1f');
+        if (c === nCars - 1) push(k0, k0 + dir * face, 1.02, 0.5, 0.86, '#161a1f');
       }
     }
     return { bodies: { type: 'FeatureCollection', features: feats }, heads: { type: 'FeatureCollection', features: heads } };
@@ -271,7 +286,7 @@
     if (fly) {
       const r = running.find((x) => x.key === key);
       const at = r ? shapePoint(net.shapes[tp[3]], r.loc.km) : [net.stations[tp[0][0]].lon, net.stations[tp[0][0]].lat];
-      moveTo(at, Math.max(map.getZoom(), 13));
+      moveTo(at, Math.max(map.getZoom(), 15.4), 55);
     }
   }
 
@@ -309,7 +324,7 @@
     $('s-lines').innerHTML = s.lines.map((id) => `${lineDot(lineById[id])}${lineById[id].name}`).join('<span class="sep"></span>');
     show('station');
     renderStation(nowSec());
-    if (fly) moveTo([s.lon, s.lat], Math.max(map.getZoom(), 13.2));
+    if (fly) moveTo([s.lon, s.lat], 16.3, 58);   // bird's-eye view of the station
   }
 
   function renderStation(t) {
@@ -338,9 +353,10 @@
     }).join('');
   }
 
-  function moveTo(center, zoom) {
+  function moveTo(center, zoom, pitch) {
     const opts = { center, zoom };
-    reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 700 });
+    if (pitch !== undefined) opts.pitch = pitch;
+    reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 1100 });
   }
 
   function overview() {
@@ -424,9 +440,9 @@
       const w = (rail, metro) => ['interpolate', ['linear'], ['zoom'], 9, ['case', ['get', 'metro'], metro[0], rail[0]], 14, ['case', ['get', 'metro'], metro[1], rail[1]], 17, ['case', ['get', 'metro'], metro[2], rail[2]]];
       map.addLayer({ id: 'track-casing', type: 'line', source: 'tracks', filter: ['==', ['get', 'running'], true],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-width': w([3.2, 6.5, 11], [2.6, 5, 8]) } }, firstSymbol);
+        paint: { 'line-color': '#ffffff', 'line-width': w([3.2, 5.5, 5], [2.6, 4.5, 4.5]) } }, firstSymbol);
       map.addLayer({ id: 'track', type: 'line', source: 'tracks', layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': ['get', 'color'], 'line-width': w([1.6, 3.6, 6], [1.3, 2.8, 4.5]) } }, firstSymbol);
+        paint: { 'line-color': ['get', 'color'], 'line-width': w([1.6, 3.2, 2.4], [1.3, 2.6, 2.2]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 14, 1, 17, 0.7] } }, firstSymbol);
       map.addLayer({ id: 'track-static', type: 'line', source: 'tracks', layout: { 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-opacity': 0.75, 'line-width': w([1.4, 3, 4], [1.2, 2.4, 3.5]), 'line-dasharray': [2, 1.6] } }, firstSymbol);
 
@@ -437,10 +453,10 @@
           'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9.5, 0.8, 14, 1.6] } });
       map.addSource('bodies', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       map.addLayer({ id: 'trains-under', type: 'fill-extrusion', source: 'bodies', filter: ['==', ['get', 'under'], 1],
-        paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-opacity': 0.5 } });
+        paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 0.5 } });
       map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', filter: ['==', ['get', 'under'], 0],
-        paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-opacity': 0.96,
-          'fill-extrusion-vertical-gradient': true } });
+        paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'],
+          'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
       map.addSource('heads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
       map.addLayer({ id: 'sel-halo', type: 'circle', source: 'heads', filter: ['==', ['get', 'key'], ''],
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 11, 15, 22], 'circle-color': 'rgba(0,0,0,0)',

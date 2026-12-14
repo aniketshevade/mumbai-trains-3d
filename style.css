@@ -95,8 +95,8 @@ h2 .dot { width: 11px; height: 11px; transform: translateY(-1px); }
 .stops li.here::before { background: var(--ink); box-shadow: 0 0 0 3px rgba(22, 25, 29, .15); }
 #s-lines { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 0; }
 #s-lines .sep { width: var(--s3); }
-.board { width: 100%; border-collapse: collapse; margin-top: var(--s4); font-size: 14px; }
-.board caption { text-align: left; }
+.board { width: 100%; border-collapse: collapse; margin-top: var(--s2); font-size: 14px; }
+.board-title { margin: var(--s4) 0 0; }
 .board th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 0 var(--s2) var(--s1) 0; border-bottom: 1px solid var(--line); }
 .board td { padding: 8px var(--s2) 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .board tr[data-key] { cursor: pointer; }

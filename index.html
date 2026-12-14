@@ -61,6 +61,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>
         Follow this train
       </button>
+      <p id="follow-hint" class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · Esc to stop</p>
       <ol id="t-stops" class="stops"></ol>
     </section>
 
@@ -74,7 +75,7 @@
       <p id="s-lines" class="muted"></p>
       <h3 class="label board-title">Next departures</h3>
       <table class="board">
-        <thead><tr><th scope="col">Time</th><th scope="col">To</th><th scope="col">F/S</th><th scope="col" class="num">In</th></tr></thead>
+        <thead><tr><th scope="col">Time</th><th scope="col">To</th><th scope="col">F/S</th><th scope="col">PF</th><th scope="col" class="num">In</th></tr></thead>
         <tbody id="s-board"></tbody>
       </table>
       <p id="s-empty" class="muted" hidden></p>
@@ -105,6 +106,7 @@
         <summary>About the data</summary>
         <ul id="sources" class="sources"></ul>
         <p class="muted">Suburban timetable: <a href="https://github.com/TracksideTransport/Mumbai-Suburban-Rail-GTFS" target="_blank" rel="noopener">community GTFS feed</a> (unofficial, built from Central and Western Railway public time tables; ODbL). 112 Western-line rows that repeated Harbour trains were removed. Fast means the train skips at least one station of its line. Rake liveries (Siemens, Bombardier, Medha, AC, metro) follow the real rake types, but timetables do not say which rake works which train, so each non-AC local gets one picked from its train number. Close up, each car is a 3D model wearing the side, front and end drawings from the rake asset sheets; Metro 2A/7, Line 3 and Navi Mumbai cars use the Line 1 drawing recoloured, as the sheets have no side view of them.</p>
+        <p class="muted">Platform numbers, 15-car marks and the Vasai Road – Diva – Panvel MEMU times: data published on <a href="https://m-indicator.online/" target="_blank" rel="noopener">m-indicator.online</a> (copied 14 Dec 2026), which says it draws on Mobond's m-Indicator. Its times match the railway time tables at 99% of stops.</p>
         <p class="muted">Metro timetable: <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener">India Metro feed by reclaim.city</a> (unofficial; ODbL). Lines marked ≈ publish headways only, so trains are spaced evenly at the stated frequency.</p>
         <p class="muted"> Track and stations © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors. Map tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>. Live long-distance data: <a href="https://railradar.in" target="_blank" rel="noopener">RailRadar</a>, with your own key.</p>
       </details>

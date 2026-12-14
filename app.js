@@ -7,7 +7,7 @@
   const DWELL = 20;                 // seconds stopped at each intermediate station
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
   const CAR_M = { rail: 20.5, metro: 22 };
-  const CARS = { WR: 12, CR: 12, HB: 12, TH: 12, PT: 12, M1: 4, M2A: 6, M2B: 6, M3: 8, M7: 6, NM1: 3 };
+  const CARS = { VD: 8, WR: 12, CR: 12, HB: 12, TH: 12, PT: 12, M1: 4, M2A: 6, M2B: 6, M3: 8, M7: 6, NM1: 3 };
   const UNDERGROUND = new Set(['M3']);
   // Rake liveries, colours from the reference sheets. The timetable does not say which rake works a service,
   // so non-AC locals get a livery picked from the train number: illustrative, not a record.
@@ -32,6 +32,7 @@
     if (id === 'NM1') return 'metro_nm1';
     if (id === 'M2A' || id === 'M2B' || id === 'M7') return 'metro_beml';
     if (tr[6] & 2) return 'ac';
+    if (id === 'VD') return 'medha';
     const lv = liveryOf(tr);
     if (lv === LIVERY.medha) return 'medha';
     if (lv === LIVERY.bombardier) return 'bombardier';
@@ -229,15 +230,24 @@
   }
 
   const name = (si) => net.stations[si].name;
+  const pfCache = new Map();
+  function pfOf(ti, pos) {                               // platform of trip ti at its stop pos (m-Indicator data), or ''
+    const raw = trips[ti][7];
+    if (!raw) return '';
+    if (!pfCache.has(ti)) pfCache.set(ti, raw.split(','));
+    return pfCache.get(ti)[pos] || '';
+  }
   function labelOf(tr) {
     const line = lineById[tr[0]];
-    const kind = line.mode === 'rail' ? (tr[6] & 1 ? ' fast' : ' slow') : '';
+    const kind = tr[0] === 'VD' ? ' MEMU' : line.mode === 'rail' ? (tr[6] & 1 ? ' fast' : ' slow') : '';
     return `${net.headsigns[tr[3]]}${kind}`;
   }
   function typeBadge(tr) {
     if (lineById[tr[0]].mode !== 'rail') return '<span class="fs m" title="Metro">M</span>';
+    if (tr[0] === 'VD') return '<span class="fs m" title="MEMU">MEMU</span>';
     const f = tr[6] & 1;
-    return `<span class="fs ${f ? 'f' : 's'}" title="${f ? 'Fast' : 'Slow'}">${f ? 'F' : 'S'}</span>` + (tr[6] & 2 ? '<span class="fs ac" title="Air-conditioned">AC</span>' : '');
+    return `<span class="fs ${f ? 'f' : 's'}" title="${f ? 'Fast' : 'Slow'}">${f ? 'F' : 'S'}</span>` + (tr[6] & 2 ? '<span class="fs ac" title="Air-conditioned">AC</span>' : '')
+      + (tr[6] & 4 ? '<span class="fs c15" title="15-car rake">15</span>' : '');
   }
   function typeOf(tr) {
     const line = lineById[tr[0]];
@@ -272,29 +282,72 @@
     map.getSource('heads').setData(heads);
     if (selTrain && follow && !map.isEasing()) {
       const r = running.find((x) => x.key === selTrain);
-      if (r) chase(r, false);
+      if (r) chase(r, false); else holdAtOrigin(false);
     }
   }
 
   /* ---------- chase camera: behind the followed train, turning with the track ---------- */
   let camBearing = null;
+  // Follow = orbit camera locked on the train. The view keeps its angle to the track (relBearing) as the train turns;
+  // drag orbits and tilts, scroll or pinch zooms from right beside the train out to the whole line.
+  let relBearing = 38, trackBearing = 0;
   function chaseView(r) {
     const tp = tpls[trips[r.ti][4]], sh = net.shapes[tp[3]];
     const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
     const a = shapePoint(sh, r.loc.km - dir * 0.05), b = shapePoint(sh, r.loc.km + dir * 0.01);
-    // look along the train from 38 degrees off its axis, so its side livery is in view; centre on the middle of the rake
-    const bearing = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI + 38;
+    const tb = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI;
     const tr = trips[r.ti], half = (CARS[tr[0]] || 6) * CAR_M[lineById[tr[0]].mode] / 2000;
-    return { center: shapePoint(sh, r.loc.km - dir * half), bearing };
+    return { center: shapePoint(sh, r.loc.km - dir * half), trackBearing: tb };   // centre on the middle of the rake
   }
+  const wrap = (d) => ((d % 360) + 540) % 360 - 180;
   function chase(r, ease) {
     const v = chaseView(r);
-    if (ease || camBearing === null) camBearing = v.bearing;
-    else camBearing += ((((v.bearing - camBearing) % 360) + 540) % 360 - 180) * 0.08;   // smooth turns
+    trackBearing = camBearing === null || ease ? v.trackBearing : trackBearing + wrap(v.trackBearing - trackBearing) * 0.08;  // smooth turns
+    const bearing = trackBearing + relBearing;
+    camBearing = bearing;
     if (ease) {
-      const opts = { center: v.center, bearing: v.bearing, pitch: 62, zoom: Math.max(map.getZoom(), 18.3) };
+      const opts = { center: v.center, bearing, pitch: 62, zoom: Math.max(map.getZoom(), 18.3) };
       reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 1400 });
-    } else map.jumpTo({ center: v.center, bearing: camBearing });
+    } else map.jumpTo({ center: v.center, bearing });
+  }
+  // a train that has not left yet: circle its origin station until it appears
+  function holdAtOrigin(ease) {
+    const ti = +selTrain.split(':')[0], s = net.stations[tpls[trips[ti][4]][0][0]];
+    const opts = { center: [s.lon, s.lat], bearing: trackBearing + relBearing };
+    if (ease) map.easeTo({ ...opts, pitch: 62, zoom: Math.max(map.getZoom(), 18.3), duration: reduceMotion ? 0 : 1400 });
+    else map.jumpTo(opts);
+  }
+  function startFollow() {
+    follow = true; camBearing = null; relBearing = 38;
+    $('follow').setAttribute('aria-pressed', 'true');
+    $('follow-hint').hidden = false;
+    map.dragPan.disable();                              // dragging now orbits instead of moving the map away
+    const r = running.find((x) => x.key === selTrain);
+    if (r) chase(r, true); else holdAtOrigin(true);
+  }
+  function stopFollow(resetView) {
+    if (!follow) return;
+    follow = false;
+    $('follow').setAttribute('aria-pressed', 'false');
+    $('follow-hint').hidden = true;
+    map.dragPan.enable();
+    if (resetView) map.easeTo({ pitch: 45, bearing: -8, zoom: Math.min(map.getZoom(), 16), duration: reduceMotion ? 0 : 600 });
+  }
+  function setupOrbit() {
+    const el = map.getCanvasContainer();
+    let drag = null;
+    el.addEventListener('pointerdown', (e) => { if (follow && e.button === 0) drag = { x: e.clientX, y: e.clientY, moved: false }; });
+    window.addEventListener('pointermove', (e) => {
+      if (!drag || !follow) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+      drag.moved = true; drag.x = e.clientX; drag.y = e.clientY;
+      relBearing = wrap(relBearing - dx * 0.35);
+      map.setPitch(Math.max(0, Math.min(85, map.getPitch() - dy * 0.3)));
+    });
+    window.addEventListener('pointerup', () => { drag = null; });
+    // right-drag / two-finger rotate also change the angle to the track
+    map.on('rotate', (e) => { if (follow && e.originalEvent) relBearing = wrap(map.getBearing() - trackBearing); });
   }
 
   /* ---------- textured 3D rakes: three.js inside the map ---------- */
@@ -440,7 +493,8 @@
 
   /* train view */
   function selectTrain(key, fly = true) {
-    selTrain = key; selStation = null; lastStopIdx = -1; follow = false;
+    stopFollow(false);
+    selTrain = key; selStation = null; lastStopIdx = -1;
     const [ti, off] = key.split(':').map(Number);
     const tr = trips[ti], tp = tpls[tr[4]], line = lineById[tr[0]];
     $('t-title').innerHTML = `${lineDot(line)}${hhmm(tripStart[ti])} ${name(tp[0][0])} → ${net.headsigns[tr[3]]}`;
@@ -478,7 +532,8 @@
     lastStopIdx = cur;
     $('t-stops').innerHTML = st.map((si, i) => {
       const cls = i < cur ? 'passed' : i === cur ? 'here' : '';
-      return `<li class="${cls}"><time>${hhmm(s0 + rel[i])}</time><span>${name(si)}</span></li>`;
+      const pf = pfOf(ti, i);
+      return `<li class="${cls}"><time>${hhmm(s0 + rel[i])}</time><span>${name(si)}</span><span class="spf">${pf ? 'PF ' + esc(pf) : ''}</span></li>`;
     }).join('');
     const list = $('t-stops'), here = list.querySelector('.here') || list.children[Math.ceil(cur)];
     if (here) list.scrollTop = here.offsetTop - list.clientHeight / 2;   // scroll the stop list only, keep the title in view
@@ -507,7 +562,7 @@
         const tp = tpls[tr[4]];
         if (pos === tp[0].length - 1) continue;          // terminates here
         const at = tripStart[ti] + tp[1][pos] + off;
-        if (at >= t - 30 && at < t + 3 * 3600) rows.push({ ti, off, at });
+        if (at >= t - 30 && at < t + 3 * 3600) rows.push({ ti, off, at, pos });
       }
     }
     rows.sort((a, b) => a.at - b.at);
@@ -519,7 +574,7 @@
     $('s-board').innerHTML = top.map((r) => {
       const tr = trips[r.ti], line = lineById[tr[0]], m = Math.max(0, Math.round((r.at - t) / 60));
       return `<tr data-key="${r.ti}:${r.off}" tabindex="0"><td class="num">${hhmm(r.at)}</td>
-        <td>${lineDot(line)}${net.headsigns[tr[3]]}</td><td>${typeBadge(tr)}</td>
+        <td>${lineDot(line)}${net.headsigns[tr[3]]}</td><td>${typeBadge(tr)}</td><td class="pfc">${pfOf(r.ti, r.pos) ? `<span>${esc(pfOf(r.ti, r.pos))}</span>` : ''}</td>
         <td class="num">${m === 0 ? 'now' : m + ' min'}</td></tr>`;
     }).join('');
   }
@@ -531,7 +586,8 @@
   }
 
   function overview() {
-    selTrain = null; selStation = null; follow = false;
+    stopFollow(false);
+    selTrain = null; selStation = null;
     map.setFilter('sel-halo', ['==', ['get', 'key'], '']);
     show('overview');
   }
@@ -659,12 +715,22 @@
       geometry: { type: 'Point', coordinates: [s.lon, s.lat] } })) };
   }
 
+  // yellow station name board with a black edge, stretched behind the label text
+  function boardImage() {
+    const w = 48, h = 40, c = document.createElement('canvas'); c.width = w; c.height = h;
+    const g = c.getContext('2d');
+    const rr = (x, y, ww, hh, r) => { g.beginPath(); g.roundRect(x, y, ww, hh, r); g.fill(); };
+    g.fillStyle = '#111214'; rr(0, 0, w, h, 7);
+    g.fillStyle = '#ffd100'; rr(3, 3, w - 6, h - 6, 5);
+    return { width: w, height: h, data: new Uint8Array(g.getImageData(0, 0, w, h).data.buffer) };
+  }
+
   function setupMap() {
     const mobile = matchMedia('(max-width: 760px)').matches;
     map = new maplibregl.Map({
       container: 'map', style: 'https://tiles.openfreemap.org/styles/positron',
       center: mobile ? [72.93, 19.08] : [72.93, 19.1], zoom: mobile ? 9.6 : 10.3, pitch: mobile ? 30 : 45, bearing: -8,
-      minZoom: 8.6, maxZoom: 19.5, maxPitch: 72,
+      minZoom: 8.6, maxZoom: 21.5, maxPitch: 85,
       maxBounds: [[72.4, 18.55], [73.8, 19.95]],   // MMR only: no national boundaries come into view
       antialias: true,
       attributionControl: { compact: true, customAttribution: 'Timetables: TracksideTransport (rail), reclaim.city (metro)' },
@@ -678,6 +744,21 @@
         map.addLayer({ id: 'buildings-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14,
           paint: { 'fill-extrusion-color': '#e6e7ea', 'fill-extrusion-opacity': 0.55,
             'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8], 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0] } }, firstSymbol);
+      }
+      if (map.getSource('openmaptiles')) {
+        // the station's own footprint: railway land tinted, platforms in name-board yellow
+        map.addLayer({ id: 'rail-land', type: 'fill', source: 'openmaptiles', 'source-layer': 'landuse', minzoom: 12.5,
+          filter: ['==', ['get', 'class'], 'railway'], paint: { 'fill-color': '#ffd100', 'fill-opacity': 0.12 } }, firstSymbol);
+        const plat = ['==', ['get', 'subclass'], 'platform'];
+        map.addLayer({ id: 'platform-areas', type: 'fill', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14,
+          filter: ['all', plat, ['==', ['geometry-type'], 'Polygon']],
+          paint: { 'fill-color': '#ffd100', 'fill-opacity': 0.9, 'fill-outline-color': '#111214' } }, firstSymbol);
+        map.addLayer({ id: 'platform-lines-casing', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14,
+          filter: ['all', plat, ['==', ['geometry-type'], 'LineString']], layout: { 'line-cap': 'butt' },
+          paint: { 'line-color': '#111214', 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 14, 3, 18, 22, 20, 80] } }, firstSymbol);
+        map.addLayer({ id: 'platform-lines', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14,
+          filter: ['all', plat, ['==', ['geometry-type'], 'LineString']], layout: { 'line-cap': 'butt' },
+          paint: { 'line-color': '#ffd100', 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 14, 2, 18, 19, 20, 74] } }, firstSymbol);
       }
       map.addSource('tracks', { type: 'geojson', data: trackGeoJSON() });
       const w = (rail, metro) => ['interpolate', ['linear'], ['zoom'], 9, ['case', ['get', 'metro'], metro[0], rail[0]], 14, ['case', ['get', 'metro'], metro[1], rail[1]], 17, ['case', ['get', 'metro'], metro[2], rail[2]]];
@@ -700,7 +781,8 @@
       map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, maxzoom: RAKE_Z, filter: ['==', ['get', 'under'], 0],
         paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'],
           'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
-      if (window.THREE) map.addLayer(makeRakeLayer());
+      try { if (window.THREE) map.addLayer(makeRakeLayer()); }
+      catch (err) { console.warn('3D rakes unavailable, using simple boxes:', err); rakesReady = false; }
       map.addSource('heads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32 });
       map.addLayer({ id: 'sel-halo', type: 'circle', source: 'heads', filter: ['==', ['get', 'key'], ''],
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 11, 15, 22], 'circle-color': 'rgba(0,0,0,0)',
@@ -721,11 +803,16 @@
       map.addLayer({ id: 'ld-label', type: 'symbol', source: 'ld', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'],
         'text-size': 13, 'text-offset': [0, -1.7], 'text-allow-overlap': true },
         paint: { 'text-color': '#0b2545', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
-      map.addLayer({ id: 'station-labels', type: 'symbol', source: 'stations', minzoom: 11.2,
-        layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'],
-          'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10.5, 15, 13], 'text-offset': [0.8, 0], 'text-anchor': 'left',
-          'symbol-sort-key': ['-', 0, ['get', 'big']] },
-        paint: { 'text-color': '#3a4048', 'text-halo-color': '#ffffff', 'text-halo-width': 1.3 } });
+      // station names: plain bold labels when zoomed out, yellow station name boards from zoom 12.8, growing with zoom
+      map.addImage('nameboard', boardImage(), { pixelRatio: 2, stretchX: [[10, 38]], stretchY: [[10, 30]], content: [8, 7, 40, 33] });
+      map.addLayer({ id: 'station-labels', type: 'symbol', source: 'stations', minzoom: 11,
+        layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'],
+          'text-size': ['interpolate', ['linear'], ['zoom'], 11, 11.5, 13, 13.5, 15, 16, 17, 19, 19, 23],
+          'text-anchor': 'bottom', 'text-offset': [0, -0.9], 'text-max-width': 9,
+          'icon-image': 'nameboard', 'icon-text-fit': 'both', 'icon-text-fit-padding': [3, 7, 2, 7],
+          'icon-optional': false, 'symbol-sort-key': ['-', 0, ['get', 'big']] },
+        paint: { 'text-color': '#111214', 'icon-opacity': ['step', ['zoom'], 0, 12.8, 1],
+          'text-halo-color': '#ffffff', 'text-halo-width': ['step', ['zoom'], 1.6, 12.8, 0] } });
       applyLineFilter();
       ready = true;
       draw(); tick(nowSec());
@@ -772,7 +859,7 @@
       else if (p.station) hoverPopup.setLngLat(p.station.geometry.coordinates).setText(p.station.properties.name).addTo(map);
       else hoverPopup.remove();
     });
-    map.on('dragstart', () => { if (follow) { follow = false; $('follow').setAttribute('aria-pressed', 'false'); } });
+    setupOrbit();
   }
 
   /* ---------- boot ---------- */
@@ -794,12 +881,11 @@
     setupSearch();
     setupMap();
     document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', overview));
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && (selTrain || selStation !== null)) overview(); });
-    $('follow').addEventListener('click', () => {
-      follow = !follow; $('follow').setAttribute('aria-pressed', String(follow));
-      if (follow) { camBearing = null; const r = running.find((x) => x.key === selTrain); if (r) chase(r, true); }
-      else map.easeTo({ pitch: 45, bearing: -8, duration: reduceMotion ? 0 : 600 });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (follow) stopFollow(true); else if (selTrain || selStation !== null) overview();
     });
+    $('follow').addEventListener('click', () => { follow ? stopFollow(true) : startFollow(); });
     $('ld-btn').addEventListener('click', checkLd);
     $('ld-key').addEventListener('submit', (e) => {
       e.preventDefault();

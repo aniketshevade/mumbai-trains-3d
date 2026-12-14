@@ -39,8 +39,10 @@ METRO_LINES = {  # metro route_id -> display line
     'l3': ('M3', 'Metro 3 (Aqua)'), 'red': ('M7', 'Metro 7 / 9 (Red)'), 'nm1': ('NM1', 'Navi Mumbai Metro 1'),
     'mono': ('MONO', 'Monorail'),
 }
-VDP = {'id': 'VD', 'name': 'Vasai Road – Diva – Panvel', 'color': '#2E7F86', 'mode': 'rail', 'running': False,
-       'note': 'Track only: no time table for these MEMU trains is published on the railway sites.'}
+VDP = {'id': 'VD', 'name': 'Vasai Road – Diva – Panvel', 'color': '#2E7F86', 'mode': 'rail', 'running': True,
+       'note': 'MEMU times from m-indicator.online; shown as far as Pen.'}
+MI_CSV = os.path.join(ROOT, 'raw', 'mindicator', 'mumbai-trains.csv')   # scraped from m-indicator.online, 14 Dec 2026
+MI_ALIAS = {'JCH': 'JCNR', 'DTV': 'DTVL'}     # m-Indicator codes that differ from the railway codes used here
 DAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
 
 LAT0 = 19.1
@@ -308,6 +310,44 @@ class Out:
         return self.tpl_index[key]
 
 
+def mindicator():
+    """Rows of the m-indicator.online scrape, or [] when the file is absent."""
+    if not os.path.exists(MI_CSV):
+        return []
+    with open(MI_CSV, newline='', encoding='utf-8') as f:
+        return list(csv.DictReader(f))
+
+
+def mi_code_fn():
+    """Map an m-Indicator (line, code, name) to the station code used here: by code, else by station name."""
+    stops = rd(RAW, 'stops.txt')
+    codes = {s['stop_id'] for s in stops}
+    norm = lambda n: ''.join(ch for ch in n.lower() if ch.isalpha())
+    by_name = {norm(s['stop_name']): s['stop_id'] for s in stops}
+
+    def f(line, code, name):
+        if line == 'western' and code == 'DR':
+            return 'DDR'                                    # m-Indicator codes both Dadars DR
+        if code in codes:
+            return code
+        return by_name.get(norm(name), MI_ALIAS.get(code, code))
+    return f
+
+
+def mi_platforms(rows):
+    """(train number, station code) -> most common platform; set of 15-car train numbers."""
+    votes = collections.defaultdict(collections.Counter)
+    car15 = set()
+    for r in rows:
+        if r['mode'] != 'suburban':
+            continue
+        if r['platform']:
+            votes[(r['train_number'], MI_CODE(r['line'], r['station_code'], r['station_name']))][r['platform']] += 1
+        if '15 CAR' in r['note'].upper():
+            car15.add(r['train_number'])
+    return {k: v.most_common(1)[0][0] for k, v in votes.items()}, car15
+
+
 def suburban(o):
     stops = {s['stop_id']: s for s in rd(RAW, 'stops.txt')}
     trips = rd(RAW, 'trips.txt')
@@ -380,9 +420,13 @@ def suburban(o):
                             [r[3] for r in rows])
         tpl = o.template(sidx, [r[2] - start for r in rows], kms, shape_idx[t['shape_id']])
         ac = 2 if t['route_id'] in AC_ROUTES else 0
-        o.trips.append([line, o.service(t['service_id']), t['trip_short_name'], o.headsign(t['trip_headsign']),
-                        tpl, start, fast | ac])
-    print('suburban: trips', len(o.trips), 'fast/slow', dict(sorted(fast_n.items())))
+        num = t['trip_short_name']
+        car15 = 4 if num in MI_15 else 0
+        pf = ','.join(MI_PF.get((num, c), '') for c in codes)
+        o.trips.append([line, o.service(t['service_id']), num, o.headsign(t['trip_headsign']),
+                        tpl, start, fast | ac | car15, pf if pf.strip(',') else ''])
+    with_pf = sum(1 for t in o.trips if t[7])
+    print('suburban: trips', len(o.trips), 'fast/slow', dict(sorted(fast_n.items())), 'with platforms', with_pf)
 
 
 def metro(o):
@@ -445,7 +489,7 @@ def metro(o):
         for a, b, h in freqs.get(t['trip_id'], []):
             starts += list(range(a, b, h))
         for s0 in (starts or [start]):
-            o.trips.append([lid, svc, '', hs, tpl, s0, 0])
+            o.trips.append([lid, svc, '', hs, tpl, s0, 0, ''])
             n += 1
     print('metro: trips', n, 'approx lines', sorted(METRO_LINES[r][0] for r in approx))
 
@@ -505,15 +549,56 @@ def vasai_line(o):
         if i:
             km += math.dist(coords[k], coords[line[i - 1]]) / 1000
         pts.append((k[0], k[1], km))
-    o.shape('VD', pts)
+    vd_idx, vd_xy = o.shape('VD', pts, on_track=True)
+    vd_st = {}
     for s in sts:
-        o.station(s['station_code'], s['name'], float(s['lon']), float(s['lat']), 'VD')
+        vd_st[s['station_code']] = (o.station(s['station_code'], s['name'], float(s['lon']), float(s['lat']), 'VD'),
+                                    project_km(vd_xy, float(s['lon']), float(s['lat']))[1])
     o.lines.append(VDP | {'source': VDP['note']})
-    print('Vasai-Diva-Panvel:', len(sts), 'stations')
+    # MEMU trips (m-Indicator 'diva' line): keep the stops on this track, Vasai Road ... Pen
+    by_trip = collections.defaultdict(list)
+    for r in MI_ROWS:
+        if r['line'] == 'diva':
+            by_trip[(r['train_id'], r['days'])].append(r)
+    n = 0
+    for (tid, days), rows in by_trip.items():
+        rows.sort(key=lambda r: int(r['seq']))
+        stops, t0 = [], None
+        for r in rows:
+            code = MI_ALIAS.get(r['station_code'], r['station_code'])
+            if code not in vd_st:
+                continue
+            tm = int(r['time_min'])
+            if t0 is not None and tm < t0:
+                tm += 1440                                  # runs past midnight
+            t0 = tm
+            stops.append((code, tm * 60))
+        if len(stops) < 2:
+            continue
+        kms = [vd_st[c][1] for c, _ in stops]
+        if not (all(a <= b for a, b in zip(kms, kms[1:])) or all(a >= b for a, b in zip(kms, kms[1:]))):
+            continue                                        # not a straight run along this track
+        sid = 'MI_' + days
+        if sid not in o.calendar:
+            ds = {int(d) for d in days.split('-') if d != ''}
+            o.calendar[sid] = {'days': [1 if ((i + 1) % 7) in ds else 0 for i in range(7)], 'start': '20261201', 'end': '20271231'}
+        start = stops[0][1]
+        tpl = o.template([vd_st[c][0] for c, _ in stops], [t - start for _, t in stops], kms, vd_idx)
+        o.trips.append(['VD', o.service(sid), rows[0]['train_number'], o.headsign(rows[-1]['station_name']), tpl, start, 0, ''])
+        n += 1
+    print('Vasai-Diva-Panvel:', len(sts), 'stations,', n, 'MEMU trips from m-Indicator')
+
+
+MI_ROWS, MI_PF, MI_15, MI_CODE = [], {}, set(), None
 
 
 def main():
+    global MI_ROWS, MI_PF, MI_15, MI_CODE
     os.makedirs(OUT, exist_ok=True)
+    MI_ROWS = mindicator()
+    MI_CODE = mi_code_fn()
+    MI_PF, MI_15 = mi_platforms(MI_ROWS)
+    print('m-Indicator rows', len(MI_ROWS), 'platform keys', len(MI_PF), '15-car trains', len(MI_15))
     o = Out()
     suburban(o)
     vasai_line(o)

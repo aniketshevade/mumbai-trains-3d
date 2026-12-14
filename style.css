@@ -135,6 +135,12 @@ input::placeholder { color: #646d78; }
 .fs.s { background: #2f7d32; }
 .fs.m { background: #3a3f46; }
 .fs.ac { background: #0d47a1; margin-left: 3px; }
+.fs.c15 { background: #ffd100; color: #111214; margin-left: 3px; }
+.board td.pfc { font: 800 15px/1 var(--cond); color: #111214; text-align: center; }
+.board td.pfc span { display: inline-block; min-width: 24px; padding: 2px 4px; border-radius: 3px; background: #ffd100; }
+.stops li { grid-template-columns: 50px 1fr auto; }
+.spf { font: 700 13px var(--cond); letter-spacing: .04em; color: var(--muted); }
+.follow-hint { margin: calc(-1 * var(--s2)) 0 var(--s4); }
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 th.num, td.num:last-child { text-align: right; }
 

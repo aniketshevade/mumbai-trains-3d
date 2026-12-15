@@ -1,10 +1,10 @@
 # Mumbai Trains Live: state
-Updated 2026-12-15 14:25 IST
+Updated 2026-12-15 14:45 IST
 
 ## Goal
 Live map of every Mumbai suburban local, metro, BEST/TMT/KDMT/VVMT bus and BOM/NMI aircraft, placed from timetables and
 live feeds, on real tracks and roads, as refined 3D vehicles (user's sheets as liveries), smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Everything below is pushed (HEAD deef881).
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Everything below is pushed (HEAD da531d8).
 
 ## Done (verified in Chrome unless noted)
 - 3D vehicles: vehicles.js = one instanced three.js layer (API MTL.v3d.define/put/pick/project). Models from
@@ -17,6 +17,9 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 - BEST buses move between sparse GPS fixes (~1 per 4 min) along their route line by trip_updates.pb predicted stop
   times; bus marker colours in a darker grade than every line (BEST #6F1530, TMT #1E4A2A, KDMT #6E4A0E, VVMT #13314F).
 - Bus route lines follow OSM roads (scripts/road_graph.py + build_bus.py; 134 of 31,904 hops still straight).
+- Bus stops on the map: neutral white/grey dots from z14 and names from z16.5, from data/bus_stops.json (10,047 stops:
+  BEST 5,802, TMT 3,286, VVMT 769, KDMT 190). Agency toggles filter them with the route lines; clicking a stop opens
+  the bus panel with its routes, highlights those route lines, and hides the irrelevant Follow button.
 - Follow camera for trains, buses and aircraft (Follow buttons in each panel view).
 - index.html links carry ?v=<commit> (scripts/stamp.py). Desktop 1440 and phone 390×844 screenshots checked.
 
@@ -42,6 +45,12 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
   nearest bus marker KDMT 22.3 (TMT 22.5) — all above the 20 used for bus markers. Verified in Chrome at 1440×900
   and 390×844: TH line and panel swatch render dark olive, distinct from the yellows; maxBounds unchanged
   [[72.4,18.55],[73.8,19.95]]; 0 page errors. Screenshots /tmp/th-desktop.png and /tmp/th-phone.png.
+- Pushed with approval: deef881..da531d8; key scan clean, no Co-Authored-By lines. Pages build for da531d8 reached
+  `built`; live `data/network.json` serves TH `#637300`. Untracked left alone: CLAUDE.md, prompts/, proxy/.gitignore.
+- Bus stops verified in Chrome at 1440×900 and 390×844: source has 10,047 features, both layers present, filter follows
+  agency toggles; clicking a stop (Veer Hutatma Bhai Kotwal Udyan (Plaza)) opened the panel with its single route 59 AS
+  and no Follow button; 0 page errors. 4× throttle fps at Dadar: z14 60, z16.5 60.1, z18 60 (medians, 3 samples each).
+  Screenshots /tmp/stops-desktop.png, /tmp/stops-phone.png, /tmp/stops-click.png.
 
 ## Next
 1. Older open items: CSMT platform-track spreading (all Central/Harbour patterns funnel into 1–2 platform tracks);

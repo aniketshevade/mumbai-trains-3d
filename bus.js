@@ -308,6 +308,27 @@
   }
   const colorExpr = ['match', ['get', 'a'], ...Object.entries(AG).flatMap(([k, v]) => [k, v.color]), '#777'];
 
+  // Stop points reuse the stop directory already loaded for bus-panel stop names. Dots are neutral so they never
+  // wear a bus or line colour; the agency toggles filter them with the route lines.
+  function stopsGeoJSON() {
+    return { type: 'FeatureCollection', features: stops.stops.map((s, i) => ({ type: 'Feature',
+      properties: { i, n: titleCase(s[0]), a: stops.ids[i].split('_')[0] },
+      geometry: { type: 'Point', coordinates: [s[1], s[2]] } })) };
+  }
+  function addStopLayers() {
+    if (!map || !stops || map.getLayer('bus-stops')) return;
+    map.addSource('bus-stops', { type: 'geojson', data: stopsGeoJSON(), tolerance: 0.5 });
+    map.addLayer({ id: 'bus-stops', type: 'circle', source: 'bus-stops', minzoom: 14,
+      paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 1.6, 16, 2.6, 18, 4],
+        'circle-color': '#ffffff', 'circle-stroke-color': '#4b5563',
+        'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 14, 0.8, 18, 1.4] } }, 'stations');
+    map.addLayer({ id: 'bus-stop-labels', type: 'symbol', source: 'bus-stops', minzoom: 16.5,
+      layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Regular'], 'text-size': 10,
+        'text-offset': [0, -1.2], 'text-allow-overlap': false, 'text-optional': true },
+      paint: { 'text-color': '#16191d', 'text-halo-color': '#ffffff', 'text-halo-width': 1.3 } }, 'stations');
+    applyFilter();
+  }
+
   async function init(m) {
     map = m;
     await loaded;
@@ -321,6 +342,7 @@
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': colorExpr, 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 15, 5, 18, 8], 'line-opacity': 0.9 } }, 'track-casing');
     map.addSource('bus', { type: 'geojson', data: empty });
+    loadStops().then(addStopLayers);
     if (V) defineBuses();
     map.addLayer({ id: 'bus-dots', type: 'circle', source: 'bus', maxzoom: BODY_Z,
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 3, 15, 4.5], 'circle-color': ['get', 'c'],
@@ -346,6 +368,7 @@
   function applyFilter() {
     const f = ['in', ['get', 'a'], ['literal', [...visible]]];
     map.setFilter('bus-lines', f);
+    if (map.getLayer('bus-stops')) map.setFilter('bus-stops', f);
     lastDraw = 0;
     if (visible.has('BEST') && !live.size) pollLive();
   }
@@ -383,13 +406,36 @@
     MTL.overview();
     sel = hit.key;
     MTL.show('bus'); MTL.setSheet(true);
+    if (sel[0] === 'S') { renderStop(Number(sel.slice(1))); if (fly) MTL.moveTo(hit.at, Math.max(map.getZoom(), 16)); lastDraw = 0; return; }
     render();
     loadStops().then(render);
     if (fly) MTL.moveTo(hit.at, Math.max(map.getZoom(), 15.5));
     lastDraw = 0;
   }
+  // A selected stop shows the routes that call there, using the same panel as a selected bus.
+  function renderStop(si) {
+    if (!stops || !data) return;
+    const name = titleCase(stopName(si)), agency = stops.ids[si].split('_')[0];
+    const routes = data.routes.map((r, i) => i).filter((i) => stops.route_stops[i] && stops.route_stops[i].includes(si));
+    const color = AG[agency] ? AG[agency].color : '#777';
+    $('b-title').innerHTML = `<span class="dot" style="--c:${color}"></span>${esc(name)}`;
+    $('b-route').textContent = 'Bus stop';
+    $('b-meta').textContent = `${AG[agency] ? AG[agency].name : agency} · ${routes.length} ${routes.length === 1 ? 'route' : 'routes'}`;
+    $('b-follow').hidden = true;
+    $('b-status').textContent = routes.length
+      ? `Routes ${routes.slice(0, 8).map((i) => data.routes[i][1]).join(', ')}${routes.length > 8 ? '…' : ''}.`
+      : 'No scheduled routes in the bundled timetable.';
+    map.setFilter('bus-sel-line', routes.length ? ['any', ...routes.map((i) => ['in', `|${i}|`, ['get', 'r']])] : ['==', ['get', 'r'], '-']);
+    const ol = $('b-stops');
+    ol.style.setProperty('--lc', color);
+    ol.innerHTML = routes.map((i) => { const r = data.routes[i];
+      return `<li><time>${esc(r[1])}</time><span>${esc(titleCase(r[2]))}</span><span></span></li>`; }).join('')
+      || '<li><span></span><span class="muted">No routes.</span></li>';
+  }
+
   function render() {
-    if (!sel || !data) return;
+    if (!sel || !data || sel[0] === 'S') return;
+    $('b-follow').hidden = false;
     let ri, agency, statusText, list = [], here = -1, times = null, meta;
     if (sel[0] === 'L') {
       const v = live.get(sel.slice(1));
@@ -432,22 +478,26 @@
     tick() {
       for (const id of Object.keys(AG)) { const el = document.querySelector(`[data-bcount="${id}"]`); if (el) el.textContent = visible.has(id) ? (shown.by?.[id] || 0) : '–'; }
       const g = document.querySelector('[data-gcount="bus"]'); if (g) g.textContent = shown.live + shown.sched;
-      if (sel) render();
+      if (sel && sel[0] !== 'S') render();
     },
     summary: () => (shown.live + shown.sched ? `${(shown.live + shown.sched).toLocaleString('en-IN')} buses` : ''),
     pick(pt) {
       if (!map || !map.getLayer('bus-dots')) return null;
       if (V && V.ready && map.getZoom() >= BODY_Z) {
         const it = V.pick(pt, 'bus', 18);
-        return it ? { key: it.ref, at: current.get(it.ref) || [it.lon, it.lat] } : null;
+        if (it) return { key: it.ref, at: current.get(it.ref) || [it.lon, it.lat] };
       }
       const fs = map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-dots'] });
-      if (!fs.length) return null;
+      if (!fs.length) {
+        const ss = map.getLayer('bus-stops') ? map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-stops'] }) : [];
+        return ss.length ? { key: `S${ss[0].properties.i}`, at: ss[0].geometry.coordinates } : null;
+      }
       const key = fs[0].properties.key;
       return { key, at: current.get(key) || fs[0].geometry.coordinates };
     },
     label(hit) {
       if (!data) return '';
+      if (hit.key[0] === 'S') return titleCase(stopName(Number(hit.key.slice(1)))) || 'Bus stop';
       if (hit.key[0] === 'L') { const v = live.get(hit.key.slice(1)), ri = v && routeById[v.route]; return ri != null ? `BEST ${data.routes[ri][1]} · ${titleCase(data.routes[ri][2])}` : 'BEST bus'; }
       const [k] = hit.key.slice(1).split(':').map(Number), r = data.routes[data.trips[k][1]];
       return `${r[0]} ${r[1]} · ${titleCase(r[2])}`;

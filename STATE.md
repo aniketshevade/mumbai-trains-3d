@@ -55,8 +55,8 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 1. Ground aircraft (user's main ask): no open feed hears BOM/NMI ground traffic (checked 18:30 IST: OpenSky 4 aircraft,
    adsb.lol 6, none on ground; OpenSky times out from Vercel; airplanes.live/adsb.one 403). Options put to user:
    estimate from heard arrivals, place from flight schedules, or a receiver near BOM feeding adsb.lol.
-2. Monorail + ferries from ~/Knowgyan/mumbai-local-trains/mumbai-monorail.csv (2,318 stop times) and ferries.csv
-   (33 routes, first/last/frequency); check Monorail is actually running in Dec 2026 before drawing trains.
+2. Ferries done (ferry.js, scripts/build_ferries.py, 13 routes); Monorail labelled suspended (no trains until it
+   reopens; mumbai-monorail.csv ready when it does). Missing ferry jetties: Arnala, Navapur, Murbe, Karanja, Sassoon Dock.
 3. Trees/car parks inside airports like Tiny BLR (OSM landuse=parking, natural=tree).
 3. CSMT platform-track spreading; metro per-train times; OpenSky timeout on the relay; shrink glb models.
 
@@ -71,7 +71,8 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 - Should DECISIONS.md stay committed in the public repo?
 
 ## Key files
-- app.js: trains, layers, viaducts, follow, picking. bus.js: buses, stops. air.js: aircraft. vehicles.js: 3D layer.
+- app.js: trains, layers, viaducts, follow, picking, search. bus.js: buses, stops. air.js: aircraft, airports.
+  ferry.js: ferries. vehicles.js: 3D layer.
 - scripts/: build.py, build_bus.py + road_graph.py, build_nmmt.py, make_models.py, make_rake_textures.py,
   make_vehicle_textures.py, build_airports.py, stamp.py, preview_models.py. raw/ (git-ignored): sources, sheets, roads cache.
 

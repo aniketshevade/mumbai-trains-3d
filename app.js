@@ -27,6 +27,8 @@
   const CAR_DIM = { rail: [20.7, 3.66, 4.15], metro: [22, 3.2, 3.9] };   // model length, width, height in metres
   // metro decks on viaducts and Line 3 in its tunnel, in metres above the street (one height per line: depots and
   // ramps at the ends are not modelled)
+  // lines with track but no trains, and why: Monorail suspended since 20 Sep 2025, no restart before 2027 (MMRDA, Nov 2026)
+  const NOT_RUNNING = { MONO: 'suspended' };
   const ELEV = { M1: 13, M2A: 13, M2B: 13, M7: 13, NM1: 11, MONO: 10, M3: -14 };
   const NOSE = { siemens_cr: ['raked', 0.027], siemens_wr: ['raked', 0.017], bombardier: ['raked', 0.017], ac: ['flat', 0.006], medha: ['flat', 0.009] };
   const ROOF = { medha: '#9AA0A6', ac: '#B0B5BB' };
@@ -461,7 +463,7 @@
         <li><button type="button" class="line" data-line="${l.id}" aria-pressed="true" ${l.running ? '' : 'data-static'}>
           <span class="swatch${l.running ? '' : ' dashed'}" style="--c:${l.color}"></span>
           <span class="lname">${l.name}${l.approx ? '<span class="approx" title="Timetable gives headways only, so positions are approximate">≈</span>' : ''}</span>
-          <span class="count" ${l.running ? `data-count="${l.id}"` : ''}>${l.running ? '' : 'track only'}</span>
+          <span class="count" ${l.running ? `data-count="${l.id}"` : ''}>${l.running ? '' : (NOT_RUNNING[l.id] || 'track only')}</span>
         </button></li>`).join('')}</ul></li>`).join('');
     $('lines').addEventListener('click', (e) => {
       const g = e.target.closest('button.group-toggle');

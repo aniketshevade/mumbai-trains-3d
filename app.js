@@ -600,15 +600,21 @@
   /* search + nearest */
   function setupSearch() {
     const input = $('search'), list = $('results');
+    // stations first, then what the bus and air layers find (bus stops, airports); each result opens the panel a map
+    // click on it would
+    let found = [];
     const render = () => {
       const q = input.value.trim().toLowerCase();
       if (!q) { list.hidden = true; return; }
       const hits = net.stations.map((s, i) => ({ s, i, p: s.name.toLowerCase().indexOf(q) }))
-        .filter((h) => h.p >= 0).sort((a, b) => a.p - b.p || a.s.name.localeCompare(b.s.name)).slice(0, 8);
+        .filter((h) => h.p >= 0).sort((a, b) => a.p - b.p || a.s.name.localeCompare(b.s.name)).slice(0, 5);
+      const more = ext.layers.flatMap((L) => (L.search ? L.search(q, () => { if (input.value.trim().toLowerCase() === q) render(); }) : []));
+      more.sort((a, b) => (a.sub.startsWith('Airport') ? 0 : 1) - (b.sub.startsWith('Airport') ? 0 : 1));
+      found = [...hits.map((h) => ({ go: () => selectStation(h.i), html: `<span>${h.s.name}</span><span class="dots">${h.s.lines.map((id) => lineDot(lineById[id])).join('')}</span>` })),
+        ...more.slice(0, 10 - hits.length).map((m) => ({ go: m.go, html: `<span>${esc(m.name)}</span><span class="muted small">${esc(m.sub)}</span>` }))];
       list.hidden = false;
-      list.innerHTML = hits.length ? hits.map((h) => `<li><button type="button" data-si="${h.i}">
-        <span>${h.s.name}</span><span class="dots">${h.s.lines.map((id) => lineDot(lineById[id])).join('')}</span></button></li>`).join('')
-        : '<li class="muted small">No station by that name.</li>';
+      list.innerHTML = found.length ? found.map((f, k) => `<li><button type="button" data-k="${k}">${f.html}</button></li>`).join('')
+        : '<li class="muted small">Nothing by that name.</li>';
     };
     input.addEventListener('input', render);
     input.addEventListener('keydown', (e) => {
@@ -616,8 +622,9 @@
       if (e.key === 'Escape') { input.value = ''; render(); }
     });
     list.addEventListener('click', (e) => {
-      const b = e.target.closest('button[data-si]'); if (!b) return;
-      input.value = ''; render(); selectStation(+b.dataset.si);
+      const b = e.target.closest('button[data-k]'); if (!b) return;
+      const f = found[+b.dataset.k];
+      input.value = ''; render(); stopFollow(false); f.go();
     });
     $('near').addEventListener('click', () => {
       const msg = $('near-msg');

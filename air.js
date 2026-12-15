@@ -558,6 +558,8 @@
       if (selApt && Date.now() - aptDrawn > 5000) renderAirport();
     },
     summary: () => (planes.size ? `${planes.size} aircraft` : ''),
+    search: (q) => AIRPORTS.filter((A) => `${A.short} airport ${A.name} ${A.id} ${A.icao}`.toLowerCase().includes(q))
+      .map((A) => ({ name: `${A.short} airport`, sub: `Airport · ${A.id}`, go: () => selectAirport(A.id, true) })),
     pick(pt) {
       if (!map || !map.getLayer('air-planes')) return null;
       if (V && V.ready && map.getZoom() >= Z3D) { const it = V.pick(pt, 'air', 26); return it ? { hex: it.ref, at: [it.lon, it.lat] } : null; }

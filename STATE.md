@@ -4,7 +4,7 @@ Updated 2026-12-15 18:10 IST
 ## Goal
 Live map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus and BOM/NMI aircraft from timetables and live feeds,
 on real tracks and roads, as refined 3D vehicles wearing the user's sheets, smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 41ab65c.
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 06ffed9 (Pages built 2026-12-15 18:15 IST).
 
 ## Done (verified in Chrome, pushed)
 - vehicles.js: instanced three.js layer (MTL.v3d.define/put/pick/project), models from scripts/make_models.py. Trains
@@ -42,17 +42,22 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
   does not reach a background window) pinch 18 → 16.7 → 18.4 centred, one-finger orbit 17.5° per 100 px.
 - Base 3D buildings > 340 m drawn at 8 m (OSM typos 900, 1,000, 1,582 m around Kandivali/Malad).
 
+- 2026-12-15 evening (local commit, not pushed): one search for stations, bus stops and airports; NMMT dark disc under
+  3D buses; KDMT row note "trips before 11:00 only" (both open feeds publish only 39–54 early trips).
+
 ## Known issues
-- User said WAIT on push. Commits 9659432, 57e8c98 and the follow/altitude commit are local only.
 - NMMT's white livery nearly vanishes on the pale map at z14.5–16.5 (no fix yet; bends the literal-sheet rule).
 - OSM has no apron around BOM Terminal 2 and nothing north of NMI Terminal 1 (future phases), so those stay bare.
 - Overpass flaky (502/504); build_airports.py retries mirrors and caches raw/airports/.
 - Aircraft on the BOM apron in 3D (relay serves adsb.lol/adsb.fi only). Phone UI only in emulation.
 
 ## Next
-1. User to check buses and airports locally, then say push: `python3 scripts/stamp.py` was run; `git push` →
-   `gh api repos/aniketshevade/mumbai-trains-live/pages/builds/latest`.
-2. NMMT visibility; maybe trees/car parks inside airports like Tiny BLR (OSM landuse=parking, natural=tree).
+1. Ground aircraft (user's main ask): no open feed hears BOM/NMI ground traffic (checked 18:30 IST: OpenSky 4 aircraft,
+   adsb.lol 6, none on ground; OpenSky times out from Vercel; airplanes.live/adsb.one 403). Options put to user:
+   estimate from heard arrivals, place from flight schedules, or a receiver near BOM feeding adsb.lol.
+2. Monorail + ferries from ~/Knowgyan/mumbai-local-trains/mumbai-monorail.csv (2,318 stop times) and ferries.csv
+   (33 routes, first/last/frequency); check Monorail is actually running in Dec 2026 before drawing trains.
+3. Trees/car parks inside airports like Tiny BLR (OSM landuse=parking, natural=tree).
 3. CSMT platform-track spreading; metro per-train times; OpenSky timeout on the relay; shrink glb models.
 
 ## Dead ends

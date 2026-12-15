@@ -10,7 +10,7 @@
   const AG = {
     BEST: { name: 'BEST', color: '#6F1530', live: true },
     TMT: { name: 'TMT (Thane)', color: '#1E4A2A' },
-    KDMT: { name: 'KDMT (Kalyan–Dombivli)', color: '#6E4A0E' },
+    KDMT: { name: 'KDMT (Kalyan–Dombivli)', color: '#6E4A0E', note: 'trips before 11:00 only' },   // all its published feed has
     VVMT: { name: 'VVMT (Vasai–Virar)', color: '#13314F' },
     NMMT: { name: 'NMMT (Navi Mumbai)', color: '#584C4C' },
   };
@@ -23,6 +23,7 @@
   const $ = (id) => document.getElementById(id);
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  let stopIndex = null;
   let data = null, lines = [], routeById = {}, routeLine = [], stops = null, stopsLoading = null, preds = new Map(), headings = new Map();
   let map = null, sel = null, lastDraw = 0, liveOk = null, liveAt = 0, shown = { live: 0, sched: 0 }, current = new Map();
   const visible = new Set(Object.keys(AG));
@@ -295,7 +296,7 @@
     current = new Map(); headings = new Map();
     shown = { live: 0, sched: 0, by: {} };
     const add = (key, at, brg, agency, num, stale, sched) => {
-      const props = { key, c: AG[agency].color, n: num, st: stale ? 1 : 0, s: sched ? 1 : 0, sel: key === sel ? 1 : 0 };
+      const props = { key, a: agency, c: AG[agency].color, n: num, st: stale ? 1 : 0, s: sched ? 1 : 0, sel: key === sel ? 1 : 0 };
       pts.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: at } });
       if (bodiesOn && b.contains(at)) bodies.push({ v: `bus:${agency}:${lod}${stale ? ':old' : ''}`, lon: at[0], lat: at[1],
         yaw: Math.PI / 2 - (brg || 0) * Math.PI / 180, sx: k, sy: k, sz: k, sh: 0.32, ref: key, hh: 1.6 });
@@ -366,6 +367,11 @@
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 3, 15, 4.5], 'circle-color': ['get', 'c'],
         'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 13, 1.2],
         'circle-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1], 'circle-stroke-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1] } }, 'stations');
+    // NMMT's white livery all but vanishes on the pale map once buses are 3D: a dark disc in its colour lies under each
+    // one (the sheet itself stays as drawn)
+    map.addLayer({ id: 'bus-plate', type: 'circle', source: 'bus', minzoom: BODY_Z, filter: ['==', ['get', 'a'], 'NMMT'],
+      paint: { 'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], BODY_Z, 9, 16.5, 11, 18, 26, 20, 100],
+        'circle-color': AG.NMMT.color, 'circle-opacity': 0.55, 'circle-blur': 0.15, 'circle-pitch-alignment': 'map' } }, 'stations');
     map.addLayer({ id: 'bus-sel', type: 'circle', source: 'bus', filter: ['==', ['get', 'sel'], 1],
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 9, 16, 18], 'circle-color': 'rgba(0,0,0,0)',
         'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } }, 'stations');
@@ -399,7 +405,7 @@
     li.innerHTML = `<button type="button" class="group-toggle" aria-expanded="${open}"><span class="label">Buses</span><span class="gcount" data-gcount="bus"></span>
       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
       <ul${open ? '' : ' hidden'}>${Object.entries(AG).map(([id, a]) => `<li><button type="button" class="line" data-bus="${id}" aria-pressed="true">
-        <span class="swatch" style="--c:${a.color}"></span><span class="lname">${a.name}${a.live ? ' <span class="live-tag">GPS</span>' : '<span class="approx" title="No live feed: placed from the timetable">≈</span>'}</span>
+        <span class="swatch" style="--c:${a.color}"></span><span class="lname">${a.name}${a.live ? ' <span class="live-tag">GPS</span>' : '<span class="approx" title="No live feed: placed from the timetable">≈</span>'}${a.note ? ` <span class="muted">· ${a.note}</span>` : ''}</span>
         <span class="count" data-bcount="${id}"></span></button></li>`).join('')}</ul>`;
     $('lines').appendChild(li);
     li.addEventListener('click', (e) => {
@@ -521,6 +527,25 @@
       return `${r[0]} ${r[1]} · ${titleCase(r[2])}`;
     },
     select,
+    // search: bus stops by name, one result per name within 2.5 km (both directions' stops), with the operators there
+    search(q, again) {
+      if (!stops) { loadStops().then(again); return []; }
+      if (!stopIndex) {
+        const byName = new Map();
+        stopIndex = [];
+        stops.stops.forEach(([name, lon, lat], i) => {
+          const n = name.toLowerCase(), ag = (stops.ids[i].split('_')[0] || '').toUpperCase();
+          const near = (byName.get(n) || []).find((x) => Math.hypot((x.at[0] - lon) * KX, (x.at[1] - lat) * KY) < 2500);
+          const x = near || { n, name: titleCase(name), i, at: [lon, lat], ag: new Set() };
+          if (!near) { stopIndex.push(x); byName.set(n, [...(byName.get(n) || []), x]); }
+          if (AG[ag]) x.ag.add(ag);
+        });
+      }
+      return stopIndex.map((x) => ({ x, p: x.n.indexOf(q) })).filter((h) => h.p >= 0)
+        .sort((a, b) => a.p - b.p || a.x.n.length - b.x.n.length).slice(0, 6)
+        .map(({ x }) => ({ name: x.name, sub: `Bus stop${x.ag.size ? ' · ' + [...x.ag].join(', ') : ''}`,
+          go: () => select({ key: `S${x.i}`, at: x.at }, true) }));
+    },
     clear() { sel = null; lastDraw = 0; if (map && map.getLayer('bus-sel-line')) map.setFilter('bus-sel-line', ['==', ['get', 'r'], '-']); },
     status: () => ({ liveOk, liveAt }),
   };

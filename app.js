@@ -179,10 +179,9 @@
       // half-width: pixel floor when zoomed out; close to a real 3.7 m car (tracks ~5 m apart) when zoomed in
       const hw = Math.max(2.2, Math.min(widthPx / 2 * mpp, 2.5 + 9 * Math.max(0, 15 - zoom))), h = Math.max(4.4, hw * 2.3);
       const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
-      // left-hand running: each train sits left of its direction of travel, fast trains one track further out
-      // on real OSM tracks no offset, except stretches the build marked as shared head-on: there keep left of the track
-      const headOn = sh.h && sh.h.some(([a, b]) => r.loc.km >= a && r.loc.km <= b);
-      const shift = sh.t && !headOn ? 0 : dir * hw * (sh.t ? 1.1 : tr[6] & 1 ? 3.4 : 1.15);
+      // trains routed onto real OSM tracks sit exactly on their track, never shifted (a shift put rakes on platforms);
+      // only the few patterns left on the timetable's own line keep left of it, fast trains one track further out
+      const shift = sh.t ? 0 : dir * hw * (tr[6] & 1 ? 3.4 : 1.15);
       const nCars = zoom >= 14.2 ? cars : zoom >= 12.6 ? 3 : 1;
       const gapKm = nCars > 1 ? Math.max(0.0012, 1.4 * mpp / 1000) : 0;
       const carKm = (lenKm - gapKm * (nCars - 1)) / nCars;

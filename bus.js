@@ -4,21 +4,26 @@
   'use strict';
   const MTL = window.MTL = window.MTL || { layers: [] };
   const FEED = 'https://maps.reclaim.city/mumbai/rt/vehicle_positions.pb';
+  const TRIPS_FEED = 'https://maps.reclaim.city/mumbai/rt/trip_updates.pb';
+  // Bus colours sit in a darker grade than every rail and metro line colour (CIEDE2000 distance ≥ 20 from each line
+  // and ≥ 24 from each other), so a bus never wears a line's colour: the old BEST red was Metro 7's, TMT blue Metro 1's.
   const AG = {
-    BEST: { name: 'BEST', color: '#D7261E', live: true },
-    TMT: { name: 'TMT (Thane)', color: '#1F6FB2' },
-    KDMT: { name: 'KDMT (Kalyan–Dombivli)', color: '#E07B00' },
-    VVMT: { name: 'VVMT (Vasai–Virar)', color: '#6B3FA0' },
+    BEST: { name: 'BEST', color: '#6F1530', live: true },
+    TMT: { name: 'TMT (Thane)', color: '#1E4A2A' },
+    KDMT: { name: 'KDMT (Kalyan–Dombivli)', color: '#6E4A0E' },
+    VVMT: { name: 'VVMT (Vasai–Virar)', color: '#13314F' },
   };
-  const POLL = 15000, TWEEN = 12, STALE = 180, PRE = 60;
+  // A BEST bus reports a GPS fix only every few minutes (median gap ~4 min). Between fixes it moves along its route
+  // line by the feed's own predicted stop times; a new fix or prediction blends in over BLEND seconds.
+  const POLL = 20000, BLEND = 20, STALE = 600, PRE = 60, NEAR_KM = 0.1, VMAX = 45 / 3.6, JUMP = 400;   // VMAX m/s, JUMP m
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
   const $ = (id) => document.getElementById(id);
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  let data = null, lines = [], routeById = {}, routeLine = [], stops = null, stopsLoading = null;
+  let data = null, lines = [], routeById = {}, routeLine = [], stops = null, stopsLoading = null, preds = new Map();
   let map = null, sel = null, lastDraw = 0, liveOk = null, liveAt = 0, shown = { live: 0, sched: 0 }, current = new Map();
   const visible = new Set(Object.keys(AG));
-  const live = new Map();              // vehicle id -> { from, to, recv, ts, brg, route, stop, status, label }
+  const live = new Map();              // vehicle id -> { at, ts, trip, route, stop, status, label, brg, plan, blend, shown }
 
   const loaded = fetch('data/bus.json').then((r) => r.json()).then((d) => {
     data = d;
@@ -95,24 +100,124 @@
     });
     return out;
   }
+  // predicted stop times per trip from the GTFS-Realtime trip updates: trip id -> [[unix time, stop id], ...]
+  function readTrips(buf) {
+    const u8 = new Uint8Array(buf), td = new TextDecoder(), out = new Map();
+    let i = 0;
+    const varint = () => { let r = 0, s = 1, b; do { b = u8[i++]; r += (b & 0x7f) * s; s *= 128; } while (b & 0x80); return r; };
+    function fields(end, cb) {
+      while (i < end) {
+        const key = varint(), f = Math.floor(key / 8), w = key & 7;
+        if (w === 0) cb(f, 0, varint());
+        else if (w === 2) { const len = varint(), a = i; i += len; cb(f, 2, a, a + len); }
+        else if (w === 5) i += 4;
+        else if (w === 1) i += 8;
+        else throw new Error(`wire type ${w}`);
+      }
+    }
+    const sub = (a, b, cb) => { const keep = i; i = a; fields(b, cb); i = keep; };
+    fields(u8.length, (f, w, a, b) => {
+      if (f !== 2 || w !== 2) return;                                   // FeedEntity
+      sub(a, b, (f, w, a, b) => {
+        if (f !== 3 || w !== 2) return;                                 // TripUpdate
+        let trip = null; const st = [];
+        sub(a, b, (f, w, a, b) => {
+          if (f === 1 && w === 2) sub(a, b, (f, w, a, b) => { if (f === 1 && w === 2) trip = td.decode(u8.subarray(a, b)); });
+          else if (f === 2 && w === 2) {                                // StopTimeUpdate: arrival (2) or departure (3) time, stop id (4)
+            let t = 0, stop = '';
+            sub(a, b, (g, w, a, b) => {
+              if (g === 4 && w === 2) stop = td.decode(u8.subarray(a, b));
+              else if ((g === 2 || g === 3) && w === 2) sub(a, b, (h, w, x) => { if (h === 2 && w === 0 && (!t || g === 2)) t = x; });
+            });
+            if (t && stop) st.push([t, stop]);
+          }
+        });
+        if (trip && st.length) out.set(trip, st.sort((p, q) => p[0] - q[0]));
+      });
+    });
+    return out;
+  }
+  function project(l, p) {                         // nearest point of route line l to p: { km along it, d off it in km }
+    const c = l.c, d = l.d;
+    let best = Infinity, km = 0;
+    for (let i = 0; i < c.length - 1; i++) {
+      const ax = (c[i][0] - p[0]) * KX, ay = (c[i][1] - p[1]) * KY, dx = (c[i + 1][0] - c[i][0]) * KX, dy = (c[i + 1][1] - c[i][1]) * KY;
+      const L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
+      const ex = ax + dx * t, ey = ay + dy * t, e2 = ex * ex + ey * ey;
+      if (e2 < best) { best = e2; km = d[i] + (d[i + 1] - d[i]) * t; }
+    }
+    return { km, d: Math.sqrt(best) / 1000 };
+  }
+  const stopKm = new Map();                        // `${line}:${stop}` -> projection, shared by every bus on that line
+  // The bus's timeline from its last fix through its predicted stops: along the route line when every point lies on it
+  // and progress runs one way, else straight from stop to stop. Without predictions the bus waits at its fix.
+  function plan(v) {
+    const ri = routeById[v.route], li = ri != null ? routeLine[ri] : -1, l = li >= 0 ? lines[li] : null;
+    const pts = [[v.ts, v.at, null]], ahead = preds.get(v.trip);
+    if (ahead && stops) for (const [t, sid] of ahead) {
+      const si = stops.index[sid];
+      if (si != null && t > pts[pts.length - 1][0]) pts.push([t, [stops.stops[si][1], stops.stops[si][2]], `${li}:${si}`]);
+    }
+    if (pts.length < 2) return null;
+    const t0 = pts.map((p) => p[0]);
+    // the feed often predicts neighbouring stops a second apart: re-time so no hop runs faster than VMAX
+    const retime = (dist) => { const out = [t0[0]]; for (let k = 1; k < t0.length; k++) out.push(Math.max(t0[k], out[k - 1] + dist[k] / VMAX)); return out; };
+    const straight = pts.map((p, k) => (k ? Math.hypot((p[1][0] - pts[k - 1][1][0]) * KX, (p[1][1] - pts[k - 1][1][1]) * KY) : 0));
+    if (l) {
+      const pr = pts.map(([, at, key], k) => {
+        if (!k) return v.fixProj || (v.fixProj = project(l, at));
+        let q = stopKm.get(key); if (!q) stopKm.set(key, q = project(l, at)); return q;
+      });
+      const dir = Math.sign(pr[pr.length - 1].km - pr[0].km), along = pr.map((q, k) => (k ? Math.abs(q.km - pr[k - 1].km) * 1000 : 0));
+      // on the line, one way, and no hop detouring far beyond the straight distance (a looping route matched twice)
+      if (dir && pr.every((q, k) => q.d < NEAR_KM && (!k || ((q.km - pr[k - 1].km) * dir > -0.03 && along[k] < 2.5 * straight[k] + 300))))
+        return { t: retime(along), l, km: pr.map((q) => q.km), dir };
+    }
+    return { t: retime(straight), at: pts.map((p) => p[1]) };
+  }
+  const far = (a, b) => Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) > 1;
+  function target(v, nowS) {                       // where the timeline puts the bus now, and its heading (null: keep)
+    const P = v.plan;
+    if (!P) return [v.at, null];
+    const t = P.t;
+    let i = 0; while (i < t.length - 2 && t[i + 1] <= nowS) i++;
+    const f = Math.max(0, Math.min(1, (nowS - t[i]) / Math.max(1, t[i + 1] - t[i])));
+    if (P.l) {
+      const km = P.km[i] + (P.km[i + 1] - P.km[i]) * f, s = Math.sign(P.km[i + 1] - P.km[i]) || P.dir;
+      const at = pointAt(P.l, km), back = pointAt(P.l, km - 0.02 * s);
+      return [at, far(back, at) ? bearing(back, at) : null];
+    }
+    const a = P.at[i], b = P.at[i + 1];
+    return [[a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], far(a, b) ? bearing(a, b) : null];
+  }
   function livePos(v, now) {
-    const k = Math.min(1, (now - v.recv) / 1000 / TWEEN), e = 1 - (1 - k) * (1 - k);
-    return [v.from[0] + (v.to[0] - v.from[0]) * e, v.from[1] + (v.to[1] - v.from[1]) * e];
+    const [at, brg] = target(v, Date.now() / 1000);
+    if (brg != null) v.brg = brg;
+    const b = v.blend, k = b ? (now - b.t0) / 1000 / BLEND : 1;
+    if (k >= 1) { v.blend = null; return at; }
+    const e = 1 - (1 - k) * (1 - k);
+    return [b.from[0] + (at[0] - b.from[0]) * e, b.from[1] + (at[1] - b.from[1]) * e];
+  }
+  function replan(v, now) {
+    v.plan = plan(v);
+    const to = target(v, Date.now() / 1000)[0];          // small corrections glide; a big one (a wrong guess) jumps
+    v.blend = v.shown && Math.hypot((to[0] - v.shown[0]) * KX, (to[1] - v.shown[1]) * KY) < JUMP ? { from: v.shown, t0: now } : null;
   }
   async function pollLive() {
     if (document.hidden || !visible.has('BEST')) return;
     try {
-      const r = await fetch(FEED);
+      const [r, rt] = await Promise.all([fetch(FEED), fetch(TRIPS_FEED).catch(() => null), loadStops()]);
       if (!r.ok) throw new Error(r.status);
       const list = readFeed(await r.arrayBuffer()), now = performance.now(), keep = new Set();
+      if (rt && rt.ok) preds = readTrips(await rt.arrayBuffer());
       for (const x of list) {
         keep.add(x.id);
-        const to = [x.lon, x.lat], old = live.get(x.id);
-        if (old && old.ts === x.ts) { Object.assign(old, { route: x.route, stop: x.stop, status: x.status }); continue; }
-        const from = old ? livePos(old, now) : to;
-        const moved = Math.hypot((to[0] - from[0]) * KX, (to[1] - from[1]) * KY) > 8;
-        live.set(x.id, { from, to, recv: now, ts: x.ts, brg: moved ? bearing(from, to) : x.brg ?? old?.brg ?? 0,
-          route: x.route, stop: x.stop, status: x.status, label: x.label || x.id });
+        let v = live.get(x.id);
+        if (v && x.ts < v.ts) continue;                                 // older than the fix we hold (a stale cached feed)
+        if (!v) live.set(x.id, v = { brg: x.brg ?? 0 });
+        if (v.ts !== x.ts || v.route !== x.route) v.fixProj = null;
+        Object.assign(v, { at: [x.lon, x.lat], ts: x.ts, trip: x.trip, route: x.route, stop: x.stop, status: x.status, label: x.label || x.id });
+        replan(v, now);
       }
       for (const id of [...live.keys()]) if (!keep.has(id)) live.delete(id);
       liveOk = true; liveAt = Date.now();
@@ -170,7 +275,8 @@
       const nowS = Date.now() / 1000;
       for (const [id, v] of live) {
         const ri = routeById[v.route], num = ri != null ? data.routes[ri][1] : '';
-        add(`L${id}`, livePos(v, now), v.brg, 'BEST', num, nowS - v.ts > STALE, false);
+        const at = v.shown = livePos(v, now);
+        add(`L${id}`, at, v.brg, 'BEST', num, nowS - v.ts > STALE && !v.plan, false);
         shown.live++;
       }
     }
@@ -217,7 +323,7 @@
       layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-offset': [0, -1.3], 'text-optional': true },
       paint: { 'text-color': ['get', 'c'], 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
     addPanel();
-    pollLive();
+    pollLive();                                              // waits for the stop positions that anchor the timelines
     setInterval(pollLive, POLL);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollLive(); });
   }
@@ -275,7 +381,8 @@
       if (!v) { $('b-status').textContent = 'This bus has dropped out of the live feed.'; return; }
       ri = routeById[v.route]; agency = 'BEST';
       const age = Math.round(Date.now() / 1000 - v.ts);
-      meta = `BEST · bus ${esc(v.label)} · live GPS, position ${age < 90 ? age + ' s' : Math.round(age / 60) + ' min'} old`;
+      meta = `BEST · bus ${esc(v.label)} · last GPS fix ${age < 90 ? age + ' s' : Math.round(age / 60) + ' min'} ago`
+        + (v.plan ? ', moving since by its predicted stop times' : ', shown where it was last heard');
       const si = stops && v.stop ? stops.index[v.stop] : undefined;
       const sn = si != null ? titleCase(stopName(si)) : '';
       statusText = ri == null ? 'Not on a scheduled trip right now.' : !sn ? 'On its route.' : v.status === 1 ? `At ${sn}.` : `Next stop ${sn}.`;
@@ -331,4 +438,5 @@
     status: () => ({ liveOk, liveAt }),
   };
   MTL.layers.push(layer);
+  if (new URLSearchParams(location.search).has('debug')) window.__bus = { live, pollLive, get preds() { return preds; } };
 })();

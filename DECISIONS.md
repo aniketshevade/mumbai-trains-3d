@@ -1,0 +1,15 @@
+# Decisions
+- 2026-12-15: Place trains from timetables, not GPS. Why: no public live feed; m-Indicator and Yatri feeds are closed.
+- 2026-12-15: Route every shape on the OSM rail graph by line and lane name, busiest service first, head-on use ×10 cost. Why: user rejected zigzags and trains of different services or directions sharing one track.
+- 2026-12-15: Draw leftover head-on stretches offset to the left via shape 'h' ranges. Why: 22.4 km has only one OSM track, so routing alone cannot separate them.
+- 2026-12-15: Rake textures cropped literally from the user's three rake sheets; half-drawn bodies completed by repeating, not mirroring. Why: user insisted the supplied sheets be used; mirroring flipped the "CR" lettering.
+- 2026-12-15: RailRadar key entered by each visitor and kept in localStorage; never committed or embedded. Why: public repo; key belongs to the user (500 requests/month free tier).
+- 2026-12-15: Publish m-indicator.online-derived platforms and Vasai–Diva MEMUs. Why: user approved ("then push"); site states it reuses Mobond data.
+- 2026-12-15: Map maxBounds [[72.4,18.55],[73.8,19.95]]. Why: keeps any India boundary out of view (Rule 13).
+- 2026-12-15: Follow camera centres on the engine (front cab), orbit by drag. Why: user asked for the engine as the follow point.
+- 2026-12-15: On phones the panel collapses to a bar and line groups start folded; follow auto-collapses it. Why: user asked for collapsible boxes on limited screen space.
+- 2026-12-15: Live BEST buses from reclaim.city's GTFS-Realtime feed (real GPS, CORS open); TMT, KDMT and VVMT placed from the GTFS timetable. Why: user asked for schedule or a live API; only BEST has a live feed.
+- 2026-12-15: Flights through a small Vercel edge relay (proxy/) merging OpenSky, adsb.lol and adsb.fi, cached 30 s. Why: none of these allow browser calls from github.io; OpenSky hears BOM ground traffic, the others mostly do not.
+- 2026-12-15: Aircraft drawn ~45 s behind, interpolated between heard positions. Why: same approach as the Tiny BLR reference; avoids jumps with 30 s polling.
+- 2026-12-15: BEST buses move between GPS fixes along their route line by the feed's own predicted stop times (trip_updates.pb), re-timed to at most 45 km/h per hop; no prediction means the bus waits at its fix. Why: fixes arrive only every ~4 min per bus, so tweening fix to fix froze buses for minutes and then slid them 500 m+ through buildings, worst right after a reload.
+- 2026-12-15: Bus marker colours in a darker grade than every line colour (CIEDE2000 ≥ 20 from each line, ≥ 24 between agencies): BEST #6F1530, TMT #1E4A2A, KDMT #6E4A0E, VVMT #13314F. Why: user: "can't use same colour for different representations"; BEST red was Metro 7's, TMT blue Metro 1's.

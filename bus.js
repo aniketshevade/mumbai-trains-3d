@@ -20,7 +20,7 @@
   const $ = (id) => document.getElementById(id);
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  let data = null, lines = [], routeById = {}, routeLine = [], stops = null, stopsLoading = null, preds = new Map();
+  let data = null, lines = [], routeById = {}, routeLine = [], stops = null, stopsLoading = null, preds = new Map(), headings = new Map();
   let map = null, sel = null, lastDraw = 0, liveOk = null, liveAt = 0, shown = { live: 0, sched: 0 }, current = new Map();
   const visible = new Set(Object.keys(AG));
   const live = new Map();              // vehicle id -> { at, ts, trip, route, stop, status, label, brg, plan, blend, shown }
@@ -249,27 +249,40 @@
   }
 
   /* ---------- drawing ---------- */
-  function box(c, brg, lenM, wM) {
-    const r = brg * Math.PI / 180, ux = Math.sin(r), uy = Math.cos(r), h = lenM / 2, w = wM / 2;
-    const p = (a, b) => [c[0] + (ux * a + uy * b) / KX, c[1] + (uy * a - ux * b) / KY];
-    const ring = [p(h, w), p(h, -w), p(-h, -w), p(-h, w)]; ring.push(ring[0]);
-    return [ring];
+  // From BODY_Z buses are 3D models (vehicles.js): BEST and TMT wear their reference sheets, KDMT and VVMT a plain
+  // body in their colour. Zoomed out they keep a readable length of BUS_PX pixels.
+  const V = MTL.v3d, BODY_Z = 14.5, HI_Z = 16.5, BUS_PX = 13;
+  const SHEET = { BEST: 'bus_best', TMT: 'bus_tmt' };
+  function defineBuses() {
+    const sheet = (n) => ({ sideL: { map: `assets/vehicles/${n}_l.jpg` }, sideR: { map: `assets/vehicles/${n}_r.jpg` },
+      front: { map: `assets/vehicles/${n}_f.jpg` }, rear: { map: `assets/vehicles/${n}_b.jpg` }, top: { map: `assets/vehicles/${n}_t.jpg` } });
+    for (const [lod, sfx] of [['hi', ''], ['lo', '_lo']]) {
+      for (const id of Object.keys(AG)) {
+        const n = SHEET[id], plain = { body: AG[id].color, roof: AG[id].color, roofunit: '#d9dcdf' };
+        V.define(`bus:${id}:${lod}`, n ? `bus_t${sfx}` : `bus${sfx}`, n ? sheet(n) : plain);
+        V.define(`bus:${id}:${lod}:old`, n ? `bus_t${sfx}` : `bus${sfx}`, n ? sheet(n) : plain, 0.45);
+      }
+      // BEST's Switch EiV22 double-decker sheet: ready, but the live feed does not say which buses are double-deckers
+      V.define(`bus:BEST_DD:${lod}`, `bus_t_dd${sfx}`, sheet('bus_best_dd'));
+    }
   }
   function draw(z) {
     if (!map || !data || !map.getSource('bus')) return;      // layers are added once bus.json has loaded
     const now = performance.now();
-    if (now - lastDraw < (z >= 15 ? 120 : z >= 12.5 ? 400 : 1000)) return;
+    if (now - lastDraw < (sel && MTL.following() ? 0 : z >= 15 ? 120 : z >= 12.5 ? 400 : 1000)) return;   // following: every frame
     lastDraw = now;
-    const pts = [], bodies = [], bodiesOn = z >= 15;
+    const pts = [], bodies = [], bodiesOn = z >= BODY_Z && V && V.ready;
     const b = bodiesOn ? map.getBounds() : null;
-    current = new Map();
+    const mpp = 78271.517 * Math.cos(19.1 * Math.PI / 180) / Math.pow(2, z), k = Math.max(1, BUS_PX * mpp / 12), lod = z >= HI_Z ? 'hi' : 'lo';
+    current = new Map(); headings = new Map();
     shown = { live: 0, sched: 0, by: {} };
     const add = (key, at, brg, agency, num, stale, sched) => {
       const props = { key, c: AG[agency].color, n: num, st: stale ? 1 : 0, s: sched ? 1 : 0, sel: key === sel ? 1 : 0 };
       pts.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: at } });
-      if (bodiesOn && b.contains(at)) bodies.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: box(at, brg, 12, 2.6) } });
+      if (bodiesOn && b.contains(at)) bodies.push({ v: `bus:${agency}:${lod}${stale ? ':old' : ''}`, lon: at[0], lat: at[1],
+        yaw: Math.PI / 2 - (brg || 0) * Math.PI / 180, sx: k, sy: k, sz: k, sh: 0.32, ref: key, hh: 1.6 });
       shown.by[agency] = (shown.by[agency] || 0) + 1;
-      current.set(key, at);
+      current.set(key, at); headings.set(key, brg || 0);
     };
     if (visible.has('BEST')) {
       const nowS = Date.now() / 1000;
@@ -286,7 +299,7 @@
       shown.sched++;
     }
     map.getSource('bus').setData({ type: 'FeatureCollection', features: pts });
-    map.getSource('bus-body').setData({ type: 'FeatureCollection', features: bodies });
+    if (V) V.put('bus', bodies);
   }
 
   function linesGeoJSON() {
@@ -308,14 +321,11 @@
       layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': colorExpr, 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.5, 15, 5, 18, 8], 'line-opacity': 0.9 } }, 'track-casing');
     map.addSource('bus', { type: 'geojson', data: empty });
-    map.addSource('bus-body', { type: 'geojson', data: empty });
-    map.addLayer({ id: 'bus-dots', type: 'circle', source: 'bus', maxzoom: 15,
+    if (V) defineBuses();
+    map.addLayer({ id: 'bus-dots', type: 'circle', source: 'bus', maxzoom: BODY_Z,
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 3, 15, 4.5], 'circle-color': ['get', 'c'],
         'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 13, 1.2],
         'circle-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1], 'circle-stroke-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1] } }, 'stations');
-    map.addLayer({ id: 'bus-body', type: 'fill-extrusion', source: 'bus-body', minzoom: 15,
-      paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-height': 3.2, 'fill-extrusion-base': 0.35,
-        'fill-extrusion-opacity': 0.95, 'fill-extrusion-vertical-gradient': false } }, 'stations');
     map.addLayer({ id: 'bus-sel', type: 'circle', source: 'bus', filter: ['==', ['get', 'sel'], 1],
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 9, 16, 18], 'circle-color': 'rgba(0,0,0,0)',
         'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } }, 'stations');
@@ -323,6 +333,11 @@
       layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-offset': [0, -1.3], 'text-optional': true },
       paint: { 'text-color': ['get', 'c'], 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
     addPanel();
+    $('b-follow').addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      if (MTL.following()) { MTL.stopFollow(true); return; }
+      MTL.startFollowExt(() => (sel && current.has(sel) ? { center: current.get(sel), trackBearing: headings.get(sel) || 0, zoom: 18 } : null), btn);
+    });
     pollLive();                                              // waits for the stop positions that anchor the timelines
     setInterval(pollLive, POLL);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) pollLive(); });
@@ -422,7 +437,11 @@
     summary: () => (shown.live + shown.sched ? `${(shown.live + shown.sched).toLocaleString('en-IN')} buses` : ''),
     pick(pt) {
       if (!map || !map.getLayer('bus-dots')) return null;
-      const fs = map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-dots', 'bus-body'] });
+      if (V && V.ready && map.getZoom() >= BODY_Z) {
+        const it = V.pick(pt, 'bus', 18);
+        return it ? { key: it.ref, at: current.get(it.ref) || [it.lon, it.lat] } : null;
+      }
+      const fs = map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-dots'] });
       if (!fs.length) return null;
       const key = fs[0].properties.key;
       return { key, at: current.get(key) || fs[0].geometry.coordinates };

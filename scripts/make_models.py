@@ -45,6 +45,26 @@ def interp(table, x):
     return table[-1][1:]
 
 
+def catmull(pts, n):
+    """Resample an open polyline of 2-D points to n points along a Catmull-Rom spline through them (ends kept)."""
+    P = [pts[0]] + list(pts) + [pts[-1]]
+    seg = len(pts) - 1
+    out = []
+    for k in range(n):
+        t = k / (n - 1) * seg
+        i = min(int(t), seg - 1)
+        u = t - i
+        p0, p1, p2, p3 = P[i], P[i + 1], P[i + 2], P[i + 3]
+        out.append(tuple(0.5 * ((2 * b) + (-a + c) * u + (2 * a - 5 * b + 4 * c - d) * u * u + (-a + 3 * b - 3 * c + d) * u ** 3)
+                         for a, b, c, d in zip(p0, p1, p2, p3)))
+    return out
+
+
+def smooth_table(table, n):
+    """Densify a (d, top, scale) nose table by Catmull-Rom so the nose surface reads as one smooth shape."""
+    return [tuple(p) for p in catmull(table, n)]
+
+
 class Model:
     """Indexed triangles grouped by material slot; identical vertices are shared within a slot."""
     def __init__(self, name, **extras):
@@ -216,7 +236,7 @@ def train_car(name, kind, half, L, H, nose=None, lo=False, gauge=1.676, wheel_r=
     W = 2 * max(w for w, _ in half)
     xf, xr = L / 2, -L / 2
     if kind == 'cab':
-        pts = nose if not lo else nose[::2] + ([nose[-1]] if len(nose) % 2 == 0 else [])
+        pts = smooth_table(nose, 18) if not lo else nose[::2] + ([nose[-1]] if len(nose) % 2 == 0 else [])
         xs = [(xr, half[-1][1], 1.0)] + [(xf - d, top, s) for d, top, s in reversed(pts)]
     else:
         xs = [(xr, half[-1][1], 1.0), (xf, half[-1][1], 1.0)]
@@ -248,12 +268,17 @@ def train_car(name, kind, half, L, H, nose=None, lo=False, gauge=1.676, wheel_r=
     # underframe equipment between the bogies, bogie frames, wheels
     box(m, 'under', -bogie + 2.1, bogie - 2.1, 0.50, hb, -1.22, 1.22, skip=('+y',))
     for bx in (-bogie, bogie):
-        box(m, 'under', bx - 1.55, bx + 1.55, 0.40, 0.78, -1.02, 1.02, skip=('+y',))
-        for ax in (bx - 1.3, bx + 1.3):
-            for s in (-1, 1):
+        box(m, 'under', bx - 0.45, bx + 0.45, 0.45, 0.80, -1.0, 1.0, skip=('+y',))             # bolster
+        for s in (-1, 1):
+            zf = s * (gauge / 2 + 0.2)
+            box(m, 'under', bx - 1.6, bx + 1.6, 0.36, 0.62, zf - 0.09, zf + 0.09)              # side frame
+            for ax in (bx - 1.3, bx + 1.3):
                 zc = s * gauge / 2
-                cylinder(m, 'wheel', (ax, wheel_r, zc - 0.07 * s), (ax, wheel_r, zc + 0.07 * s), wheel_r, 10, 'z',
+                cylinder(m, 'wheel', (ax, wheel_r, zc - 0.07 * s), (ax, wheel_r, zc + 0.07 * s), wheel_r, 20, 'z',
                          caps=(False, True) if s > 0 else (True, False))
+                cylinder(m, 'metal', (ax, wheel_r, zf), (ax, wheel_r, zf + s * 0.16), 0.16, 12, 'z')   # axle box
+                cylinder(m, 'metal', (ax + (0.55 if ax > bx else -0.55), 0.62, zf), (ax + (0.55 if ax > bx else -0.55), 0.78, zf), 0.12, 10, 'y')  # spring
+            cylinder(m, 'metal', (bx, 0.66, zf), (bx, 0.86, zf), 0.2, 12, 'y')                 # air spring
     # gangway bellows where cars meet
     for x, d in ((xr, -1), (xf, 1)):
         if kind == 'cab' and d == 1: continue
@@ -295,7 +320,7 @@ def rail_models():
     out = []
     for lo in (False, True):
         sfx = '_lo' if lo else ''
-        eh, mh = (EMU_HALF_LO, METRO_HALF_LO) if lo else (EMU_HALF, METRO_HALF)
+        eh, mh = (EMU_HALF_LO, METRO_HALF_LO) if lo else (catmull(EMU_HALF, 30), catmull(METRO_HALF, 30))
         out += [
             train_car('emu_cab_raked' + sfx, 'cab', eh, 20.7, 4.15, NOSE_RAKED, lo),
             train_car('emu_cab_flat' + sfx, 'cab', eh, 20.7, 4.15, NOSE_FLAT, lo),
@@ -311,8 +336,15 @@ def rail_models():
 # ---------- buses ----------
 BUS_HALF = [(1.18, 0.32), (1.27, 0.42), (1.30, 0.62), (1.30, 1.10), (1.30, 2.62), (1.28, 2.92), (1.20, 3.08),
             (0.95, 3.17), (0.50, 3.20), (0.0, 3.20)]
-BUS_DD_HALF = [(1.18, 0.32), (1.27, 0.42), (1.30, 0.62), (1.30, 1.10), (1.30, 2.20), (1.30, 2.62), (1.30, 3.95),
-               (1.28, 4.25), (1.20, 4.42), (0.95, 4.52), (0.50, 4.56), (0.0, 4.56)]
+BUS_DD_HALF = [(1.18, 0.32), (1.27, 0.42), (1.30, 0.62), (1.30, 1.10), (1.30, 2.20), (1.30, 2.62), (1.30, 3.85),
+               (1.28, 4.10), (1.20, 4.26), (0.95, 4.34), (0.50, 4.38), (0.0, 4.38)]      # Switch EiV22: 9.8 x 2.5 x 4.38 m
+
+
+def catmull_keep(half, k):
+    """Densify only the rounded roof edge (the last points) by k, keeping the straight sides' band heights exact."""
+    straight = [p for p in half if p[0] >= 1.299]
+    i = half.index(straight[-1])
+    return half[:i] + catmull(half[i:], (len(half) - i - 1) * k + 1)
 
 
 def bus(name, half, L, axles, doors, bands, front_bands, lo=False):
@@ -360,7 +392,7 @@ def bus(name, half, L, axles, doors, bands, front_bands, lo=False):
     for ax in axles:
         for s in (-1, 1):
             zc = s * 1.17
-            cylinder(m, 'wheel', (ax, 0.5, zc - 0.15 * s), (ax, 0.5, zc + 0.15 * s), 0.5, 8 if lo else 12, 'z',
+            cylinder(m, 'wheel', (ax, 0.5, zc - 0.15 * s), (ax, 0.5, zc + 0.15 * s), 0.5, 8 if lo else 22, 'z',
                      caps=(False, True) if s > 0 else (True, False), cap_mat='hub' if not lo else 'wheel')
     if not lo:
         box(m, 'roofunit', -L * 0.32, L * 0.12, ht - 0.02, ht + 0.26, -0.95, 0.95)   # batteries and air-con pod
@@ -374,10 +406,13 @@ def road_models():
     out = []
     for lo in (False, True):
         sfx = '_lo' if lo else ''
-        out.append(bus('bus' + sfx, BUS_HALF, 12.0, (3.55, -2.6), [(4.35, 5.4), (-0.3, 0.95)], [(1.10, 2.62)],
+        out.append(bus('bus' + sfx, BUS_HALF if lo else catmull_keep(BUS_HALF, 3), 12.0, (3.2, -2.85), [(4.35, 5.4), (-0.3, 0.95)], [(1.10, 2.62)],
                        [(0.62, 'dark'), (1.10, 'body'), (2.62, 'glass'), (2.92, 'sign')], lo))
-        out.append(bus('bus_dd' + sfx, BUS_DD_HALF, 10.0, (2.9, -2.1), [(3.8, 4.75), (-0.45, 0.7)], [(1.10, 2.20), (2.62, 3.95)],
+        out.append(bus('bus_dd' + sfx, BUS_DD_HALF if lo else catmull_keep(BUS_DD_HALF, 3), 9.8, (2.5, -2.45), [(3.8, 4.75), (-0.45, 0.7)], [(1.10, 2.20), (2.62, 3.95)],
                        [(0.62, 'dark'), (1.10, 'body'), (2.20, 'glass'), (2.62, 'sign'), (3.95, 'glass')], lo))
+    for m in list(out):                      # sheet-textured copies (BEST, TMT; the double-decker sheet)
+        dd = m.name.startswith('bus_dd')
+        out.append(bus_tex(m, m.name.replace('bus', 'bus_t', 1), 9.8 if dd else 12.0, 2.6, BUS_DD_HALF[-1][1] if dd else BUS_HALF[-1][1]))
     return out
 
 
@@ -404,7 +439,8 @@ def fuselage(m, L, r, yc, nose, tail, seg, cockpit, ry=1.04, tail_rise=1.0, mat=
 
 def airfoil(chord, t, x_le, y, z, twist_y=0.0):
     """Closed airfoil ring (blunt nose, sharp tail) in the XY plane at span station z."""
-    pts = [(0.0, 0.0), (0.04, 0.38), (0.15, 0.50), (0.45, 0.42), (1.0, 0.02), (0.45, -0.22), (0.12, -0.28), (0.03, -0.18)]
+    pts = [(0.0, 0.0), (0.01, 0.2), (0.04, 0.38), (0.09, 0.46), (0.15, 0.50), (0.28, 0.50), (0.45, 0.42), (0.7, 0.24), (1.0, 0.02),
+           (0.7, -0.08), (0.45, -0.22), (0.25, -0.28), (0.12, -0.28), (0.05, -0.22), (0.015, -0.12)]
     return [(x_le - u * chord, y + v * t + twist_y, z) for u, v in pts]
 
 
@@ -429,9 +465,11 @@ def fin(m, root, tip, mat='tail'):
 
 def nacelle(m, x_front, length, r, y, z, mat='engine'):
     prof = [(0.0, 0.88), (0.06, 1.0), (0.35, 1.0), (0.8, 0.86), (1.0, 0.62)]
-    rings = [ring_circle((x_front - u * length, y, z), 'x', r * f, 14) for u, f in prof]
+    prof = catmull(prof, 9)
+    rings = [ring_circle((x_front - u * length, y, z), 'x', r * f, 28) for u, f in prof]
     loft(m, rings, lambda c, n: mat, closed=True)
-    cap_fan(m, 'intake', ring_circle((x_front - 0.12, y, z), 'x', r * 0.84, 14), (1, 0, 0))
+    cap_fan(m, 'intake', ring_circle((x_front - 0.12, y, z), 'x', r * 0.84, 28), (1, 0, 0))
+    cylinder(m, 'hub', (x_front - 0.12, y, z), (x_front + 0.05 * length, y, z), r * 0.22, 12, 'x', caps=(False, True))   # spinner
     cap_fan(m, 'intake', rings[-1], (-1, 0, 0))
 
 
@@ -442,10 +480,10 @@ def gear_leg(m, x, z, top, wheels, wheel_r, track=0.5):
         cylinder(m, 'tyre', (x, wheel_r, z + dz - 0.12), (x, wheel_r, z + dz + 0.12), wheel_r, 10, 'z')
 
 
-def jetliner(name, L, r, yc, span, root_chord, tip_chord, sweep_deg, wing_le_root, wing_y, eng, fin_h, stab_span, seg=16):
+def jetliner(name, L, r, yc, span, root_chord, tip_chord, sweep_deg, wing_le_root, wing_y, eng, fin_h, stab_span, seg=32):
     m = Model(name, length=L, span=span)
-    fuselage(m, L, r, yc, [(0.0, 0.05), (0.35, 0.42), (1.0, 0.68), (2.0, 0.86), (3.4, 0.97), (5.0, 1.0)],
-             [(0.0, 0.16), (2.5, 0.38), (6.0, 0.70), (L * 0.27, 1.0)], seg, (L / 2 - 3.4 * r / 1.98, L / 2 - 1.2 * r / 1.98))
+    fuselage(m, L, r, yc, smooth_table([(0.0, 0.05), (0.35, 0.42), (1.0, 0.68), (2.0, 0.86), (3.4, 0.97), (5.0, 1.0)], 14),
+             smooth_table([(0.0, 0.16), (2.5, 0.38), (6.0, 0.70), (L * 0.27, 1.0)], 10), seg, (L / 2 - 3.4 * r / 1.98, L / 2 - 1.2 * r / 1.98))
     half = span / 2
     root_z, sweep = r * 0.8, math.tan(math.radians(sweep_deg))
     dihedral = math.tan(math.radians(5.5))
@@ -486,8 +524,8 @@ def jet_gear(name, L, yc, r, nose_x, main_x, main_z, wheel_r, wheels):
 def atr72():
     L, r, yc = 27.2, 1.29, 2.3
     m = Model('atr72', length=L, span=27.05)
-    fuselage(m, L, r, yc, [(0.0, 0.08), (0.3, 0.45), (0.9, 0.72), (1.8, 0.9), (3.0, 1.0)],
-             [(0.0, 0.18), (2.0, 0.42), (4.5, 0.78), (7.5, 1.0)], 16, (L / 2 - 2.2, L / 2 - 0.8), tail_rise=0.9)
+    fuselage(m, L, r, yc, smooth_table([(0.0, 0.08), (0.3, 0.45), (0.9, 0.72), (1.8, 0.9), (3.0, 1.0)], 12),
+             smooth_table([(0.0, 0.18), (2.0, 0.42), (4.5, 0.78), (7.5, 1.0)], 10), 28, (L / 2 - 2.2, L / 2 - 0.8), tail_rise=0.9)
     wy = yc + r * 0.98
     wing(m, (2.6, 0.38, 1.8, wy, 0.4), (1.5, 0.18, 1.55, wy - 0.25, 13.5))
     for s in (-1, 1):                                 # wing-to-fuselage fairing on the roof
@@ -519,7 +557,7 @@ def helicopter():
     prof = [(2.45, 0.05, 1.20), (2.25, 0.45, 1.15), (1.8, 0.75, 1.25), (1.0, 0.88, 1.35), (0.0, 0.9, 1.40),
             (-1.0, 0.82, 1.45), (-1.8, 0.55, 1.62), (-2.3, 0.34, 1.75), (-4.5, 0.26, 1.85), (-7.0, 0.17, 1.95), (-7.6, 0.12, 2.0)]
     for x, rr, y in prof:
-        rings.append(ring_circle((x, y, 0.0), 'x', rr * 0.92, 12, ry=rr, phase=math.pi / 2))
+        rings.append(ring_circle((x, y, 0.0), 'x', rr * 0.92, 24, ry=rr, phase=math.pi / 2))
 
     def mat_of(c, n):
         if c[0] > 0.9 and n[0] > -0.1 and c[1] > 1.15: return 'glass'
@@ -550,10 +588,65 @@ def rotor():
 
 def air_models():
     a320 = jetliner('a320', 37.6, 1.98, 3.4, 35.8, 6.3, 1.6, 26, 4.2, 2.15, (5.75, 1.12, 4.4), 5.9, 12.45)
+    a321 = jetliner('a321', 44.5, 1.98, 3.4, 35.8, 6.3, 1.6, 26, 6.4, 2.15, (5.75, 1.12, 4.4), 5.9, 12.45)
+    b738 = jetliner('b738', 39.5, 1.88, 3.1, 35.9, 6.0, 1.3, 25, 4.0, 1.75, (4.9, 1.05, 4.0), 6.9, 14.4)
     wide = jetliner('widebody', 63.0, 3.1, 5.2, 62.0, 11.5, 2.6, 31, 7.0, 3.6, (9.7, 1.8, 7.2), 9.3, 21.0)
-    return [a320, wide, jet_gear('gear_a320', 37.6, 3.4, 1.98, 13.3, 0.6, 3.8, 0.58, 2),
+    tex = [air_tex(m, m.name + '_t') for m in (a320, a321, b738, wide)]
+    return tex + [a320, wide, jet_gear('gear_a320', 37.6, 3.4, 1.98, 13.3, 0.6, 3.8, 0.58, 2),
             jet_gear('gear_widebody', 63.0, 5.2, 3.1, 23.5, 1.2, 5.6, 0.68, 4),
             atr72(), atr_gear(), helicopter(), rotor()]
+
+
+# ---------- sheet-textured variants ----------
+def retex(m, name, slot_of, uv_of, keep=()):
+    """Copy of m whose faces take the slot of the sheet view facing them, with that view projected straight on
+    (keep: slots left as they are, such as tyres and intakes)."""
+    out = Model(name, **m.extras)
+    for mat, pr in m.prims.items():
+        v, I = pr['v'], pr['i']
+        for t in range(0, len(I), 3):
+            tri = [v[I[t]], v[I[t + 1]], v[I[t + 2]]]
+            ps, ns = [a[0] for a in tri], [a[1] for a in tri]
+            if mat in keep:
+                out.tri(mat, ps, ns, [a[2] for a in tri]); continue
+            slot = slot_of(unit(cross(sub(ps[1], ps[0]), sub(ps[2], ps[0]))), mean(ps))
+            out.tri(slot, ps, ns, [uv_of(slot, p) for p in ps])
+    return out
+
+
+def bus_tex(m, name, L, W, H):
+    """Bus sheets: side views cut roof line to ground (left side shows the front on the left, right side on the right),
+    front and rear across the body width, top view front-left with the vehicle's right side at the top."""
+    def slot_of(n, c):
+        if n[1] > 0.55: return 'top'
+        if n[1] < -0.55: return 'dark'
+        if n[0] > 0.6: return 'front'
+        if n[0] < -0.6: return 'rear'
+        return 'sideL' if c[2] < 0 else 'sideR'
+    def uv_of(slot, p):
+        x, y, z = p
+        if slot == 'sideL': return ((L / 2 - x) / L, y / H)
+        if slot == 'sideR': return ((x + L / 2) / L, y / H)
+        if slot == 'front': return (0.5 - z / W, y / H)
+        if slot == 'rear': return (0.5 + z / W, y / H)
+        if slot == 'top': return ((L / 2 - x) / L, z / W + 0.5)
+        return (0.0, 0.0)
+    return retex(m, name, slot_of, uv_of, keep=('wheel', 'hub', 'dark'))
+
+
+def air_tex(m, name):
+    """Aircraft sheets: left side view nose-left from ground to fin tip, top view nose-up from wingtip to wingtip."""
+    ps = [p for pr in m.prims.values() for p, _, _ in pr['v']]
+    x0, x1 = min(p[0] for p in ps), max(p[0] for p in ps)
+    zh, H = max(abs(p[2]) for p in ps), max(p[1] for p in ps)
+    def slot_of(n, c):
+        if abs(n[1]) > 0.5: return 'top'
+        return 'sideL' if (n[2] if abs(n[2]) > 0.2 else c[2]) < 0 else 'sideR'
+    def uv_of(slot, p):
+        x, y, z = p
+        if slot == 'top': return ((z + zh) / (2 * zh), (x - x0) / (x1 - x0))
+        return ((x1 - x) / (x1 - x0), y / H)
+    return retex(m, name, slot_of, uv_of, keep=('intake', 'hub', 'prop'))
 
 
 # ---------- glTF binary ----------

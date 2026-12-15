@@ -89,7 +89,9 @@
   function define(key, model, mats = {}, opacity = 1) { defs[key] = { model, mats, opacity }; }
 
   /* ---------- instances ---------- */
-  function put(group, items) { lists[group] = items; if (map) map.triggerRepaint(); }
+  // instance matrices are rebuilt only when a module hands over new positions or the view drifts far from the anchor
+  let dirty = true, anchor = null;
+  function put(group, items) { lists[group] = items; dirty = true; if (map) map.triggerRepaint(); }
   function batch(key) {
     let b = batches.get(key);
     if (b) return b;
@@ -184,8 +186,20 @@
       render(gl, matrix) {
         if (!ready) return;
         lastMatrix = matrix.slice ? matrix.slice() : Array.from(matrix);
-        const c = map.getCenter(), kx = 111320 * Math.cos(c.lat * Math.PI / 180);
-        const origin = maplibregl.MercatorCoordinate.fromLngLat(c, 0), s = origin.meterInMercatorCoordinateUnits();
+        const mc = map.getCenter();
+        if (!anchor || Math.abs(mc.lng - anchor.lng) > 0.03 || Math.abs(mc.lat - anchor.lat) > 0.03) { anchor = { lng: mc.lng, lat: mc.lat }; dirty = true; }
+        const c = anchor, origin = maplibregl.MercatorCoordinate.fromLngLat(c, 0), s = origin.meterInMercatorCoordinateUnits();
+        if (dirty) { dirty = false; rebuild(c); }
+        const model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, origin.z)
+          .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
+        camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(model);
+        renderer.resetState();
+        renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+        renderer.render(scene, camera);
+      },
+    };
+    function rebuild(c) {
+        const kx = 111320 * Math.cos(c.lat * Math.PI / 180);
         const M = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), up = new THREE.Vector3(0, 1, 0);
         const pos = new THREE.Vector3(), sc = new THREE.Vector3();
         // count instances first so every mesh is big enough
@@ -219,13 +233,6 @@
         for (const b of batches.values()) if (b.mesh) { b.mesh.visible = b.mesh.count > 0; b.mesh.instanceMatrix.needsUpdate = true; }
         for (const b of shadows.values()) if (b.mesh) { b.mesh.visible = b.mesh.count > 0; b.mesh.instanceMatrix.needsUpdate = true; }
         drops.geometry.setDrawRange(0, nd * 2); drops.geometry.attributes.position.needsUpdate = true; drops.visible = nd > 0;
-        const model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, origin.z)
-          .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
-        camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(model);
-        renderer.resetState();
-        renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-        renderer.render(scene, camera);
-      },
-    };
+    }
   }
 })();

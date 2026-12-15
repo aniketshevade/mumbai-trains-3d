@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700;800&family=Doto:wght@800&family=Noto+Sans+Devanagari:wght@600&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=89fef98">
 </head>
 <body>
 <div id="app">
@@ -92,6 +92,11 @@
       <p id="p-meta" class="v-meta muted"></p>
       <p id="p-route" class="v-route"></p>
       <p id="p-status" class="status"></p>
+      <button id="p-follow" type="button" class="btn-ghost" aria-pressed="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>
+        Follow this aircraft
+      </button>
+      <p class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · Esc to stop</p>
       <dl id="p-facts" class="facts"></dl>
       <p class="small muted">Drawn about 45 seconds behind, moving only between places a receiver heard it. Routes come from adsbdb.com and can be out of date.</p>
     </section>
@@ -106,6 +111,11 @@
       <p id="b-route" class="v-route"></p>
       <p id="b-meta" class="v-meta muted"></p>
       <p id="b-status" class="status"></p>
+      <button id="b-follow" type="button" class="btn-ghost" aria-pressed="false">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>
+        Follow this bus
+      </button>
+      <p class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · Esc to stop</p>
       <ol id="b-stops" class="stops"></ol>
     </section>
 
@@ -161,9 +171,9 @@
 </div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="vehicles.js"></script>
-<script src="air.js"></script>
-<script src="bus.js"></script>
-<script src="app.js"></script>
+<script src="vehicles.js?v=89fef98"></script>
+<script src="air.js?v=89fef98"></script>
+<script src="bus.js?v=89fef98"></script>
+<script src="app.js?v=89fef98"></script>
 </body>
 </html>

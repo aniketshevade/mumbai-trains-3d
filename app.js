@@ -274,6 +274,9 @@
     if (selTrain && follow && !map.isEasing()) {
       const r = running.find((x) => x.key === selTrain);
       if (r) chase(r, false); else holdAtOrigin(false);
+    } else if (followGet && follow && !map.isEasing()) {
+      const t = followGet();
+      if (t) chaseTo(t, false); else stopFollow(false);              // the bus or aircraft left the feed
     }
   }
 
@@ -290,13 +293,14 @@
     return { center: shapePoint(sh, r.loc.km), trackBearing: tb };   // the engine (front cab) is the follow point
   }
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
-  function chase(r, ease) {
-    const v = chaseView(r);
+  function chase(r, ease) { chaseTo(chaseView(r), ease); }
+  // v: { center, trackBearing, zoom? }: the camera stays on center at its angle to the heading, turning smoothly
+  function chaseTo(v, ease) {
     trackBearing = camBearing === null || ease ? v.trackBearing : trackBearing + wrap(v.trackBearing - trackBearing) * 0.08;  // smooth turns
     const bearing = trackBearing + relBearing;
     camBearing = bearing;
     if (ease) {
-      const opts = { center: v.center, bearing, pitch: 62, zoom: Math.max(map.getZoom(), 18.3) };
+      const opts = { center: v.center, bearing, pitch: 62, zoom: Math.max(map.getZoom(), v.zoom || 18.3) };
       reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 1400 });
     } else map.jumpTo({ center: v.center, bearing });
   }
@@ -315,8 +319,19 @@
     $('sheet-toggle').setAttribute('aria-label', open ? 'Hide panel' : 'Show panel');
     requestAnimationFrame(() => map && map.resize());
   }
+  // buses and aircraft: their module hands over a getter for { center, trackBearing, zoom } and its button
+  let followGet = null, followBtn = null;
+  function startFollowExt(get, btn) {
+    stopFollow(false);
+    const t = get(); if (!t) return;
+    follow = true; followGet = get; followBtn = btn; camBearing = null; relBearing = 38;
+    btn.setAttribute('aria-pressed', 'true');
+    if (btn.nextElementSibling?.classList.contains('follow-hint')) btn.nextElementSibling.hidden = false;
+    map.dragPan.disable(); setSheet(false);
+    chaseTo(t, true);
+  }
   function startFollow() {
-    follow = true; camBearing = null; relBearing = 38;
+    follow = true; camBearing = null; relBearing = 38; followBtn = $('follow');
     $('follow').setAttribute('aria-pressed', 'true');
     $('follow-hint').hidden = false;
     map.dragPan.disable();                              // dragging now orbits instead of moving the map away
@@ -326,9 +341,10 @@
   }
   function stopFollow(resetView) {
     if (!follow) return;
-    follow = false;
-    $('follow').setAttribute('aria-pressed', 'false');
-    $('follow-hint').hidden = true;
+    follow = false; followGet = null;
+    for (const b of [$('follow'), followBtn]) if (b) b.setAttribute('aria-pressed', 'false');
+    document.querySelectorAll('.follow-hint').forEach((h) => { h.hidden = true; });
+    followBtn = null;
     map.dragPan.enable();
     if (resetView) map.easeTo({ pitch: 45, bearing: -8, zoom: Math.min(map.getZoom(), 16), duration: reduceMotion ? 0 : 600 });
   }
@@ -710,7 +726,8 @@
     });
     if (new URLSearchParams(location.search).has('debug')) window.__map = map;
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
-    Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY });
+    Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY,
+      startFollowExt, stopFollow, following: () => follow });
     if (!mobile) map.setPadding({ left: 400, top: 0, right: 0, bottom: 0 });   // keep the centre clear of the panel
     map.on('load', () => {
       const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol')?.id;

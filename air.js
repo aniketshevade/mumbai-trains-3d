@@ -232,6 +232,53 @@
     return { planes: { type: 'FeatureCollection', features: planesF }, shadows: { type: 'FeatureCollection', features: shadows } };
   }
 
+  /* ---------- 3D aircraft (vehicles.js) ---------- */
+  // From Z3D aircraft are models at their reported altitude (capped below the camera), nose up or down with their
+  // climb, gear down when low, a ground shadow and a drop line. Airlines with a reference sheet wear their livery.
+  const V = MTL.v3d, Z3D = 11.5;
+  const AIRLINE = { IGO: 'indigo', AIC: 'airindia', AXB: 'aixexpress', IAD: 'aixexpress', AKJ: 'akasa', SEJ: 'spicejet' };
+  const SHEETS = { indigo: 'a320_indigo', airindia: 'a320_airindia', aixexpress: 'a320_aixexpress', akasa: 'a320_akasa', spicejet: 'b738_spicejet' };
+  const SPAN = { a320: 35.8, a321: 35.8, b738: 35.9, widebody: 62, atr72: 27, heli: 11 };
+  const GEAR = { a320: 'gear_a320', a321: 'gear_a320', b738: 'gear_a320', widebody: 'gear_widebody', atr72: 'gear_atr72' };
+  function modelOf(p) {
+    const [k, span] = kindOf(p), t = p.type || '';
+    if (k === 'heli') return ['heli', 1];
+    if (k === 'prop') return ['atr72', 1];
+    if (span >= 1.5) return ['widebody', 1];
+    if (span < 0.8) return ['a320', span / 0.97];                // business jets: a small airliner shape
+    return [/^A21|^A321/.test(t) ? 'a321' : /^B3[789]|^B73|^B3[89]M/.test(t) ? 'b738' : 'a320', 1];
+  }
+  function variantOf(p, model, scale) {
+    const air = AIRLINE[(p.cs || '').slice(0, 3)];
+    if (!air || scale !== 1 || !['a320', 'a321', 'b738', 'widebody'].includes(model)) return `air:${model}:plain`;
+    const sheet = air === 'indigo' && model === 'a321' ? 'a321_indigo' : SHEETS[air];
+    return `air:${model}_t:${sheet}`;
+  }
+  function defineAircraft() {
+    for (const m of ['a320', 'widebody', 'atr72', 'heli', 'rotor', 'gear_a320', 'gear_widebody', 'gear_atr72']) V.define(`air:${m}:plain`, m);
+    for (const m of ['a320', 'a321', 'b738']) V.define(`air:${m}:plain`, 'a320');
+    for (const m of ['a320', 'a321', 'b738', 'widebody']) for (const sh of [...Object.values(SHEETS), 'a321_indigo'])
+      V.define(`air:${m}_t:${sh}`, `${m}_t`, { sideL: { map: `assets/vehicles/${sh}_s.jpg` }, sideR: { map: `assets/vehicles/${sh}_s.jpg` }, top: { map: `assets/vehicles/${sh}_t.jpg` } });
+  }
+  function items3d(z) {
+    const T = Date.now() / 1000 - LAG, mpp = 78271.517 * Math.cos(19.05 * Math.PI / 180) / Math.pow(2, z);
+    const floorPx = z <= 14 ? 36 : z >= 17 ? 0 : z <= 16 ? 36 - (z - 14) * 5 : 26 * (17 - z);
+    const cam = 1.5 * map.getCanvas().clientHeight * mpp * Math.cos(map.getPitch() * Math.PI / 180);
+    const out = [], spin = performance.now() / 1000 * 9;
+    for (const p of planes.values()) {
+      const s = at(p, T), [model, sb] = modelOf(p), ground = s.alt === -1;
+      const k = sb * Math.max(1, floorPx * mpp / (SPAN[model] * sb));
+      const y = ground ? 0 : Math.min(Math.max(0, (s.alt || 0) * 0.3048 - 14), 0.35 * cam);
+      const climb = ground || !s.gs ? 0 : Math.atan2((s.vr || 0) * 0.00508, s.gs * 0.5144) + 0.05;
+      const it = { v: variantOf(p, model, sb), lon: s.lon, lat: s.lat, y, yaw: Math.PI / 2 - (s.trk || 0) * Math.PI / 180,
+        pitch: Math.max(-0.3, Math.min(0.3, climb)), sx: k, sy: k, sz: k, sh: ground ? 0.3 : y < 300 ? 0.2 : 0.1, drop: !ground, ref: p.hex, hh: 3 };
+      out.push(it);
+      if (GEAR[model] && (ground || y < 600)) out.push({ ...it, v: `air:${GEAR[model]}:plain`, sh: 0, drop: false, ref: null });
+      if (model === 'heli') out.push({ ...it, v: 'air:rotor:plain', y: y + 2.75 * k, yaw: spin, pitch: 0, sh: 0, drop: false, ref: null });
+    }
+    return out;
+  }
+
   function addSurfaces(before) {
     const src = 'openmaptiles', L = 'aeroway';
     if (!map.getSource(src)) return;
@@ -283,17 +330,28 @@
       17, ['*', 1.52, ['max', ['get', 's'], 0.6]], 21, ['*', 24.3, ['get', 's']]];
     const icon = (img) => ({ 'icon-image': img, 'icon-size': size, 'icon-rotate': ['get', 'r'], 'icon-rotation-alignment': 'map',
       'icon-pitch-alignment': 'map', 'icon-allow-overlap': true, 'icon-ignore-placement': true, 'symbol-z-order': 'source' });
-    map.addLayer({ id: 'air-shadow', type: 'symbol', source: 'air-shadow', layout: icon(['concat', 'acs-', ['get', 'k']]) });
+    if (V) defineAircraft();
+    const flatMax = V && !V.failed ? Z3D : 24;                    // flat icons only while zoomed out
+    map.addLayer({ id: 'air-shadow', type: 'symbol', source: 'air-shadow', maxzoom: flatMax, layout: icon(['concat', 'acs-', ['get', 'k']]) });
     map.addLayer({ id: 'air-sel', type: 'circle', source: 'air', filter: ['==', ['get', 'sel'], 1],
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 13, 17, 40], 'circle-color': 'rgba(0,0,0,0)',
         'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } });
-    map.addLayer({ id: 'air-planes', type: 'symbol', source: 'air', layout: icon(['concat', 'ac-', ['get', 'k']]) });
+    map.addLayer({ id: 'air-planes', type: 'symbol', source: 'air', maxzoom: flatMax, layout: icon(['concat', 'ac-', ['get', 'k']]) });
     map.addLayer({ id: 'air-labels', type: 'symbol', source: 'air', minzoom: 10.5,
       filter: ['any', ['==', ['get', 'high'], 0], ['>=', ['zoom'], 12.5]],
       layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 11, 'text-anchor': 'top',
         'text-offset': [0, 1.3], 'text-optional': true },
       paint: { 'text-color': '#16191d', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 } });
     addPanel();
+    $('p-follow').addEventListener('click', (e) => {
+      const btn = e.currentTarget;
+      if (MTL.following()) { MTL.stopFollow(true); return; }
+      MTL.startFollowExt(() => {
+        const p = sel && planes.get(sel); if (!p) return null;
+        const s = at(p, Date.now() / 1000 - LAG);
+        return { center: [s.lon, s.lat], trackBearing: s.trk || 0, zoom: s.alt === -1 ? 18 : 15.5 };
+      }, btn);
+    });
     poll(); pollMetar();
     timer = setInterval(poll, POLL);
     setInterval(pollMetar, 10 * 60e3);
@@ -308,6 +366,7 @@
     const { planes: pf, shadows } = features();
     map.getSource('air').setData(pf);
     map.getSource('air-shadow').setData(shadows);
+    if (V) V.put('air', V.ready && z >= Z3D ? items3d(z) : []);
   }
 
   /* ---------- panel ---------- */
@@ -441,6 +500,7 @@
     summary: () => (planes.size ? `${planes.size} aircraft` : ''),
     pick(pt) {
       if (!map || !map.getLayer('air-planes')) return null;
+      if (V && V.ready && map.getZoom() >= Z3D) { const it = V.pick(pt, 'air', 26); return it ? { hex: it.ref, at: [it.lon, it.lat] } : null; }
       const fs = map.queryRenderedFeatures([[pt.x - 12, pt.y - 12], [pt.x + 12, pt.y + 12]], { layers: ['air-planes'] });
       return fs.length ? { hex: fs[0].properties.hex, at: fs[0].geometry.coordinates } : null;
     },

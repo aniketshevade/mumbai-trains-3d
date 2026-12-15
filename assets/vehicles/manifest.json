@@ -1,0 +1,47 @@
+{
+ "bus_best": {
+  "l": "bus_best_l.jpg",
+  "r": "bus_best_r.jpg",
+  "f": "bus_best_f.jpg",
+  "b": "bus_best_b.jpg",
+  "t": "bus_best_t.jpg"
+ },
+ "bus_best_dd": {
+  "l": "bus_best_dd_l.jpg",
+  "r": "bus_best_dd_r.jpg",
+  "f": "bus_best_dd_f.jpg",
+  "b": "bus_best_dd_b.jpg",
+  "t": "bus_best_dd_t.jpg"
+ },
+ "bus_tmt": {
+  "l": "bus_tmt_l.jpg",
+  "r": "bus_tmt_r.jpg",
+  "f": "bus_tmt_f.jpg",
+  "b": "bus_tmt_b.jpg",
+  "t": "bus_tmt_t.jpg"
+ },
+ "a320_indigo": {
+  "s": "a320_indigo_s.jpg",
+  "t": "a320_indigo_t.jpg"
+ },
+ "a321_indigo": {
+  "s": "a321_indigo_s.jpg",
+  "t": "a321_indigo_t.jpg"
+ },
+ "a320_airindia": {
+  "s": "a320_airindia_s.jpg",
+  "t": "a320_airindia_t.jpg"
+ },
+ "a320_aixexpress": {
+  "s": "a320_aixexpress_s.jpg",
+  "t": "a320_aixexpress_t.jpg"
+ },
+ "a320_akasa": {
+  "s": "a320_akasa_s.jpg",
+  "t": "a320_akasa_t.jpg"
+ },
+ "b738_spicejet": {
+  "s": "b738_spicejet_s.jpg",
+  "t": "b738_spicejet_t.jpg"
+ }
+}

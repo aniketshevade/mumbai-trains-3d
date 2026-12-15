@@ -20,6 +20,13 @@
   "b": "bus_tmt_b.jpg",
   "t": "bus_tmt_t.jpg"
  },
+ "bus_nmmt": {
+  "l": "bus_nmmt_l.jpg",
+  "r": "bus_nmmt_r.jpg",
+  "f": "bus_nmmt_f.jpg",
+  "b": "bus_nmmt_b.jpg",
+  "t": "bus_nmmt_t.jpg"
+ },
  "a320_indigo": {
   "s": "a320_indigo_s.jpg",
   "t": "a320_indigo_t.jpg"

@@ -1,6 +1,6 @@
 # Mumbai trains, buses and flights, right now
 
-A 3D map of every Mumbai suburban local and metro train, placed by the published timetables at the current time in India; BEST buses from their live GPS feed and TMT, KDMT and VVMT buses from their timetables; and the aircraft at Mumbai (BOM) and Navi Mumbai (NMI) airports, live from open ADS-B networks.
+A 3D map of every Mumbai suburban local and metro train, placed by the published timetables at the current time in India; BEST buses from their live GPS feed and TMT, KDMT, VVMT and NMMT buses from their timetables; and the aircraft at Mumbai (BOM) and Navi Mumbai (NMI) airports, live from open ADS-B networks.
 
 **Live:** https://aniketshevade.github.io/mumbai-trains-live/
 
@@ -8,10 +8,10 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 
 ## What it is and is not
 
-- Train positions, and TMT, KDMT and VVMT bus positions, are worked out from timetables. They are **not GPS** and do not show delays, cancellations or blocks.
+- Train positions, and TMT, KDMT, VVMT and NMMT bus positions, are worked out from timetables. They are **not GPS** and do not show delays, cancellations or blocks.
 - BEST buses are live GPS positions, refreshed every 15 seconds. Aircraft are transponder positions heard by volunteer receivers, drawn about 45 seconds behind; aircraft that no receiver hears do not appear.
 - Metro 2A, 2B, 3, 7/9 and Navi Mumbai Metro 1 publish headways only, so their trains are spaced evenly (marked ≈).
-- Unofficial. Not affiliated with Indian Railways, Central Railway, Western Railway, MMRDA, MMRCL, MMOPL, CIDCO, BEST, TMT, KDMT, VVMT, AAI or the airport operators.
+- Unofficial. Not affiliated with Indian Railways, Central Railway, Western Railway, MMRDA, MMRCL, MMOPL, CIDCO, BEST, TMT, KDMT, VVMT, NMMT, AAI or the airport operators.
 
 ## Data and licences
 
@@ -22,6 +22,7 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 | Vasai Road – Diva – Panvel track | OpenStreetMap, via the TracksideTransport extract | ODbL 1.0 |
 | Base map | [OpenFreeMap](https://openfreemap.org), © OpenStreetMap contributors | ODbL 1.0 |
 | Bus routes, stops, TMT/KDMT/VVMT timetables | [reclaimchennai/India_GTFS](https://github.com/reclaimchennai/India_GTFS) `maharashtra/mumbai/bus.zip`, from [croyla/mumbai-gtfs](https://github.com/croyla/mumbai-gtfs) | MIT-0 |
+| NMMT routes, stops, timetables | [croyla/mumbai-gtfs](https://github.com/croyla/mumbai-gtfs) `gtfs_compat.zip` (reclaim.city's bundle has no NMMT) | MIT-0 |
 | Bus route lines (roads) | OpenStreetMap roads via OpenFreeMap z14 vector tiles | ODbL 1.0 |
 | BEST live bus positions | reclaim.city GTFS-Realtime feed (`maps.reclaim.city/mumbai/rt/vehicle_positions.pb`) | as published |
 | Aircraft positions | [OpenSky Network](https://opensky-network.org), [adsb.lol](https://adsb.lol) (ODbL), [adsb.fi](https://adsb.fi), via the relay in `proxy/` | per source |

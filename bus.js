@@ -1,4 +1,4 @@
-/* Buses: BEST live from GPS (reclaim.city GTFS-Realtime feed); TMT, KDMT and VVMT placed from their timetable (data/bus.json).
+/* Buses: BEST live from GPS (reclaim.city GTFS-Realtime feed); TMT, KDMT, VVMT and NMMT placed from their timetable (data/bus.json).
    Registers with app.js via window.MTL. */
 (() => {
   'use strict';
@@ -12,6 +12,7 @@
     TMT: { name: 'TMT (Thane)', color: '#1E4A2A' },
     KDMT: { name: 'KDMT (Kalyan–Dombivli)', color: '#6E4A0E' },
     VVMT: { name: 'VVMT (Vasai–Virar)', color: '#13314F' },
+    NMMT: { name: 'NMMT (Navi Mumbai)', color: '#584C4C' },
   };
   // A BEST bus reports a GPS fix only every few minutes (median gap ~4 min). Between fixes it moves along its route
   // line by the feed's own predicted stop times; a new fix or prediction blends in over BLEND seconds.
@@ -249,10 +250,10 @@
   }
 
   /* ---------- drawing ---------- */
-  // From BODY_Z buses are 3D models (vehicles.js): BEST and TMT wear their reference sheets, KDMT and VVMT a plain
+  // From BODY_Z buses are 3D models (vehicles.js): BEST, TMT and NMMT wear their reference sheets, KDMT and VVMT a plain
   // body in their colour. Zoomed out they keep a readable length of BUS_PX pixels.
   const V = MTL.v3d, BODY_Z = 14.5, HI_Z = 16.5, BUS_PX = 13;
-  const SHEET = { BEST: 'bus_best', TMT: 'bus_tmt' };
+  const SHEET = { BEST: 'bus_best', TMT: 'bus_tmt', NMMT: 'bus_nmmt' };
   function defineBuses() {
     const sheet = (n) => ({ sideL: { map: `assets/vehicles/${n}_l.jpg` }, sideR: { map: `assets/vehicles/${n}_r.jpg` },
       front: { map: `assets/vehicles/${n}_f.jpg` }, rear: { map: `assets/vehicles/${n}_b.jpg` }, top: { map: `assets/vehicles/${n}_t.jpg` } });

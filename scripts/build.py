@@ -27,7 +27,7 @@ RAIL_LINES = [
      'source': 'Central Railway main line time table, from 5 Oct 2024 (AC list 16 Apr 2025)'},
     {'id': 'HB', 'name': 'Harbour', 'color': '#5664AE', 'routes': ['CR_HARBOUR', 'CR_HARBOUR_AC'], 'wiki': 'Harbour',
      'source': 'Central Railway Harbour time table, from 1 May 2026'},
-    {'id': 'TH', 'name': 'Trans-Harbour', 'color': '#E0A01F', 'routes': ['CR_TRANSHARBOUR'], 'wiki': 'Trans-Harbour',
+    {'id': 'TH', 'name': 'Trans-Harbour', 'color': '#637300', 'routes': ['CR_TRANSHARBOUR'], 'wiki': 'Trans-Harbour',
      'source': 'Central Railway Trans-Harbour time table, from 13 Jan 2024'},
     {'id': 'PT', 'name': 'Port (Uran)', 'color': '#E0528A', 'routes': ['CR_PORT'], 'wiki': 'Port',
      'source': 'Central Railway Port line time table, from 15 Dec 2025'},

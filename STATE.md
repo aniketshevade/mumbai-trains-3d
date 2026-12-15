@@ -1,5 +1,5 @@
 # Mumbai Trains Live: state
-Updated 2026-12-15 17:45 IST
+Updated 2026-12-15 18:10 IST
 
 ## Goal
 Live map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus and BOM/NMI aircraft from timetables and live feeds,
@@ -35,8 +35,15 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
   edges/piano keys/aiming points, 3D terminals/hangars/buildings (+1 m, grown 1 m to enclose base copies). Seen at BOM
   z14.8–16 and NMI z14.6–16.4 (1280 wide) and NMI 390×844. 4×: BOM z15 56–59, T2 z16.5 56.6, NMI z15 55.6, Dadar 60.1.
 
+- Aircraft at real altitude at every zoom; labels/ring at the on-screen 3D position; follow aims at the aircraft in
+  the air and caps zoom-in so the camera stays above it (1,560 m plane: zoom stops at 14.6, plane at screen centre).
+- Follow zoom: wheel/pinch about centre; camera moves via transform while a gesture runs or a finger is down (jumpTo
+  stopped gestures). Tested desktop wheel in/out off-centre, phone (390x844, in-page touch events; CDP synthetic touch
+  does not reach a background window) pinch 18 → 16.7 → 18.4 centred, one-finger orbit 17.5° per 100 px.
+- Base 3D buildings > 340 m drawn at 8 m (OSM typos 900, 1,000, 1,582 m around Kandivali/Malad).
+
 ## Known issues
-- User said WAIT on push. Commits 9659432 (NMMT) + the bus/airport commit are local only.
+- User said WAIT on push. Commits 9659432, 57e8c98 and the follow/altitude commit are local only.
 - NMMT's white livery nearly vanishes on the pale map at z14.5–16.5 (no fix yet; bends the literal-sheet rule).
 - OSM has no apron around BOM Terminal 2 and nothing north of NMI Terminal 1 (future phases), so those stay bare.
 - Overpass flaky (502/504); build_airports.py retries mirrors and caches raw/airports/.

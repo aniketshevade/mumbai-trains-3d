@@ -294,22 +294,51 @@
   }
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
   function chase(r, ease) { chaseTo(chaseView(r), ease); }
-  // v: { center, trackBearing, zoom? }: the camera stays on center at its angle to the heading, turning smoothly
+  // v: { center, trackBearing, zoom?, h? }: the camera stays on center at its angle to the heading, turning smoothly.
+  // h: height of the followed vehicle (aircraft) in metres. The view aims at it in the air, and zoom in stops while the
+  // camera would drop below it (MapLibre's camera is 1.5 x canvas height from the centre, field of view 36.87 degrees).
   function chaseTo(v, ease) {
     trackBearing = camBearing === null || ease ? v.trackBearing : trackBearing + wrap(v.trackBearing - trackBearing) * 0.08;  // smooth turns
     const bearing = trackBearing + relBearing;
     camBearing = bearing;
+    const pitch = ease ? 62 : map.getPitch(), h = v.h || 0;
+    let center = v.center, zmax = 24;
+    if (h > 0) {
+      const p = pitch * Math.PI / 180, d = Math.min(h * Math.tan(p), 40000), b = bearing * Math.PI / 180;
+      center = [v.center[0] + d * Math.sin(b) / KX, v.center[1] + d * Math.cos(b) / KY];
+      zmax = Math.log2(78271.517 * Math.cos(19.1 * Math.PI / 180) * 1.5 * map.getCanvas().clientHeight * Math.cos(p) / (1.25 * h));
+    }
     if (ease) {
-      const opts = { center: v.center, bearing, pitch: 62, zoom: Math.max(map.getZoom(), v.zoom || 18.3) };
+      const opts = { center, bearing, pitch, zoom: Math.min(Math.max(map.getZoom(), v.zoom || 18.3), zmax) };
       reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 1400 });
-    } else map.jumpTo({ center: v.center, bearing });
+    } else followCam(map.getZoom() > zmax ? { center, bearing, zoom: zmax } : { center, bearing });
+  }
+  // jumpTo stops every camera handler, so calling it each frame cancelled wheel zooms mid-gesture and reset a pinch
+  // before it moved far enough to start. While a gesture runs or a finger is down, move the transform directly
+  // instead (MapLibre 4.7 internals: map.handlers, map.transform).
+  const pointersDown = new Set();
+  function followCam(o) {
+    const H = map.handlers;
+    if (pointersDown.size || (H && H.isActive && H.isActive())) {
+      const tr = map.transform;
+      tr.center = maplibregl.LngLat.convert(o.center); tr.bearing = o.bearing; if (o.zoom != null) tr.zoom = o.zoom;
+      map.triggerRepaint();
+    } else map.jumpTo(o);
+  }
+  // while following, wheel and pinch zoom about the screen centre (the vehicle), not about the cursor or fingers,
+  // so zooming never fights the camera that keeps re-centring on it
+  function followGestures(on) {
+    const opt = on ? { around: 'center' } : undefined;
+    map.scrollZoom.disable(); map.scrollZoom.enable(opt);
+    map.touchZoomRotate.disable(); map.touchZoomRotate.enable(opt);
+    if (on) map.dragPan.disable(); else map.dragPan.enable();
   }
   // a train that has not left yet: circle its origin station until it appears
   function holdAtOrigin(ease) {
     const ti = +selTrain.split(':')[0], s = net.stations[tpls[trips[ti][4]][0][0]];
     const opts = { center: [s.lon, s.lat], bearing: trackBearing + relBearing };
     if (ease) map.easeTo({ ...opts, pitch: 62, zoom: Math.max(map.getZoom(), 18.3), duration: reduceMotion ? 0 : 1400 });
-    else map.jumpTo(opts);
+    else followCam(opts);
   }
   const isPhone = () => matchMedia('(max-width: 760px)').matches;
   function setSheet(open) {
@@ -327,14 +356,14 @@
     follow = true; followGet = get; followBtn = btn; camBearing = null; relBearing = 38;
     btn.setAttribute('aria-pressed', 'true');
     if (btn.nextElementSibling?.classList.contains('follow-hint')) btn.nextElementSibling.hidden = false;
-    map.dragPan.disable(); setSheet(false);
+    followGestures(true); setSheet(false);
     chaseTo(t, true);
   }
   function startFollow() {
     follow = true; camBearing = null; relBearing = 38; followBtn = $('follow');
     $('follow').setAttribute('aria-pressed', 'true');
     $('follow-hint').hidden = false;
-    map.dragPan.disable();                              // dragging now orbits instead of moving the map away
+    followGestures(true);                               // dragging now orbits instead of moving the map away
     setSheet(false);                                    // phones: give the follow view the whole screen
     const r = running.find((x) => x.key === selTrain);
     if (r) chase(r, true); else holdAtOrigin(true);
@@ -345,22 +374,30 @@
     for (const b of [$('follow'), followBtn]) if (b) b.setAttribute('aria-pressed', 'false');
     document.querySelectorAll('.follow-hint').forEach((h) => { h.hidden = true; });
     followBtn = null;
-    map.dragPan.enable();
+    followGestures(false);
     if (resetView) map.easeTo({ pitch: 45, bearing: -8, zoom: Math.min(map.getZoom(), 16), duration: reduceMotion ? 0 : 600 });
   }
   function setupOrbit() {
     const el = map.getCanvasContainer();
+    // one finger or the mouse orbits; a second finger means a pinch, which MapLibre handles, so orbiting stops
+    // (each finger's moves used to feed the orbit too, swinging the view about on phones)
     let drag = null;
-    el.addEventListener('pointerdown', (e) => { if (follow && e.button === 0) drag = { x: e.clientX, y: e.clientY, moved: false }; });
-    window.addEventListener('pointermove', (e) => {
-      if (!drag || !follow) return;
-      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (!drag.moved && Math.hypot(dx, dy) < 3) return;
-      drag.moved = true; drag.x = e.clientX; drag.y = e.clientY;
-      relBearing = wrap(relBearing - dx * 0.35);
-      map.setPitch(Math.max(0, Math.min(85, map.getPitch() - dy * 0.3)));
+    const down = pointersDown;
+    el.addEventListener('pointerdown', (e) => {
+      down.add(e.pointerId);
+      drag = follow && e.button === 0 && down.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, k: e.pointerType === 'touch' ? 0.5 : 1 } : null;
     });
-    window.addEventListener('pointerup', () => { drag = null; });
+    window.addEventListener('pointermove', (e) => {
+      if (!drag || !follow || e.pointerId !== drag.id || down.size > 1) return;
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < (drag.k < 1 ? 8 : 3)) return;
+      drag.moved = true; drag.x = e.clientX; drag.y = e.clientY;
+      relBearing = wrap(relBearing - dx * 0.35 * drag.k);
+      map.setPitch(Math.max(0, Math.min(85, map.getPitch() - dy * 0.3 * drag.k)));
+    });
+    const up = (e) => { down.delete(e.pointerId); if (drag && e.pointerId === drag.id) drag = null; };
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
     // right-drag / two-finger rotate also change the angle to the track
     map.on('rotate', (e) => { if (follow && e.originalEvent) relBearing = wrap(map.getBearing() - trackBearing); });
   }
@@ -734,7 +771,10 @@
       if (map.getSource('openmaptiles')) {
         map.addLayer({ id: 'buildings-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14,
           paint: { 'fill-extrusion-color': '#e6e7ea', 'fill-extrusion-opacity': 0.55,
-            'fill-extrusion-height': ['coalesce', ['get', 'render_height'], 8], 'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0] } }, firstSymbol);
+            // OSM has typo heights (an apartment of 4 floors tagged 900 m, one of 7 tagged 1,000 m); nothing in Mumbai
+            // tops ~320 m, so a taller value is ignored and the building drawn at the default height
+            'fill-extrusion-height': ['let', 'h', ['coalesce', ['get', 'render_height'], 8], ['case', ['>', ['var', 'h'], 340], 8, ['var', 'h']]],
+            'fill-extrusion-base': ['let', 'b', ['coalesce', ['get', 'render_min_height'], 0], ['case', ['>', ['var', 'b'], 340], 0, ['var', 'b']]] } }, firstSymbol);
       }
       if (map.getSource('openmaptiles')) {
         // the station's own footprint: railway land tinted, platforms in name-board yellow

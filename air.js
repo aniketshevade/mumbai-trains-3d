@@ -218,12 +218,14 @@
     return { width: w, height: h, data: new Uint8Array(g.getImageData(0, 0, w, h).data.buffer) };
   }
 
+  // height drawn above the ground: the real altitude at every zoom (feet to metres, less the model's own height)
+  const altM = (s) => (s.alt === -1 ? 0 : Math.max(0, (s.alt || 0) * 0.3048 - 14));
   function features() {
     const T = Date.now() / 1000 - LAG, planesF = [], shadows = [];
     const list = [...planes.values()].map((p) => ({ p, s: at(p, T) })).sort((a, b) => (a.s.alt ?? 0) - (b.s.alt ?? 0));
     for (const { p, s } of list) {
       const [k, span] = kindOf(p), ground = s.alt === -1;
-      const props = { hex: p.hex, k, s: span, r: s.trk || 0, sel: p.hex === sel ? 1 : 0,
+      const props = { hex: p.hex, k, s: span, r: s.trk || 0, sel: p.hex === sel ? 1 : 0, y: altM(s),
         label: `${p.cs || p.reg || p.hex.toUpperCase()}\n${ground ? '' : altText(s.alt)}`.trim(), high: !ground && (s.alt || 0) > 10000 ? 1 : 0 };
       planesF.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: [s.lon, s.lat] } });
       const off = ground ? 2 : Math.min(Math.max(0, s.alt || 0), 12000) * 0.035;   // shadow falls south-east, further the higher it flies
@@ -263,12 +265,11 @@
   function items3d(z) {
     const T = Date.now() / 1000 - LAG, mpp = 78271.517 * Math.cos(19.05 * Math.PI / 180) / Math.pow(2, z);
     const floorPx = z <= 14 ? 36 : z >= 17 ? 0 : z <= 16 ? 36 - (z - 14) * 5 : 26 * (17 - z);
-    const cam = 1.5 * map.getCanvas().clientHeight * mpp * Math.cos(map.getPitch() * Math.PI / 180);
     const out = [], spin = performance.now() / 1000 * 9;
     for (const p of planes.values()) {
       const s = at(p, T), [model, sb] = modelOf(p), ground = s.alt === -1;
       const k = sb * Math.max(1, floorPx * mpp / (SPAN[model] * sb));
-      const y = ground ? 0 : Math.min(Math.max(0, (s.alt || 0) * 0.3048 - 14), 0.35 * cam);
+      const y = altM(s);
       const climb = ground || !s.gs ? 0 : Math.atan2((s.vr || 0) * 0.00508, s.gs * 0.5144) + 0.05;
       const it = { v: variantOf(p, model, sb), lon: s.lon, lat: s.lat, y, yaw: Math.PI / 2 - (s.trk || 0) * Math.PI / 180,
         pitch: Math.max(-0.3, Math.min(0.3, climb)), sx: k, sy: k, sz: k, sh: ground ? 0.3 : y < 300 ? 0.2 : 0.1, drop: !ground, ref: p.hex, hh: 3 };
@@ -400,7 +401,7 @@
       MTL.startFollowExt(() => {
         const p = sel && planes.get(sel); if (!p) return null;
         const s = at(p, Date.now() / 1000 - LAG);
-        return { center: [s.lon, s.lat], trackBearing: s.trk || 0, zoom: s.alt === -1 ? 18 : 15.5 };
+        return { center: [s.lon, s.lat], trackBearing: s.trk || 0, zoom: s.alt === -1 ? 18 : 15.5, h: altM(s) };
       }, btn);
     });
     poll(); pollMetar();
@@ -415,6 +416,14 @@
     if (now - lastDraw < (z >= 12 ? 0 : 400)) return;
     lastDraw = now;
     const { planes: pf, shadows } = features();
+    // in 3D a flying aircraft sits at its altitude: put its label and selection ring where it appears on screen,
+    // and drop them when it is above the camera (out of view)
+    if (V && V.ready && z >= Z3D) pf.features = pf.features.filter((f) => {
+      if (!f.properties.y) return true;
+      const q = V.project(f.geometry.coordinates[0], f.geometry.coordinates[1], f.properties.y);
+      if (!q) return false;
+      const g = map.unproject([q.x, q.y]); f.geometry.coordinates = [g.lng, g.lat]; return true;
+    });
     map.getSource('air').setData(pf);
     map.getSource('air-shadow').setData(shadows);
     if (V) V.put('air', V.ready && z >= Z3D ? items3d(z) : []);
@@ -560,5 +569,5 @@
     clear() { sel = null; selApt = null; lastDraw = 0; },
   };
   MTL.layers.push(layer);
-  if (new URLSearchParams(location.search).has('debug')) window.__air = { planes, seen, metar, at, features, poll, state: () => ({ status, feedOk }) };
+  if (new URLSearchParams(location.search).has('debug')) window.__air = { planes, seen, metar, at, features, poll, selectPlane, state: () => ({ status, feedOk }) };
 })();

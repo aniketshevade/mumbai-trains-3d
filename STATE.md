@@ -1,5 +1,5 @@
 # Mumbai Trains Live: state
-Updated 2026-12-15 17:15 IST
+Updated 2026-12-15 17:45 IST
 
 ## Goal
 Live map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus and BOM/NMI aircraft from timetables and live feeds,
@@ -26,20 +26,27 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
   Navi Mumbai z12.5 60.0 fps. No schedRunning change needed.
 - About text, README (sources table), DECISIONS updated for NMMT.
 
+- Bus fix (user: buses "go anywhere"): NMMT one road line per stop pattern (40% of trips were off their line → 0 bad
+  templates now). BEST live plan never leaves its line (keeps on-line prefix, no straight stop-to-stop, glides along the
+  line < 400 m, straight only < 60 m, else jumps). Measured 70 s in Chrome: no glides through buildings; 1,006 buses on
+  line plans (was 872 + 76 straight), 303 wait at fix; NMMT max 31 m/s, no jumps.
+- Airports (user: like https://tiny-blr.notacp.workers.dev/): scripts/build_airports.py → data/airports.json (OSM via
+  Overpass, raw/airports/*.json). air.js draws grass, aprons, metric taxiways + letter signs, stands, jet bridges, runway
+  edges/piano keys/aiming points, 3D terminals/hangars/buildings (+1 m, grown 1 m to enclose base copies). Seen at BOM
+  z14.8–16 and NMI z14.6–16.4 (1280 wide) and NMI 390×844. 4×: BOM z15 56–59, T2 z16.5 56.6, NMI z15 55.6, Dadar 60.1.
+
 ## Known issues
-- NMMT's white livery: from z14.5 (dots hidden) to ~z16.5 the white roof almost vanishes on the pale basemap; only the
-  route label (from z15.2) marks it. Between z14.5 and z15.2 NMMT buses are close to invisible. Not fixed: needs a call
-  on how far to bend the "use the sheet literally" rule (e.g. stronger shadow/outline, or keep dots under bodies).
-- NMMT route labels are dark grey, close to basemap label grey.
+- User said WAIT on push. Commits 9659432 (NMMT) + the bus/airport commit are local only.
+- NMMT's white livery nearly vanishes on the pale map at z14.5–16.5 (no fix yet; bends the literal-sheet rule).
+- OSM has no apron around BOM Terminal 2 and nothing north of NMI Terminal 1 (future phases), so those stay bare.
+- Overpass flaky (502/504); build_airports.py retries mirrors and caches raw/airports/.
 - Aircraft on the BOM apron in 3D (relay serves adsb.lol/adsb.fi only). Phone UI only in emulation.
-- chrome-devtools MCP profile is held by an older session's Chrome (pid 96127); used own Chrome on CDP port 9333 with
-  a scratch profile instead (node driver, not in repo).
 
 ## Next
-1. Push (ask user first): `git push` → `gh api repos/aniketshevade/mumbai-trains-live/pages/builds/latest`.
-2. Decide NMMT visibility fix (see Known issues).
-3. CSMT platform-track spreading; metro per-train times (~/Knowgyan/mumbai-local-trains/mumbai-metro.csv);
-   OpenSky timeout on the Vercel relay; shrink glb models (rail 578 KB, air 651 KB); data/*.json behind ?v=.
+1. User to check buses and airports locally, then say push: `python3 scripts/stamp.py` was run; `git push` →
+   `gh api repos/aniketshevade/mumbai-trains-live/pages/builds/latest`.
+2. NMMT visibility; maybe trees/car parks inside airports like Tiny BLR (OSM landuse=parking, natural=tree).
+3. CSMT platform-track spreading; metro per-train times; OpenSky timeout on the relay; shrink glb models.
 
 ## Dead ends
 - urllib to maps.reclaim.city → 403; UA spoofing refused. Test live feeds from the page.
@@ -54,11 +61,12 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 ## Key files
 - app.js: trains, layers, viaducts, follow, picking. bus.js: buses, stops. air.js: aircraft. vehicles.js: 3D layer.
 - scripts/: build.py, build_bus.py + road_graph.py, build_nmmt.py, make_models.py, make_rake_textures.py,
-  make_vehicle_textures.py, stamp.py, preview_models.py. raw/ (git-ignored): sources, sheets, roads cache.
+  make_vehicle_textures.py, build_airports.py, stamp.py, preview_models.py. raw/ (git-ignored): sources, sheets, roads cache.
 
 ## Commands
 - Dev: `python3 -m http.server 8820 --directory .` → http://localhost:8820/index.html?debug (window.__map/__air/__bus).
-- Data: `python3 scripts/build.py`; `python3 scripts/build_bus.py` (~40 s) then `python3 scripts/build_nmmt.py`.
+- Data: `python3 scripts/build.py`; `python3 scripts/build_bus.py` (~25 s) then `python3 scripts/build_nmmt.py` (appends:
+  always run build_bus.py first); `python3 scripts/build_airports.py [--fetch]`.
 - Models/textures: `python3 scripts/make_models.py`; `../bin/python3 scripts/make_vehicle_textures.py` (Pillow).
 - Deploy: `python3 scripts/stamp.py` → commit → `grep -rEn "rg_[0-9a-f]{20,}" . --exclude-dir=raw` (empty) → ask user →
   `git push` → `gh api repos/aniketshevade/mumbai-trains-live/pages/builds/latest`.

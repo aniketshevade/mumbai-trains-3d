@@ -76,35 +76,35 @@ def main():
         by_route[ri].append((tid, seq))
     print(f'NMMT: {len(routes)} routes, {len(trips)} trips, {len(stops)} stops')
 
-    # One line per route, from its longest trip's stop sequence, on roads.
-    canonical = {}
+    # One line per distinct stop pattern, on roads. The compat feed merges both directions (and short workings) into
+    # one route, so a line per route left 40% of trips with stops that were not on their line (placed at km 0).
+    patterns = defaultdict(set)
     for ri, options in by_route.items():
-        canonical[ri] = max(options, key=lambda x: len(x[1]))[1]
-    seqs = {ri: [s for _, s, _ in seq] for ri, seq in canonical.items()}
+        for _, seq in options:
+            patterns[ri].add(tuple(s for _, s, _ in seq))
+    seqs = {ri: list(max(p, key=len)) for ri, p in patterns.items()}       # longest pattern: the route's stop list
     t0 = time.time()
-    hops = {(stops[a][1:], stops[b][1:]) for seq in seqs.values() for a, b in zip(seq, seq[1:])}
+    hops = {(stops[a][1:], stops[b][1:]) for ps in patterns.values() for seq in ps for a, b in zip(seq, seq[1:])}
     roads = road_graph.Roads(road_graph.fetch_tiles(road_graph.tiles_for(hops)))
     roads.index_edges()
     print(f'  roads: {len(roads.xy):,} nodes, {time.time() - t0:.0f} s')
     stats = {'road': 0, 'same': 0, 'fallback': 0, 'fallback_m': 0.0, 'fallback_pairs': set(), 'contra': 0,
              'contra_m': 0.0, 'contra_last': 0, 'misplaced': set(), 'spikes': 0, 'snap_m': []}
-    lines, km_by_stop, line_of = [], {}, {}
+    lines, line_of = [], {}             # line_of[(ri, pattern)] = (line index, km of each stop in the pattern)
     cache = {'snap': {}, 'hop': {}}
     for ri in range(len(routes)):
-        seq = seqs.get(ri, [])
-        if len(seq) < 2:
-            continue
-        pts, at = roads.route_stops([(s, stops[s][1], stops[s][2]) for s in seq], cache, stats)
-        pts = [(round(lon * 1e5) / 1e5, round(lat * 1e5) / 1e5) for lon, lat in pts]
-        simp, at = simplify_keep(pts, at, SIMPLIFY_M)
-        dkm = cumulative_km(simp)
-        line_of[ri] = len(lines)
-        lines.append([[ri], encode(simp)])
-        for k, sid in enumerate(seq):
-            km_by_stop[(ri, sid)] = round(dkm[at[k]], 3)
+        for pat in sorted(patterns.get(ri, ()), key=len, reverse=True):
+            if len(pat) < 2:
+                continue
+            pts, at = roads.route_stops([(s, stops[s][1], stops[s][2]) for s in pat], cache, stats)
+            pts = [(round(lon * 1e5) / 1e5, round(lat * 1e5) / 1e5) for lon, lat in pts]
+            simp, at = simplify_keep(pts, at, SIMPLIFY_M)
+            dkm = cumulative_km(simp)
+            line_of[(ri, pat)] = (len(lines), [round(dkm[at[k]], 3) for k in range(len(pat))])
+            lines.append([[ri], encode(simp)])
     sm = sorted(stats['snap_m'])
     print(f'  lines: {len(lines)}, stop-to-road median {statistics.median(sm):.0f} m, '
-          f'{stats["fallback"]:,} straight hops, {stats["contra"]:,} against one-ways')
+          f'{stats["fallback"]:,} straight hops ({len(stats["fallback_pairs"])} stop pairs, {stats["fallback_m"] / 1000:.1f} km), {stats["contra"]:,} against one-ways')
 
     # Dedicated stop indexes; ids already carry an NMMT_ prefix and cannot collide with the existing feed.
     stop_ids, stop_index = [], {}
@@ -117,16 +117,15 @@ def main():
     # One template per distinct route/stop pattern and timing; trips share templates where schedules repeat.
     tpls, tpl_key, sched = [], {}, []
     for tid, ri, seq in trips:
-        km = [km_by_stop.get((ri, sid), 0.0) for _, sid, _ in seq]
+        pat = tuple(sid for _, sid, _ in seq)
         rel = [s - seq[0][2] for _, _, s in seq]
-        if rel[-1] <= 0:
+        if rel[-1] <= 0 or (ri, pat) not in line_of:
             continue
-        if ri not in line_of:
-            continue
-        key = (ri, tuple(km), tuple(rel))
+        li, km = line_of[(ri, pat)]
+        key = (li, tuple(rel))
         if key not in tpl_key:
             tpl_key[key] = len(tpls)
-            tpls.append([line_of[ri], km, rel, [sidx(sid) for _, sid, _ in seq]])
+            tpls.append([li, km, rel, [sidx(sid) for sid in pat]])
         sched.append([tpl_key[key], ri, seq[0][2]])
     sched.sort(key=lambda x: x[2])
     print(f'  {len(sched)} trips on {len(tpls)} templates')

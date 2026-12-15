@@ -28,7 +28,7 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 | Aircraft positions | [OpenSky Network](https://opensky-network.org), [adsb.lol](https://adsb.lol) (ODbL), [adsb.fi](https://adsb.fi), via the relay in `proxy/` | per source |
 | Flight routes | [adsbdb.com](https://www.adsbdb.com) | as published |
 | Airport weather (METAR) | [aviationweather.gov](https://aviationweather.gov) | public domain |
-| Runways, taxiways, gates | OpenStreetMap via OpenFreeMap tiles | ODbL 1.0 |
+| Airports: runways, taxiways, stands, gates, terminals, buildings | OpenStreetMap via Overpass, baked by `scripts/build_airports.py` into `data/airports.json` | ODbL 1.0 |
 
 `data/network.json`, `data/trips.json` and `data/bus.json` are a derived database of the above and are offered under the **Open Database License 1.0**. © OpenStreetMap contributors. The code (`index.html`, `app.js`, `style.css`, `scripts/`) is MIT.
 

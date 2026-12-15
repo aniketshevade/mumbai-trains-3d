@@ -15,8 +15,10 @@
     NMMT: { name: 'NMMT (Navi Mumbai)', color: '#584C4C' },
   };
   // A BEST bus reports a GPS fix only every few minutes (median gap ~4 min). Between fixes it moves along its route
-  // line by the feed's own predicted stop times; a new fix or prediction blends in over BLEND seconds.
-  const POLL = 20000, BLEND = 20, STALE = 600, PRE = 60, NEAR_KM = 0.1, VMAX = 45 / 3.6, JUMP = 400;   // VMAX m/s, JUMP m
+  // line by the feed's own predicted stop times; a new fix or prediction blends in over BLEND seconds, along the line.
+  // A bus never moves off its route line: what cannot be placed on it waits, and a big correction jumps.
+  const POLL = 20000, BLEND = 20, STALE = 600, PRE = 60, NEAR_KM = 0.1, FIX_KM = 0.15, VMAX = 45 / 3.6, JUMP = 400, NUDGE = 60;
+  // VMAX m/s; JUMP m: longest correction glided along the line; NUDGE m: longest one glided straight (no line to follow)
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
   const $ = (id) => document.getElementById(id);
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -150,8 +152,9 @@
     return { km, d: Math.sqrt(best) / 1000 };
   }
   const stopKm = new Map();                        // `${line}:${stop}` -> projection, shared by every bus on that line
-  // The bus's timeline from its last fix through its predicted stops: along the route line when every point lies on it
-  // and progress runs one way, else straight from stop to stop. Without predictions the bus waits at its fix.
+  // The bus's timeline from its last fix through its predicted stops, along its route line. Predicted stops off the
+  // line are skipped; the plan ends where progress would turn back or detour far beyond the straight distance (a
+  // looping route matched twice). Without a usable prediction, or with its fix off the line, the bus waits at its fix.
   function plan(v) {
     const ri = routeById[v.route], li = ri != null ? routeLine[ri] : -1, l = li >= 0 ? lines[li] : null;
     const pts = [[v.ts, v.at, null]], ahead = preds.get(v.trip);
@@ -160,49 +163,63 @@
       if (si != null && t > pts[pts.length - 1][0]) pts.push([t, [stops.stops[si][1], stops.stops[si][2]], `${li}:${si}`]);
     }
     if (pts.length < 2) return null;
-    const t0 = pts.map((p) => p[0]);
-    // the feed often predicts neighbouring stops a second apart: re-time so no hop runs faster than VMAX
-    const retime = (dist) => { const out = [t0[0]]; for (let k = 1; k < t0.length; k++) out.push(Math.max(t0[k], out[k - 1] + dist[k] / VMAX)); return out; };
-    const straight = pts.map((p, k) => (k ? Math.hypot((p[1][0] - pts[k - 1][1][0]) * KX, (p[1][1] - pts[k - 1][1][1]) * KY) : 0));
-    if (l) {
-      const pr = pts.map(([, at, key], k) => {
-        if (!k) return v.fixProj || (v.fixProj = project(l, at));
-        let q = stopKm.get(key); if (!q) stopKm.set(key, q = project(l, at)); return q;
-      });
-      const dir = Math.sign(pr[pr.length - 1].km - pr[0].km), along = pr.map((q, k) => (k ? Math.abs(q.km - pr[k - 1].km) * 1000 : 0));
-      // on the line, one way, and no hop detouring far beyond the straight distance (a looping route matched twice)
-      if (dir && pr.every((q, k) => q.d < NEAR_KM && (!k || ((q.km - pr[k - 1].km) * dir > -0.03 && along[k] < 2.5 * straight[k] + 300))))
-        return { t: retime(along), l, km: pr.map((q) => q.km), dir };
+    if (!l) return null;
+    const pr = pts.map(([, at, key], k) => {
+      if (!k) return v.fixProj || (v.fixProj = project(l, at));
+      let q = stopKm.get(key); if (!q) stopKm.set(key, q = project(l, at)); return q;
+    });
+    if (pr[0].d >= FIX_KM) return null;
+    const keep = [0];
+    let dir = 0;
+    for (let k = 1; k < pts.length; k++) {
+      const j = keep[keep.length - 1], step = pr[k].km - pr[j].km;
+      if (pr[k].d >= NEAR_KM) continue;
+      if (!dir && Math.abs(step) > 0.03) dir = Math.sign(step);
+      const straight = Math.hypot((pts[k][1][0] - pts[j][1][0]) * KX, (pts[k][1][1] - pts[j][1][1]) * KY);
+      if ((dir && step * dir < -0.03) || Math.abs(step) * 1000 > 2.5 * straight + 300) break;
+      keep.push(k);
     }
-    return { t: retime(straight), at: pts.map((p) => p[1]) };
+    if (keep.length < 2 || !dir) return null;
+    const t0 = keep.map((k) => pts[k][0]), km = keep.map((k) => pr[k].km);
+    // the feed often predicts neighbouring stops a second apart: re-time so no hop runs faster than VMAX
+    const t = [t0[0]];
+    for (let k = 1; k < t0.length; k++) t.push(Math.max(t0[k], t[k - 1] + Math.abs(km[k] - km[k - 1]) * 1000 / VMAX));
+    return { t, l, km, dir };
   }
   const far = (a, b) => Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) > 1;
-  function target(v, nowS) {                       // where the timeline puts the bus now, and its heading (null: keep)
+  // where the timeline puts the bus now: [position, heading (null: keep), km along its plan's line (null: off a line)]
+  function target(v, nowS) {
     const P = v.plan;
-    if (!P) return [v.at, null];
+    if (!P) return [v.at, null, null];
     const t = P.t;
     let i = 0; while (i < t.length - 2 && t[i + 1] <= nowS) i++;
     const f = Math.max(0, Math.min(1, (nowS - t[i]) / Math.max(1, t[i + 1] - t[i])));
-    if (P.l) {
-      const km = P.km[i] + (P.km[i + 1] - P.km[i]) * f, s = Math.sign(P.km[i + 1] - P.km[i]) || P.dir;
-      const at = pointAt(P.l, km), back = pointAt(P.l, km - 0.02 * s);
-      return [at, far(back, at) ? bearing(back, at) : null];
-    }
-    const a = P.at[i], b = P.at[i + 1];
-    return [[a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f], far(a, b) ? bearing(a, b) : null];
+    const km = P.km[i] + (P.km[i + 1] - P.km[i]) * f, s = Math.sign(P.km[i + 1] - P.km[i]) || P.dir;
+    const at = pointAt(P.l, km), back = pointAt(P.l, km - 0.02 * s);
+    return [at, far(back, at) ? bearing(back, at) : null, km];
   }
   function livePos(v, now) {
-    const [at, brg] = target(v, Date.now() / 1000);
+    const [at, brg, km] = target(v, Date.now() / 1000), l = v.plan ? v.plan.l : null;
     if (brg != null) v.brg = brg;
     const b = v.blend, k = b ? (now - b.t0) / 1000 / BLEND : 1;
-    if (k >= 1) { v.blend = null; return at; }
-    const e = 1 - (1 - k) * (1 - k);
-    return [b.from[0] + (at[0] - b.from[0]) * e, b.from[1] + (at[1] - b.from[1]) * e];
+    let out = at, outKm = km;
+    if (k < 1) {
+      const e = 1 - (1 - k) * (1 - k);
+      if (b.km != null) { outKm = b.km + (km - b.km) * e; out = pointAt(l, outKm); }
+      else out = [b.from[0] + (at[0] - b.from[0]) * e, b.from[1] + (at[1] - b.from[1]) * e];
+    } else v.blend = null;
+    v.shownKm = outKm; v.shownL = l;
+    return out;
   }
   function replan(v, now) {
     v.plan = plan(v);
-    const to = target(v, Date.now() / 1000)[0];          // small corrections glide; a big one (a wrong guess) jumps
-    v.blend = v.shown && Math.hypot((to[0] - v.shown[0]) * KX, (to[1] - v.shown[1]) * KY) < JUMP ? { from: v.shown, t0: now } : null;
+    const [to, , km] = target(v, Date.now() / 1000), l = v.plan ? v.plan.l : null;
+    // a correction glides along the line when both ends lie on it, straight only when tiny; anything else jumps
+    if (v.shown && l && v.shownL === l && v.shownKm != null && km != null && Math.abs(km - v.shownKm) * 1000 < JUMP)
+      v.blend = { km: v.shownKm, t0: now };
+    else if (v.shown && Math.hypot((to[0] - v.shown[0]) * KX, (to[1] - v.shown[1]) * KY) < NUDGE)
+      v.blend = { from: v.shown, km: null, t0: now };
+    else v.blend = null;
   }
   async function pollLive() {
     if (document.hidden || !visible.has('BEST')) return;

@@ -279,33 +279,84 @@
     return out;
   }
 
-  function addSurfaces(before) {
-    const src = 'openmaptiles', L = 'aeroway';
-    if (!map.getSource(src)) return;
-    const cls = (c) => ['==', ['get', 'class'], c];
-    const poly = ['==', ['geometry-type'], 'Polygon'], line = ['==', ['geometry-type'], 'LineString'];
-    const ex = (stops) => ['interpolate', ['exponential', 2], ['zoom'], ...stops];
-    const add = (spec) => map.addLayer({ source: src, 'source-layer': L, ...spec }, before);
-    add({ id: 'apt-apron', type: 'fill', minzoom: 11, filter: cls('apron'), paint: { 'fill-color': '#d8dbdf', 'fill-outline-color': '#c4c8cd' } });
-    add({ id: 'apt-taxi-area', type: 'fill', minzoom: 12, filter: ['all', cls('taxiway'), poly], paint: { 'fill-color': '#c9cdd2' } });
-    add({ id: 'apt-taxi', type: 'line', minzoom: 11.5, filter: ['all', cls('taxiway'), line], layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': '#61666d', 'line-width': ex([11.5, 0.8, 14, 4, 16, 18, 18, 72, 21, 580]) } });
-    add({ id: 'apt-taxi-cl', type: 'line', minzoom: 14.5, filter: ['all', cls('taxiway'), line], layout: { 'line-join': 'round' },
-      paint: { 'line-color': '#f5c400', 'line-width': ['interpolate', ['linear'], ['zoom'], 14.5, 0.5, 18, 1.6, 21, 6] } });
-    add({ id: 'apt-rwy-area', type: 'fill', minzoom: 11, filter: ['all', cls('runway'), poly], paint: { 'fill-color': '#3a3e44' } });
-    add({ id: 'apt-rwy', type: 'line', minzoom: 10, filter: ['all', cls('runway'), line], layout: { 'line-cap': 'butt' },
-      paint: { 'line-color': '#3a3e44', 'line-width': ex([10, 1.6, 13, 6, 16, 44, 18, 176, 21, 1400]) } });
-    add({ id: 'apt-rwy-cl', type: 'line', minzoom: 13.5, filter: ['all', cls('runway'), line], layout: { 'line-cap': 'butt' },
+  // Runway threshold markings: piano keys from 6 m inside each threshold, aiming-point blocks at 400 m.
+  function runwayMarks(widthOf) {
+    const F = [], quad = (d, a0, a1, c0, c1) => {          // a: metres along from threshold, c: metres across from the centreline
+      const px = -d.uy, py = d.ux, pt = (a, c) => [d.thr[0] + (d.ux * a + px * c) / KX, d.thr[1] + (d.uy * a + py * c) / KY];
+      F.push({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [[pt(a0, c0), pt(a1, c0), pt(a1, c1), pt(a0, c1), pt(a0, c0)]] } });
+    };
+    for (const d of DIRS) {
+      const w = widthOf(d), n = w >= 60 ? 8 : w >= 45 ? 6 : 4, edge = w / 2 - 3, step = edge / n;
+      for (let i = 0; i < n; i++) for (const s of [-1, 1]) quad(d, 6, 36, s * (1.5 + i * step), s * (1.5 + i * step + step * 0.5));
+      for (const s of [-1, 1]) quad(d, 400, 460, s * (w * 0.15), s * (w * 0.15 + 9));
+    }
+    return { type: 'FeatureCollection', features: F };
+  }
+
+  // Airports from OSM (data/airports.json, scripts/build_airports.py): grass, aprons, taxiways with their letters,
+  // stands, jet bridges and 3D terminals, hangars and buildings. The base map's own runway and taxiway lines are hidden
+  // inside both aerodromes; its buildings stay, enclosed by ours (see scripts/build_airports.py).
+  async function addSurfaces(before) {
+    let apt;
+    try { apt = await (await fetch('data/airports.json')).json(); } catch (e) { return; }
+    const bounds = apt.features.filter((f) => f.properties.k === 'aerodrome').map((f) => f.geometry.coordinates);
+    const outside = ['!', ['within', { type: 'MultiPolygon', coordinates: bounds }]];
+    for (const id of ['aeroway-taxiway', 'aeroway-runway-casing', 'aeroway-runway']) {     // 'within' filters lines, not polygons
+      if (map.getLayer(id)) map.setFilter(id, map.getFilter(id) ? ['all', map.getFilter(id), outside] : outside);
+    }
+    map.addSource('apt', { type: 'geojson', data: apt, tolerance: 0.2 });
+    const k = (...ks) => ks.length === 1 ? ['==', ['get', 'k'], ks[0]] : ['in', ['get', 'k'], ['literal', ks]];
+    // metres to pixels at this latitude, for widths drawn to scale
+    // (zoom must stay the top-level input, so each stop carries its own floor and inset)
+    const metres = (w, floor = 0, inset = () => 0) => ['interpolate', ['exponential', 2], ['zoom'],
+      ...[10, 12, 14, 16, 18, 20, 22].flatMap((z) => [z, ['max', floor, ['-', ['*', w, 2 ** z / 148010], inset(z)]]])];
+    const add = (spec) => map.addLayer({ source: 'apt', ...spec }, before);
+    add({ id: 'apt-ground', type: 'fill', minzoom: 10, filter: k('aerodrome'), paint: { 'fill-color': '#e6ebdf', 'fill-opacity': 0.85 } });
+    add({ id: 'apt-grass', type: 'fill', minzoom: 11, filter: k('grass'), paint: { 'fill-color': '#d2e2c0' } });
+    add({ id: 'apt-water', type: 'fill', minzoom: 11, filter: k('water'), paint: { 'fill-color': '#c4d6e2' } });
+    add({ id: 'apt-apron', type: 'fill', minzoom: 11, filter: k('apron'), paint: { 'fill-color': '#d3d6da', 'fill-outline-color': '#bfc3c8' } });
+    add({ id: 'apt-taxi-area', type: 'fill', minzoom: 12, filter: k('taxiway_area', 'stopway_area'), paint: { 'fill-color': '#6a7077' } });
+    add({ id: 'apt-taxi', type: 'line', minzoom: 11.5, filter: k('taxiway', 'stopway'), layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#5d636b', 'line-width': metres(['coalesce', ['get', 'w'], 23], 0.8) } });
+    add({ id: 'apt-rwy-area', type: 'fill', minzoom: 11, filter: k('runway_area'), paint: { 'fill-color': '#33373d' } });
+    add({ id: 'apt-rwy', type: 'line', minzoom: 10, filter: k('runway'), layout: { 'line-cap': 'butt' },
+      paint: { 'line-color': '#33373d', 'line-width': metres(['get', 'w'], 1.6) } });
+    add({ id: 'apt-rwy-edge', type: 'line', minzoom: 14.5, filter: k('runway'), layout: { 'line-cap': 'butt' },
+      paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 14.5, 0.4, 18, 1.2, 21, 5],
+        'line-gap-width': metres(['get', 'w'], 1, (z) => (z < 16 ? 2 : z < 20 ? 4 : 16)) } });
+    add({ id: 'apt-rwy-cl', type: 'line', minzoom: 13.5, filter: k('runway'), layout: { 'line-cap': 'butt' },
       paint: { 'line-color': '#ffffff', 'line-width': ['interpolate', ['linear'], ['zoom'], 13.5, 0.6, 16, 1.4, 18, 3, 21, 14], 'line-dasharray': [7, 7] } });
-    map.addImage('apt-sign', signImage(), { pixelRatio: 2, stretchX: [[8, 32]], stretchY: [[8, 28]], content: [6, 6, 34, 30] });
-    map.addLayer({ id: 'apt-taxi-signs', type: 'symbol', source: src, 'source-layer': L, minzoom: 14.6,
-      filter: ['all', cls('taxiway'), line, ['has', 'ref']],
+    const rwyW = {};
+    for (const f of apt.features) if (f.properties.k === 'runway' && f.properties.ref) rwyW[f.properties.a + f.properties.ref.split('/')[0]] = f.properties.w;
+    map.addSource('apt-marks', { type: 'geojson', data: runwayMarks((d) => {     // width of the runway this end belongs to
+      const r = aptById[d.apt].runways.find((x) => x[0] === d.name || x[2] === d.name);
+      return rwyW[d.apt + r[0]] || 45;
+    }) });
+    map.addLayer({ id: 'apt-rwy-marks', type: 'fill', source: 'apt-marks', minzoom: 14, paint: { 'fill-color': '#ffffff' } }, before);
+    add({ id: 'apt-taxi-cl', type: 'line', minzoom: 14.5, filter: k('taxiway'), layout: { 'line-join': 'round' },
+      paint: { 'line-color': '#e9b800', 'line-width': ['interpolate', ['linear'], ['zoom'], 14.5, 0.5, 18, 1.6, 21, 6] } });
+    add({ id: 'apt-stands', type: 'line', minzoom: 15.5, filter: ['all', k('stand'), ['==', ['geometry-type'], 'LineString']],
+      layout: { 'line-join': 'round' }, paint: { 'line-color': '#e9b800', 'line-width': ['interpolate', ['linear'], ['zoom'], 15.5, 0.5, 18, 1.2, 21, 4] } });
+    add({ id: 'apt-bridges', type: 'line', minzoom: 15, filter: k('jet_bridge'), layout: { 'line-cap': 'butt' },
+      paint: { 'line-color': '#8f969e', 'line-width': metres(3.5, 1) } });
+    add({ id: 'apt-buildings', type: 'fill-extrusion', minzoom: 12.5, filter: k('terminal', 'hangar', 'building', 'tower', 'jet_bridge_area'),
+      paint: { 'fill-extrusion-color': ['match', ['get', 'k'], 'terminal', '#f2eee6', 'hangar', '#dde2e8', 'tower', '#e9e9e9', '#e4e4e2'],
+        'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 12.5, 0, 13.5, ['coalesce', ['get', 'h'], 7]],
+        'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': true } });
+    if (!map.hasImage('apt-sign')) map.addImage('apt-sign', signImage(), { pixelRatio: 2, stretchX: [[8, 32]], stretchY: [[8, 28]], content: [6, 6, 34, 30] });
+    map.addLayer({ id: 'apt-taxi-signs', type: 'symbol', source: 'apt', minzoom: 14.6, filter: ['all', k('taxiway'), ['has', 'ref']],
       layout: { 'symbol-placement': 'line-center', 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': 11,
         'text-rotation-alignment': 'viewport', 'icon-image': 'apt-sign', 'icon-text-fit': 'both', 'icon-text-fit-padding': [1, 4, 1, 4] },
       paint: { 'text-color': '#f5c400' } });
-    map.addLayer({ id: 'apt-gates', type: 'symbol', source: src, 'source-layer': L, minzoom: 16.8, filter: cls('gate'),
+    map.addLayer({ id: 'apt-stand-refs', type: 'symbol', source: 'apt', minzoom: 17, filter: ['all', k('stand'), ['has', 'ref']],
+      layout: { 'symbol-placement': 'line-center', 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Regular'], 'text-size': 10 },
+      paint: { 'text-color': '#7a5d00', 'text-halo-color': '#ffffff', 'text-halo-width': 1 } });
+    map.addLayer({ id: 'apt-gates', type: 'symbol', source: 'apt', minzoom: 16.8, filter: k('gate'),
       layout: { 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Regular'], 'text-size': 10.5 },
       paint: { 'text-color': '#4b5159', 'text-halo-color': '#ffffff', 'text-halo-width': 1 } });
+    map.addLayer({ id: 'apt-names', type: 'symbol', source: 'apt', minzoom: 13.5, filter: ['all', k('terminal', 'tower'), ['has', 'name']],
+      layout: { 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 13.5, 11, 17, 14] },
+      paint: { 'text-color': '#2b2f35', 'text-halo-color': '#ffffff', 'text-halo-width': 1.4 } });
     map.addSource('apt-rwy-nums', { type: 'geojson', data: runwayNumbers() });
     map.addLayer({ id: 'apt-rwy-nums', type: 'symbol', source: 'apt-rwy-nums', minzoom: 13.2,
       layout: { 'text-field': ['get', 't'], 'text-font': ['Noto Sans Bold'], 'text-rotate': ['get', 'rot'],

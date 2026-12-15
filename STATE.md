@@ -58,6 +58,8 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 2. Ferries done (ferry.js, scripts/build_ferries.py, 13 routes); Monorail labelled suspended (no trains until it
    reopens; mumbai-monorail.csv ready when it does). Missing ferry jetties: Arnala, Navapur, Murbe, Karanja, Sassoon Dock.
 3. Trees/car parks inside airports like Tiny BLR (OSM landuse=parking, natural=tree).
+4. Terrain added (desktop 3D by default, phones flat + button). Terrarium includes sea-floor depths, so the sea surface
+   sits a little below 0 m; not checked at the Sea Link or the harbour edge.
 3. CSMT platform-track spreading; metro per-train times; OpenSky timeout on the relay; shrink glb models.
 
 ## Dead ends

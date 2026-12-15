@@ -216,7 +216,7 @@
       const cm = metro ? 'metro_cab' : `emu_cab_${nose}`, mm = metro ? 'metro_mid' : 'emu_mid';
       for (const [lod, sfx] of [['hi', ''], ['lo', '_lo']]) {
         V.define(`${type}:cab:${lod}`, cm + sfx, cab); V.define(`${type}:mid:${lod}`, mm + sfx, mid);
-        V.define(`${type}:cab:${lod}:u`, cm + sfx, cab, 0.45); V.define(`${type}:mid:${lod}:u`, mm + sfx, mid, 0.45);
+        V.define(`${type}:cab:${lod}:u`, cm + sfx, cab, 0.45, true); V.define(`${type}:mid:${lod}:u`, mm + sfx, mid, 0.45, true);
       }
     }
     for (const part of ['panto', 'panto_metro', 'roof_ac', 'roof_ac_metro']) V.define(`part:${part}`, part);
@@ -777,6 +777,19 @@
     if (!mobile) map.setPadding({ left: 400, top: 0, right: 0, bottom: 0 });   // keep the centre clear of the panel
     map.on('load', () => {
       const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
+      // 3D terrain and hill shading from the free AWS terrain tiles (Terrarium PNG, SRTM-based). MapLibre advises one
+      // source for the terrain and another for shading; the browser fetches each tile once.
+      const dem = (id) => map.addSource(id, { type: 'raster-dem', encoding: 'terrarium', tileSize: 256, maxzoom: 12,
+        tiles: ['https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png'],
+        attribution: '<a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain tiles (AWS Open Data)</a>' });
+      dem('dem'); dem('dem-shade');
+      map.addLayer({ id: 'hills', type: 'hillshade', source: 'dem-shade',
+        paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': '#5b6470', 'hillshade-highlight-color': '#ffffff',
+          'hillshade-accent-color': '#8a919b' } }, map.getStyle().layers.find((l) => l.type === 'line')?.id);
+      // 3D terrain roughly halves the frame rate (60 to 24 fps at Dadar with the CPU slowed 4x; hill shading alone costs
+      // nothing measurable), so phones start flat and anyone can switch it with the terrain button
+      map.addControl(new maplibregl.TerrainControl({ source: 'dem', exaggeration: 1 }), 'top-right');
+      if (!isPhone()) map.setTerrain({ source: 'dem', exaggeration: 1 });
       if (map.getSource('openmaptiles')) {
         map.addLayer({ id: 'buildings-3d', type: 'fill-extrusion', source: 'openmaptiles', 'source-layer': 'building', minzoom: 14,
           paint: { 'fill-extrusion-color': '#e6e7ea', 'fill-extrusion-opacity': 0.55,

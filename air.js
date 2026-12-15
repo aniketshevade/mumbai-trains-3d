@@ -271,7 +271,7 @@
       const k = sb * Math.max(1, floorPx * mpp / (SPAN[model] * sb));
       const y = altM(s);
       const climb = ground || !s.gs ? 0 : Math.atan2((s.vr || 0) * 0.00508, s.gs * 0.5144) + 0.05;
-      const it = { v: variantOf(p, model, sb), lon: s.lon, lat: s.lat, y, yaw: Math.PI / 2 - (s.trk || 0) * Math.PI / 180,
+      const it = { v: variantOf(p, model, sb), lon: s.lon, lat: s.lat, y, abs: !ground, yaw: Math.PI / 2 - (s.trk || 0) * Math.PI / 180,
         pitch: Math.max(-0.3, Math.min(0.3, climb)), sx: k, sy: k, sz: k, sh: ground ? 0.3 : y < 300 ? 0.2 : 0.1, drop: !ground, ref: p.hex, hh: 3 };
       out.push(it);
       if (GEAR[model] && (ground || y < 600)) out.push({ ...it, v: `air:${GEAR[model]}:plain`, sh: 0, drop: false, ref: null });

@@ -82,11 +82,23 @@
     const o = { color: new THREE.Color(s.map ? '#ffffff' : s.color || '#b0b4b9') };
     if (s.map) o.map = texture(s.map, s.u);
     if (s.opacity != null && s.opacity < 1) Object.assign(o, { transparent: true, opacity: s.opacity, depthWrite: false });
+    if (s.xray) o.depthTest = false;                 // underground: seen through the terrain surface above it
     const m = new THREE.MeshLambertMaterial(o);
     matCache.set(key, m);
     return m;
   }
-  function define(key, model, mats = {}, opacity = 1) { defs[key] = { model, mats, opacity }; }
+  function define(key, model, mats = {}, opacity = 1, xray = false) { defs[key] = { model, mats, opacity, xray }; }
+
+  // Ground height under a vehicle when the map has 3D terrain (0 without): items carry heights above the ground,
+  // except aircraft in flight (abs: altitude above sea level). Cached on a ~5 m grid, cleared as elevation tiles load.
+  const gCache = new Map();
+  function ground(lon, lat) {
+    if (!map || !map.getTerrain || !map.getTerrain()) return 0;
+    const k = `${Math.round(lon * 2e4)}|${Math.round(lat * 2e4)}`;
+    let g = gCache.get(k);
+    if (g === undefined) { g = map.queryTerrainElevation([lon, lat]) || 0; if (gCache.size > 60000) gCache.clear(); gCache.set(k, g); }
+    return g;
+  }
 
   /* ---------- instances ---------- */
   // instance matrices are rebuilt only when a module hands over new positions or the view drifts far from the anchor
@@ -99,7 +111,7 @@
     if (!m || !scene) return null;
     const spec = (name) => {
       const sp = d.mats[name] ?? DEFAULT[name] ?? '#b0b4b9';
-      return d.opacity < 1 ? { ...(typeof sp === 'string' ? { color: sp } : sp), opacity: d.opacity } : sp;
+      return d.opacity < 1 ? { ...(typeof sp === 'string' ? { color: sp } : sp), opacity: d.opacity, ...(d.xray ? { xray: true } : {}) } : sp;
     };
     b = { mesh: null, cap: 0, model: m, mats: m.geo.groups.map((g, k) => material(spec(m.mats[k]))) };
     batches.set(key, b);
@@ -154,7 +166,7 @@
     let best = null, bd = radius;
     for (const it of lists[group] || []) {
       if (it.ref == null) continue;
-      const p = project(it.lon, it.lat, (it.y || 0) + (it.hh || 2) * (it.sy || 1));
+      const p = project(it.lon, it.lat, (it.y || 0) + (it.abs ? 0 : ground(it.lon, it.lat)) + (it.hh || 2) * (it.sy || 1));
       if (!p) continue;
       const d = Math.hypot(p.x - pt.x, p.y - pt.y);
       if (d < bd) { bd = d; best = it; }
@@ -169,6 +181,7 @@
     return {
       id: 'vehicles-3d', type: 'custom', renderingMode: '3d',
       onAdd(m, gl) {
+        m.on('sourcedata', (e) => { if (e.sourceId === 'dem' && e.tile) { gCache.clear(); dirty = true; } });
         map = m;
         camera = new THREE.Camera();
         scene = new THREE.Scene();
@@ -216,19 +229,20 @@
         let nd = 0;
         for (const g in lists) for (const it of lists[g]) {
           const b = batches.get(it.v); if (!b || !b.mesh) continue;
-          const x = (it.lon - c.lng) * kx, z = -(it.lat - c.lat) * KY, y = it.y || 0, yaw = it.yaw || 0;
+          const g = it.abs ? 0 : ground(it.lon, it.lat), gnd = it.abs ? ground(it.lon, it.lat) : g;
+          const x = (it.lon - c.lng) * kx, z = -(it.lat - c.lat) * KY, y = (it.y || 0) + g, yaw = it.yaw || 0;
           const sx = it.sx || 1, sy = it.sy || 1, sz = it.sz || 1;
           pos.set(x, y, z); e.set(it.roll || 0, yaw, it.pitch || 0, 'YZX'); q.setFromEuler(e); sc.set(sx, sy, sz);
           b.mesh.setMatrixAt(b.mesh.count++, M.compose(pos, q, sc));
           if (it.sh) {
             const sb = shadows.get(`${b.model.geo.uuid}|${it.sh}`), bx = b.model.box;
             const cx = (bx.min.x + bx.max.x) / 2 * sx, cz = (bx.min.z + bx.max.z) / 2 * sz, cs = Math.cos(yaw), sn = Math.sin(yaw);
-            const lift = Math.min(y, 900) + (bx.max.y * sy) / 2;
-            pos.set(x + cx * cs + cz * sn + SUN[0] * lift, 0.05, z - cx * sn + cz * cs + SUN[1] * lift);
+            const lift = Math.min(y - gnd, 900) + (bx.max.y * sy) / 2;
+            pos.set(x + cx * cs + cz * sn + SUN[0] * lift, gnd + 0.05, z - cx * sn + cz * cs + SUN[1] * lift);
             q.setFromAxisAngle(up, yaw); sc.set((bx.max.x - bx.min.x) * sx, 1, (bx.max.z - bx.min.z) * sz);
             sb.mesh.setMatrixAt(sb.mesh.count++, M.compose(pos, q, sc));
           }
-          if (it.drop && y > 15 && nd < MAXDROP) { dp.set([x, y, z, x, 0, z], nd * 6); nd++; }
+          if (it.drop && y - gnd > 15 && nd < MAXDROP) { dp.set([x, y, z, x, gnd, z], nd * 6); nd++; }
         }
         for (const b of batches.values()) if (b.mesh) { b.mesh.visible = b.mesh.count > 0; b.mesh.instanceMatrix.needsUpdate = true; }
         for (const b of shadows.values()) if (b.mesh) { b.mesh.visible = b.mesh.count > 0; b.mesh.instanceMatrix.needsUpdate = true; }

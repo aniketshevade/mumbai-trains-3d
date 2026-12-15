@@ -21,6 +21,7 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 | Metro timetable, stations, track shapes | [reclaimchennai/India_GTFS](https://github.com/reclaimchennai/India_GTFS) (`maharashtra/mumbai/metro.zip`) | ODbL 1.0 |
 | Vasai Road – Diva – Panvel track | OpenStreetMap, via the TracksideTransport extract | ODbL 1.0 |
 | Base map | [OpenFreeMap](https://openfreemap.org), © OpenStreetMap contributors | ODbL 1.0 |
+| Terrain and hill shading | [Terrain tiles on AWS Open Data](https://registry.opendata.aws/terrain-tiles/) (Terrarium; SRTM and other public elevation data) | per source, attribution required |
 | Bus routes, stops, TMT/KDMT/VVMT timetables | [reclaimchennai/India_GTFS](https://github.com/reclaimchennai/India_GTFS) `maharashtra/mumbai/bus.zip`, from [croyla/mumbai-gtfs](https://github.com/croyla/mumbai-gtfs) | MIT-0 |
 | NMMT routes, stops, timetables | [croyla/mumbai-gtfs](https://github.com/croyla/mumbai-gtfs) `gtfs_compat.zip` (reclaim.city's bundle has no NMMT) | MIT-0 |
 | Bus route lines (roads) | OpenStreetMap roads via OpenFreeMap z14 vector tiles | ODbL 1.0 |

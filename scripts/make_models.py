@@ -649,6 +649,32 @@ def air_tex(m, name):
     return retex(m, name, slot_of, uv_of, keep=('intake', 'hub', 'prop'))
 
 
+# ---------- boats and the bus shelter: boxes wearing cut-out sheet views ----------
+def card_box(name, L, W, H, top, shelter=False):
+    """A box whose faces show cut-out views (alpha-tested in the browser, so only the drawing shows): the sides and
+    ends from the waterline (ground) to H, the top view at roof height `top`. Boats: bow at +x, slots sideL (-z),
+    sideR (+z), front (+x), rear (-x), top. Shelter: street face +z (front), back -z (rear), its left end -x (sideL),
+    right end +x (sideR), top with the street side at the bottom of the image."""
+    m = Model(name)
+    x0, x1, z0, z1, q = -L / 2, L / 2, -W / 2, W / 2, [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+    face = lambda slot, ps, n, uvs=q: m.quad(slot, ps, [n] * 4, uvs)
+    side_m, side_p, end_p, end_m = (('rear', 'front', 'sideR', 'sideL') if shelter else ('sideL', 'sideR', 'front', 'rear'))
+    face(side_m, [(x1, 0, z0), (x0, 0, z0), (x0, H, z0), (x1, H, z0)], (0, 0, -1))
+    face(side_p, [(x0, 0, z1), (x1, 0, z1), (x1, H, z1), (x0, H, z1)], (0, 0, 1))
+    face(end_p, [(x1, 0, z1), (x1, 0, z0), (x1, H, z0), (x1, H, z1)], (1, 0, 0))
+    face(end_m, [(x0, 0, z0), (x0, 0, z1), (x0, H, z1), (x0, H, z0)], (-1, 0, 0))
+    tops = [(x0, top, z0), (x0, top, z1), (x1, top, z1), (x1, top, z0)]
+    face('top', tops, (0, 1, 0), [(0.0, 1.0), (0.0, 0.0), (1.0, 0.0), (1.0, 1.0)] if shelter else [(1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)])
+    return m
+
+
+def sea_models():
+    # sizes from the sheets' prompts (prompts/vehicle-sheets.md); `top` is the roof the top view shows
+    return [card_box('boat_launch', 20.0, 5.0, 9.0, 5.5), card_box('boat_cat', 25.0, 8.0, 9.0, 5.0),
+            card_box('boat_small', 11.0, 3.5, 4.2, 3.6), card_box('boat_roro', 40.0, 11.0, 12.0, 3.0),
+            card_box('boat_taxi', 12.0, 3.5, 5.0, 3.3), card_box('shelter', 8.0, 2.2, 3.2, 3.2, shelter=True)]
+
+
 # ---------- glTF binary ----------
 def write_glb(path, models):
     nodes, meshes, accessors, views, materials, mat_index = [], [], [], [], [], {}
@@ -705,7 +731,7 @@ def write_glb(path, models):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    for fname, models in (('rail.glb', rail_models()), ('road.glb', road_models()), ('air.glb', air_models())):
+    for fname, models in (('rail.glb', rail_models()), ('road.glb', road_models()), ('air.glb', air_models()), ('sea.glb', sea_models())):
         size = write_glb(os.path.join(OUT, fname), models)
         print(f'{fname}: {size / 1024:.0f} KB  ' + ', '.join(f'{m.name} {m.tris()}' for m in models))
 

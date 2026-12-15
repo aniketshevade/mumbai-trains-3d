@@ -23,6 +23,7 @@
     }
   }
   const aptById = Object.fromEntries(AIRPORTS.map((A) => [A.id, A]));
+  if (window.MTL) window.MTL.airports = AIRPORTS;     // gta.js draws airport icons at their centres
 
   const planes = new Map();            // hex -> { hex, cs, reg, type, cat, fixes: [[t, lon, lat, alt, gs, trk, vr]], apt, route, rwy }
   const seen = {};                     // airport id -> { land: {name, t, cs}, dep: {name, t, cs} }
@@ -299,7 +300,7 @@
   // inside both aerodromes; its buildings stay, enclosed by ours (see scripts/build_airports.py).
   async function addSurfaces(before) {
     let apt;
-    try { apt = await (await fetch('data/airports.json')).json(); } catch (e) { return; }
+    try { apt = await (await fetch(MTL.asset('data/airports.json'))).json(); } catch (e) { return; }
     const bounds = apt.features.filter((f) => f.properties.k === 'aerodrome').map((f) => f.geometry.coordinates);
     const outside = ['!', ['within', { type: 'MultiPolygon', coordinates: bounds }]];
     for (const id of ['aeroway-taxiway', 'aeroway-runway-casing', 'aeroway-runway']) {     // 'within' filters lines, not polygons
@@ -420,7 +421,7 @@
     // and drop them when it is above the camera (out of view)
     if (V && V.ready && z >= Z3D) pf.features = pf.features.filter((f) => {
       if (!f.properties.y) return true;
-      const q = V.project(f.geometry.coordinates[0], f.geometry.coordinates[1], f.properties.y);
+      const q = V.project(f.geometry.coordinates[0], f.geometry.coordinates[1], f.properties.y - V.centre());
       if (!q) return false;
       const g = map.unproject([q.x, q.y]); f.geometry.coordinates = [g.lng, g.lat]; return true;
     });

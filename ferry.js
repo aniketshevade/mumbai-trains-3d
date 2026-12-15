@@ -8,6 +8,14 @@
   const COLOR = '#967E6C';                          // CIEDE2000 ≥ 21 from every line and bus colour; boats keep to water
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
   let map = null, data = null, popup = null, sel = null, shown = 0, lastDraw = 0;
+  // 3D boats from Z3D, wearing the user's boat sheets (assets/vehicles/ferry_*); the boat type follows the route
+  const V = MTL.v3d, Z3D = 12.5, BOAT_PX = 16;
+  const BOATS = { small: ['boat_small', 'ferry_boat', 11], launch: ['boat_launch', 'ferry_launch', 20], cat: ['boat_cat', 'ferry_catamaran', 25],
+    roro: ['boat_roro', 'ferry_roro', 40], taxi: ['boat_taxi', 'ferry_taxi', 12] };
+  const typeOf = (r) => { const n = `${r.a} ${r.b}`;
+    return /Bhayandar|Vasai/.test(n) ? 'roro' : /Mandwa/.test(n) ? 'cat' : /Elephanta|Mora|Rewas/.test(n) ? 'launch'
+      : /Gorai|Borivali|Essel|Marve|Manori|Versova|Madh|Panju|Naigaon/.test(n) ? 'small' : 'taxi'; };
+  const byKey = new Map();
 
   const istNow = () => new Date(Date.now() + 5.5 * 3600e3);
   function open(r) {                                 // monsoon closures (June to September) and Monday closures
@@ -34,9 +42,10 @@
         const first = r.t[2 * dir], last = r.t[2 * dir + 1];
         for (let dep = first; dep <= last; dep += r.f) {
           if (m < dep || m >= dep + r.j) continue;
-          const f = (m - dep) / r.j;
-          out.push({ type: 'Feature', properties: { ri, dir, key: `${ri}:${dir}:${dep}` },
-            geometry: { type: 'Point', coordinates: pointAt(r, dir ? 1 - f : f) } });
+          const f = (m - dep) / r.j, g = dir ? 1 - f : f, at = pointAt(r, g), ah = pointAt(r, Math.min(1, Math.max(0, g + (dir ? -0.01 : 0.01))));
+          const brg = Math.atan2((ah[0] - at[0]) * KX, (ah[1] - at[1]) * KY);
+          out.push({ type: 'Feature', properties: { ri, dir, key: `${ri}:${dir}:${dep}`, brg },
+            geometry: { type: 'Point', coordinates: at } });
         }
       }
     });
@@ -47,8 +56,10 @@
 
   async function init(m) {
     map = m;
-    try { data = await (await fetch('data/ferries.json')).json(); } catch (e) { return; }
+    try { data = await (await fetch(MTL.asset('data/ferries.json'))).json(); } catch (e) { return; }
     data.routes.forEach(prep);
+    if (V) for (const [model, sheet] of Object.values(BOATS)) V.define(`boat:${model}`, model, Object.fromEntries(
+      [['sideL', 'l'], ['sideR', 'r'], ['front', 'f'], ['rear', 'b'], ['top', 't']].map(([slot, v]) => [slot, { map: `assets/vehicles/${sheet}_${v}.webp`, alpha: true }])));
     map.addSource('ferry-lines', { type: 'geojson', data: { type: 'FeatureCollection', features: data.routes.map((r, ri) => ({
       type: 'Feature', properties: { ri, s: r.s }, geometry: { type: 'LineString', coordinates: r.c } })) } });
     map.addLayer({ id: 'ferry-lines', type: 'line', source: 'ferry-lines', minzoom: 9,
@@ -67,8 +78,18 @@
     const now = performance.now();
     if (now - lastDraw < 500) return;
     lastDraw = now;
-    const f = boats(); shown = f.length;
+    const f = boats(), z = map.getZoom(); shown = f.length;
     map.getSource('ferry').setData({ type: 'FeatureCollection', features: f });
+    if (!V) return;
+    const on3d = V.ready && z >= Z3D, mpp = 78271.517 * Math.cos(19.05 * Math.PI / 180) / Math.pow(2, z);
+    if (map.getLayer('ferry-boats')) map.setLayoutProperty('ferry-boats', 'visibility', on3d ? 'none' : 'visible');
+    byKey.clear();
+    V.put('ferry', on3d ? f.map((x) => {
+      const [model, , L] = BOATS[typeOf(data.routes[x.properties.ri])], k = Math.max(1, BOAT_PX * mpp / L);
+      byKey.set(x.properties.key, { ...x.properties, at: x.geometry.coordinates });
+      return { v: `boat:${model}`, lon: x.geometry.coordinates[0], lat: x.geometry.coordinates[1], yaw: Math.PI / 2 - x.properties.brg,
+        sx: k, sy: k, sz: k, sh: 0.2, ref: x.properties.key, hh: 4 };
+    }) : []);
   }
   function select(hit) {
     const r = data.routes[hit.ri], dir = hit.dir, from = dir ? r.b : r.a, to = dir ? r.a : r.b;
@@ -84,6 +105,7 @@
     summary: () => (shown ? `${shown} ${shown === 1 ? 'ferry' : 'ferries'}` : ''),
     pick(pt) {
       if (!map || !map.getLayer('ferry-boats')) return null;
+      if (V && V.ready && map.getZoom() >= Z3D) { const it = V.pick(pt, 'ferry', 24); return it && byKey.get(it.ref) ? byKey.get(it.ref) : null; }
       const fs = map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['ferry-boats'] });
       return fs.length ? { ...fs[0].properties, at: fs[0].geometry.coordinates } : null;
     },

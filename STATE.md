@@ -4,7 +4,7 @@ Updated 2026-12-15 18:10 IST
 ## Goal
 Live map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus and BOM/NMI aircraft from timetables and live feeds,
 on real tracks and roads, as refined 3D vehicles wearing the user's sheets, smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 06ffed9 (Pages built 2026-12-15 18:15 IST).
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 7255988 (Pages built 2026-12-15 evening).
 
 ## Done (verified in Chrome, pushed)
 - vehicles.js: instanced three.js layer (MTL.v3d.define/put/pick/project), models from scripts/make_models.py. Trains
@@ -58,7 +58,10 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 2. Ferries done (ferry.js, scripts/build_ferries.py, 13 routes); Monorail labelled suspended (no trains until it
    reopens; mumbai-monorail.csv ready when it does). Missing ferry jetties: Arnala, Navapur, Murbe, Karanja, Sassoon Dock.
 3. Trees/car parks inside airports like Tiny BLR (OSM landuse=parking, natural=tree).
-4. Terrain added (desktop 3D by default, phones flat + button). Terrarium includes sea-floor depths, so the sea surface
+4. Done 2026-12-15 night (local): airports levelled (flatdem protocol), GTA mode (gta.js), 3D boats + bus shelters
+   (sea.glb card boxes, cut-out WebP from raw/vehicle-sheets ferry_*.png, bus_shelter.png), data fetches versioned.
+   Boats are box cards: fine from above, flat-looking from the side; true hull models would look better.
+5. Terrain added (desktop 3D by default, phones flat + button). Terrarium includes sea-floor depths, so the sea surface
    sits a little below 0 m; not checked at the Sea Link or the harbour edge.
 3. CSMT platform-track spreading; metro per-train times; OpenSky timeout on the relay; shrink glb models.
 

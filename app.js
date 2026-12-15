@@ -762,6 +762,44 @@
 
   function setupMap() {
     const mobile = matchMedia('(max-width: 760px)').matches;
+    // Terrain tiles pass through here: inside each aerodrome the ground is levelled to its height (property e of the
+    // aerodrome features in data/airports.json), as the elevation survey predates both airports' earthworks.
+    const flats = fetch(ext.asset('data/airports.json')).then((r) => r.json()).then((d) => d.features
+      .filter((f) => f.properties.k === 'aerodrome').map((f) => {
+        const r = f.geometry.coordinates;
+        const xs = r[0].map((p) => p[0]), ys = r[0].map((p) => p[1]);
+        return { r, e: f.properties.e || 0, bb: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
+      })).catch(() => []);
+    const inPoly = (x, y, rings) => {
+      let c = false;
+      for (const r of rings) for (let i = 0, j = r.length - 1; i < r.length; j = i++)
+        if ((r[i][1] > y) !== (r[j][1] > y) && x < (r[j][0] - r[i][0]) * (y - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) c = !c;
+      return c;
+    };
+    maplibregl.addProtocol('flatdem', async (params, abort) => {
+      const buf = await (await fetch(params.url.replace('flatdem://', 'https://'), { signal: abort.signal })).arrayBuffer();
+      const [z, x, y] = params.url.match(/(\d+)\/(\d+)\/(\d+)\.png$/).slice(1).map(Number), n = 2 ** z;
+      const lon = (px) => px / n * 360 - 180, lat = (py) => Math.atan(Math.sinh(Math.PI * (1 - 2 * py / n))) * 180 / Math.PI;
+      const tb = [lon(x), lat(y + 1), lon(x + 1), lat(y)];
+      const hit = (await flats).filter((f) => f.bb[0] < tb[2] && f.bb[2] > tb[0] && f.bb[1] < tb[3] && f.bb[3] > tb[1]);
+      if (!hit.length || typeof OffscreenCanvas === 'undefined') return { data: buf };
+      const bmp = await createImageBitmap(new Blob([buf])), cv = new OffscreenCanvas(bmp.width, bmp.height), g = cv.getContext('2d');
+      g.drawImage(bmp, 0, 0);
+      const img = g.getImageData(0, 0, bmp.width, bmp.height), px = img.data, W = bmp.width;
+      for (let j = 0; j < bmp.height; j++) {
+        const la = lat(y + (j + 0.5) / bmp.height);
+        for (let i = 0; i < W; i++) {
+          const lo = lon(x + (i + 0.5) / W);
+          for (const f of hit) {
+            if (lo < f.bb[0] || lo > f.bb[2] || la < f.bb[1] || la > f.bb[3] || !inPoly(lo, la, f.r)) continue;
+            const v = f.e + 32768, k = (j * W + i) * 4;                // Terrarium: height = R*256 + G + B/256 - 32768
+            px[k] = Math.floor(v / 256); px[k + 1] = Math.floor(v) % 256; px[k + 2] = Math.round((v % 1) * 256); break;
+          }
+        }
+      }
+      g.putImageData(img, 0, 0);
+      return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
+    });
     map = new maplibregl.Map({
       container: 'map', style: 'https://tiles.openfreemap.org/styles/positron',
       center: mobile ? [72.93, 19.08] : [72.93, 19.1], zoom: mobile ? 9.6 : 10.3, pitch: mobile ? 30 : 45, bearing: -8,
@@ -780,7 +818,7 @@
       // 3D terrain and hill shading from the free AWS terrain tiles (Terrarium PNG, SRTM-based). MapLibre advises one
       // source for the terrain and another for shading; the browser fetches each tile once.
       const dem = (id) => map.addSource(id, { type: 'raster-dem', encoding: 'terrarium', tileSize: 256, maxzoom: 12,
-        tiles: ['https://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png'],
+        tiles: ['flatdem://elevation-tiles-prod.s3.amazonaws.com/terrarium/{z}/{x}/{y}.png'],
         attribution: '<a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noopener">Terrain tiles (AWS Open Data)</a>' });
       dem('dem'); dem('dem-shade');
       map.addLayer({ id: 'hills', type: 'hillshade', source: 'dem-shade',
@@ -920,7 +958,7 @@
   /* ---------- boot ---------- */
   async function boot() {
     try {
-      const [n, t] = await Promise.all(['data/network.json', 'data/trips.json'].map((u) => fetch(u).then((r) => {
+      const [n, t] = await Promise.all(['data/network.json', 'data/trips.json'].map((u) => fetch(ext.asset(u)).then((r) => {
         if (!r.ok) throw new Error(u); return r.json(); })));
       net = n; tpls = t.tpl; trips = t.trips;
     } catch (e) {

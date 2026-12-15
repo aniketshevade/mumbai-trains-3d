@@ -21,6 +21,9 @@ BBOX = {'BOM': (19.07, 72.84, 19.112, 72.892), 'NMI': (18.955, 73.03, 19.015, 73
 MIRRORS = ('https://overpass-api.de/api/interpreter', 'https://maps.mail.ru/osm/tools/overpass/api/interpreter')
 UA = {'User-Agent': 'mumbai-trains-live-build/1.0'}
 DEFAULT_H = {'terminal': 24, 'hangar': 18, 'tower': 42, 'building': 7}
+# Ground height the map levels each aerodrome to (property e): OSM ele, else this. NMI: median of the Terrarium z13
+# samples inside its boundary (3 m); the elevation survey predates the airport, so its p90 (23 m) is the old hill.
+ELE_FALLBACK = {'NMI': 3.0}
 
 
 def fetch(a):
@@ -147,8 +150,9 @@ def main():
         ad = next(e for e in els if e.get('tags', {}).get('aeroway') == 'aerodrome')
         bound = [p for p in polygons(ad)]
         within = lambda pt: any(inside(pt, poly) for poly in bound)
+        ele = num(ad['tags'].get('ele')) or ELE_FALLBACK.get(a, 0.0)
         for poly in bound:
-            feats.append({'type': 'Feature', 'properties': {'k': 'aerodrome', 'a': a}, 'geometry': {'type': 'Polygon', 'coordinates': poly}})
+            feats.append({'type': 'Feature', 'properties': {'k': 'aerodrome', 'a': a, 'e': ele}, 'geometry': {'type': 'Polygon', 'coordinates': poly}})
         counts = {}
         def add(kind, geom, **props):
             counts[kind] = counts.get(kind, 0) + 1

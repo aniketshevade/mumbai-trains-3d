@@ -29,7 +29,7 @@
   const visible = new Set(Object.keys(AG));
   const live = new Map();              // vehicle id -> { at, ts, trip, route, stop, status, label, brg, plan, blend, shown }
 
-  const loaded = fetch('data/bus.json').then((r) => r.json()).then((d) => {
+  const loaded = fetch(MTL.asset('data/bus.json')).then((r) => r.json()).then((d) => {
     data = d;
     d.routes.forEach((r, i) => { routeById[r[3]] = i; });
     lines = d.lines.map(([rs, enc]) => { const c = decode(enc); return { rs, c, d: cumKm(c) }; });
@@ -281,6 +281,8 @@
         V.define(`bus:${id}:${lod}`, n ? `bus_t${sfx}` : `bus${sfx}`, n ? sheet(n) : plain);
         V.define(`bus:${id}:${lod}:old`, n ? `bus_t${sfx}` : `bus${sfx}`, n ? sheet(n) : plain, 0.45);
       }
+      if (lod === 'hi') V.define('shelter', 'shelter', Object.fromEntries([['sideL', 'l'], ['sideR', 'r'], ['front', 'f'], ['rear', 'b'], ['top', 't']]
+        .map(([slot, v]) => [slot, { map: `assets/vehicles/bus_shelter_${v}.webp`, alpha: true }])));
       // BEST's Switch EiV22 double-decker sheet: ready, but the live feed does not say which buses are double-deckers
       V.define(`bus:BEST_DD:${lod}`, `bus_t_dd${sfx}`, sheet('bus_best_dd'));
     }
@@ -319,6 +321,38 @@
     }
     map.getSource('bus').setData({ type: 'FeatureCollection', features: pts });
     if (V) V.put('bus', bodies);
+    if (V) V.put('shelter', z >= HI_Z && V.ready && stops ? shelters(map.getBounds()) : []);
+  }
+  // Bus shelters (the user's shelter sheet) at the stops in view from HI_Z, long side along the road of a route that
+  // calls there, street side towards it; a stop lying on the line is set 4 m to the left of travel (India drives left).
+  const shelterAt = new Map();
+  let stopRoute = null;
+  function shelters(b) {
+    if (!stopRoute) { stopRoute = new Map(); stops.route_stops.forEach((list, ri) => (list || []).forEach((si) => { if (!stopRoute.has(si)) stopRoute.set(si, ri); })); }
+    const out = [];
+    stops.stops.forEach(([, lon, lat], si) => {
+      if (out.length > 400 || !b.contains([lon, lat])) return;
+      const ag = (stops.ids[si].split('_')[0] || '').toUpperCase();
+      if (AG[ag] && !visible.has(ag)) return;
+      let s = shelterAt.get(si);
+      if (!s) {
+        s = { lon, lat, yaw: 0 };
+        const ri = stopRoute.get(si), li = ri != null ? routeLine[ri] : -1, l = li >= 0 ? lines[li] : null;
+        if (l) {
+          const q = project(l, [lon, lat]), a = pointAt(l, q.km - 0.015), c = pointAt(l, q.km + 0.015), r = pointAt(l, q.km);
+          const ex = (c[0] - a[0]) * KX, ny = (c[1] - a[1]) * KY, L = Math.hypot(ex, ny) || 1;
+          let sx = (lon - r[0]) * KX, sy = (lat - r[1]) * KY, d = Math.hypot(sx, sy);
+          if (d < 1) { sx = -ny / L; sy = ex / L; d = 1; }              // on the line: to the left of travel
+          const off = Math.max(d, 4);
+          s.lon = r[0] + sx / d * off / KX; s.lat = r[1] + sy / d * off / KY;
+          const left = ex * sy - ny * sx > 0;                            // the stop is left of travel: the road is on its right
+          s.yaw = Math.PI / 2 - Math.atan2(ex, ny) + (left ? 0 : Math.PI);
+        }
+        shelterAt.set(si, s);
+      }
+      out.push({ v: 'shelter', lon: s.lon, lat: s.lat, yaw: s.yaw, sh: 0.25, hh: 3 });
+    });
+    return out;
   }
 
   function linesGeoJSON() {
@@ -418,7 +452,7 @@
   }
 
   function loadStops() {
-    if (!stopsLoading) stopsLoading = fetch('data/bus_stops.json').then((r) => r.json()).then((d) => {
+    if (!stopsLoading) stopsLoading = fetch(MTL.asset('data/bus_stops.json')).then((r) => r.json()).then((d) => {
       stops = d; stops.index = {}; d.ids.forEach((id, i) => { stops.index[id] = i; });
     }).catch(() => { stopsLoading = null; });
     return stopsLoading;

@@ -50,5 +50,167 @@
  "b738_spicejet": {
   "s": "b738_spicejet_s.jpg",
   "t": "b738_spicejet_t.jpg"
+ },
+ "ferry_catamaran": {
+  "t": [
+   "ferry_catamaran_t.webp",
+   1024,
+   372
+  ],
+  "l": [
+   "ferry_catamaran_l.webp",
+   1024,
+   459
+  ],
+  "f": [
+   "ferry_catamaran_f.webp",
+   256,
+   289
+  ],
+  "b": [
+   "ferry_catamaran_b.webp",
+   256,
+   289
+  ],
+  "r": [
+   "ferry_catamaran_r.webp",
+   1024,
+   465
+  ]
+ },
+ "ferry_boat": {
+  "l": [
+   "ferry_boat_l.webp",
+   1024,
+   286
+  ],
+  "r": [
+   "ferry_boat_r.webp",
+   1024,
+   286
+  ],
+  "t": [
+   "ferry_boat_t.webp",
+   1024,
+   370
+  ],
+  "f": [
+   "ferry_boat_f.webp",
+   256,
+   165
+  ],
+  "b": [
+   "ferry_boat_b.webp",
+   256,
+   164
+  ]
+ },
+ "ferry_roro": {
+  "t": [
+   "ferry_roro_t.webp",
+   1024,
+   341
+  ],
+  "l": [
+   "ferry_roro_l.webp",
+   1024,
+   418
+  ],
+  "f": [
+   "ferry_roro_f.webp",
+   256,
+   290
+  ],
+  "b": [
+   "ferry_roro_b.webp",
+   256,
+   289
+  ],
+  "r": [
+   "ferry_roro_r.webp",
+   1024,
+   395
+  ]
+ },
+ "ferry_taxi": {
+  "t": [
+   "ferry_taxi_t.webp",
+   1024,
+   331
+  ],
+  "f": [
+   "ferry_taxi_f.webp",
+   256,
+   260
+  ],
+  "b": [
+   "ferry_taxi_b.webp",
+   256,
+   261
+  ],
+  "l": [
+   "ferry_taxi_l.webp",
+   1024,
+   388
+  ],
+  "r": [
+   "ferry_taxi_r.webp",
+   1024,
+   388
+  ]
+ },
+ "ferry_launch": {
+  "t": [
+   "ferry_launch_t.webp",
+   1024,
+   323
+  ],
+  "f": [
+   "ferry_launch_f.webp",
+   256,
+   269
+  ],
+  "b": [
+   "ferry_launch_b.webp",
+   256,
+   322
+  ],
+  "l": [
+   "ferry_launch_l.webp",
+   1024,
+   428
+  ],
+  "r": [
+   "ferry_launch_r.webp",
+   1024,
+   428
+  ]
+ },
+ "bus_shelter": {
+  "t": [
+   "bus_shelter_t.webp",
+   1024,
+   564
+  ],
+  "l": [
+   "bus_shelter_l.webp",
+   384,
+   385
+  ],
+  "f": [
+   "bus_shelter_f.webp",
+   1024,
+   501
+  ],
+  "b": [
+   "bus_shelter_b.webp",
+   1024,
+   500
+  ],
+  "r": [
+   "bus_shelter_r.webp",
+   384,
+   385
+  ]
  }
 }

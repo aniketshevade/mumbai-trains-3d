@@ -8,6 +8,7 @@
   const me = document.currentScript && document.currentScript.src;
   const ver = me ? new URL(me).searchParams.get('v') : null;
   const asset = (p) => (ver ? `${p}?v=${ver}` : p);
+  MTL.asset = asset;                                 // data files too: a deploy must not be read from a stale cache
   const KY = 110540;
   // material slots the models name; a variant overrides any of them
   const DEFAULT = {
@@ -19,7 +20,7 @@
   const SUN = [0.26, 0.26];                       // ground shadow shift per metre of height: light from the north-west
   const models = {}, defs = {}, lists = {}, batches = new Map(), shadows = new Map();
   let map = null, renderer = null, scene = null, camera = null, ready = false, lastMatrix = null, failed = !window.THREE;
-  const V = MTL.v3d = { define, put, pick, project, layer: makeLayer, get ready() { return ready; }, get failed() { return failed; } };
+  const V = MTL.v3d = { define, put, pick, project, centre: () => centre(), layer: makeLayer, get ready() { return ready; }, get failed() { return failed; } };
 
   /* ---------- models: a small reader for the glTF binaries make_models.py writes ---------- */
   function parseGlb(buf) {
@@ -59,7 +60,7 @@
       models[node.name] = { geo, mats, box: geo.boundingBox, shadow: null };
     }
   }
-  const loading = failed ? Promise.resolve() : Promise.all(['rail', 'road', 'air'].map((f) =>
+  const loading = failed ? Promise.resolve() : Promise.all(['rail', 'road', 'air', 'sea'].map((f) =>
     fetch(asset(`assets/models/${f}.glb`)).then((r) => { if (!r.ok) throw new Error(f); return r.arrayBuffer(); }).then(parseGlb)))
     .catch((err) => { console.warn('3D vehicle models unavailable:', err); failed = true; });
 
@@ -81,6 +82,7 @@
     if (matCache.has(key)) return matCache.get(key);
     const o = { color: new THREE.Color(s.map ? '#ffffff' : s.color || '#b0b4b9') };
     if (s.map) o.map = texture(s.map, s.u);
+    if (s.alpha) o.alphaTest = 0.5;                  // cut-out views (boats, bus shelters): only the drawing shows
     if (s.opacity != null && s.opacity < 1) Object.assign(o, { transparent: true, opacity: s.opacity, depthWrite: false });
     if (s.xray) o.depthTest = false;                 // underground: seen through the terrain surface above it
     const m = new THREE.MeshLambertMaterial(o);
@@ -89,20 +91,23 @@
   }
   function define(key, model, mats = {}, opacity = 1, xray = false) { defs[key] = { model, mats, opacity, xray }; }
 
-  // Ground height under a vehicle when the map has 3D terrain (0 without): items carry heights above the ground,
-  // except aircraft in flight (abs: altitude above sea level). Cached on a ~5 m grid, cleared as elevation tiles load.
+  // With 3D terrain MapLibre draws custom layers relative to the ground height at the screen centre, and
+  // queryTerrainElevation answers relative to it too. Items carry heights above the ground, except aircraft in flight
+  // (abs: altitude above sea level). Ground heights are cached above sea level on a ~5 m grid, cleared as tiles load.
   const gCache = new Map();
-  function ground(lon, lat) {
-    if (!map || !map.getTerrain || !map.getTerrain()) return 0;
+  const terrainOn = () => !!(map && map.getTerrain && map.getTerrain());
+  const centre = () => (terrainOn() && map.transform ? map.transform.elevation || 0 : 0);   // MapLibre 4.7 internals
+  function ground(lon, lat) {                       // ground under a point, in the frame the layer draws in
+    if (!terrainOn()) return 0;
     const k = `${Math.round(lon * 2e4)}|${Math.round(lat * 2e4)}`;
-    let g = gCache.get(k);
-    if (g === undefined) { g = map.queryTerrainElevation([lon, lat]) || 0; if (gCache.size > 60000) gCache.clear(); gCache.set(k, g); }
-    return g;
+    let a = gCache.get(k);
+    if (a === undefined) { a = (map.queryTerrainElevation([lon, lat]) || 0) + centre(); if (gCache.size > 60000) gCache.clear(); gCache.set(k, a); }
+    return a - centre();
   }
 
   /* ---------- instances ---------- */
   // instance matrices are rebuilt only when a module hands over new positions or the view drifts far from the anchor
-  let dirty = true, anchor = null;
+  let dirty = true, anchor = null, lastCentre = 0;
   function put(group, items) { lists[group] = items; dirty = true; if (map) map.triggerRepaint(); }
   function batch(key) {
     let b = batches.get(key);
@@ -166,7 +171,7 @@
     let best = null, bd = radius;
     for (const it of lists[group] || []) {
       if (it.ref == null) continue;
-      const p = project(it.lon, it.lat, (it.y || 0) + (it.abs ? 0 : ground(it.lon, it.lat)) + (it.hh || 2) * (it.sy || 1));
+      const p = project(it.lon, it.lat, (it.y || 0) + (it.abs ? -centre() : ground(it.lon, it.lat)) + (it.hh || 2) * (it.sy || 1));
       if (!p) continue;
       const d = Math.hypot(p.x - pt.x, p.y - pt.y);
       if (d < bd) { bd = d; best = it; }
@@ -202,6 +207,7 @@
         const mc = map.getCenter();
         if (!anchor || Math.abs(mc.lng - anchor.lng) > 0.03 || Math.abs(mc.lat - anchor.lat) > 0.03) { anchor = { lng: mc.lng, lat: mc.lat }; dirty = true; }
         const c = anchor, origin = maplibregl.MercatorCoordinate.fromLngLat(c, 0), s = origin.meterInMercatorCoordinateUnits();
+        const ce = centre(); if (Math.abs(ce - lastCentre) > 0.5) { lastCentre = ce; dirty = true; }   // terrain frame moved
         if (dirty) { dirty = false; rebuild(c); }
         const model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, origin.z)
           .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
@@ -229,7 +235,7 @@
         let nd = 0;
         for (const g in lists) for (const it of lists[g]) {
           const b = batches.get(it.v); if (!b || !b.mesh) continue;
-          const g = it.abs ? 0 : ground(it.lon, it.lat), gnd = it.abs ? ground(it.lon, it.lat) : g;
+          const gnd = ground(it.lon, it.lat), g = it.abs ? -centre() : gnd;
           const x = (it.lon - c.lng) * kx, z = -(it.lat - c.lat) * KY, y = (it.y || 0) + g, yaw = it.yaw || 0;
           const sx = it.sx || 1, sy = it.sy || 1, sz = it.sz || 1;
           pos.set(x, y, z); e.set(it.roll || 0, yaw, it.pitch || 0, 'YZX'); q.setFromEuler(e); sc.set(sx, sy, sz);

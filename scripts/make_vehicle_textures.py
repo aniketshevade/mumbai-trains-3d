@@ -33,7 +33,37 @@ AIR = {
     'a320_akasa': {'s': (865, 160, 1940, 512), 't': (40, 180, 860, 1025)},
     'b738_spicejet': {'s': (820, 175, 1940, 540), 't': (30, 175, 835, 1025)},
 }
+# boats and the bus shelter: cut-outs (transparent background) for box models whose faces show the silhouette
+CUT = {
+    'ferry_catamaran': {'t': (680, 240, 1320, 475), 'l': (60, 595, 685, 880), 'f': (730, 595, 975, 880), 'b': (1025, 595, 1270, 880), 'r': (1320, 595, 1945, 880)},
+    'ferry_boat': {'l': (70, 195, 980, 455), 'r': (1020, 195, 1930, 455), 't': (70, 630, 980, 965), 'f': (1040, 655, 1465, 925), 'b': (1505, 655, 1930, 925)},
+    'ferry_roro': {'t': (635, 210, 1365, 455), 'l': (35, 625, 705, 905), 'f': (735, 625, 975, 905), 'b': (1025, 625, 1265, 905), 'r': (1295, 625, 1965, 905)},
+    'ferry_taxi': {'t': (70, 200, 960, 500), 'f': (1095, 170, 1450, 485), 'b': (1530, 170, 1885, 485), 'l': (70, 615, 975, 955), 'r': (1025, 615, 1930, 955)},
+    'ferry_launch': {'t': (70, 180, 955, 465), 'f': (1095, 100, 1440, 465), 'b': (1535, 100, 1885, 465), 'l': (60, 595, 980, 975), 'r': (1020, 595, 1945, 975)},
+    'bus_shelter': {'t': (720, 160, 1280, 470), 'l': (35, 655, 350, 975), 'f': (360, 655, 1000, 975), 'b': (1000, 655, 1640, 975), 'r': (1650, 655, 1965, 975)},
+}
 DARK = 170          # outline pixels are darker than this in every channel's minimum
+
+
+def cutout(c):
+    """RGBA copy with the white background (flood-filled from the border, so white paint inside the outline stays)
+    made transparent."""
+    c = c.convert('RGBA')
+    px, W, H = c.load(), c.width, c.height
+    bg = lambda p: min(p[:3]) > 232 and max(p[:3]) - min(p[:3]) < 14
+    seen = bytearray(W * H)
+    stack = [(x, y) for x in range(W) for y in (0, H - 1)] + [(x, y) for y in range(H) for x in (0, W - 1)]
+    while stack:
+        x, y = stack.pop()
+        i = y * W + x
+        if seen[i] or not bg(px[x, y]): continue
+        seen[i] = 1
+        px[x, y] = (255, 255, 255, 0)
+        if x > 0: stack.append((x - 1, y))
+        if x < W - 1: stack.append((x + 1, y))
+        if y > 0: stack.append((x, y - 1))
+        if y < H - 1: stack.append((x, y + 1))
+    return c
 
 
 def mask_box(im, box):
@@ -132,6 +162,18 @@ def main():
                 cx = (xs[0] + xs[-1]) / 2
                 b = (b[0], b[1], int(round(2 * cx - b[0])), b[3])
             out[v] = save(im, b, f'{sheet}_{v}.jpg', 1024)
+        man[sheet] = out
+    for sheet, views in CUT.items():
+        im = Image.open(os.path.join(SRC, sheet + '.png')).convert('RGB')
+        out = {}
+        for v, box in views.items():
+            b, _ = mask_box(im, box)
+            c = cutout(im.crop(b))
+            w = 384 if sheet == 'bus_shelter' and v in 'lr' else 256 if v in 'fb' and not sheet.startswith('bus_') else 1024
+            c = c.resize((w, max(8, round(c.height * w / c.width))), Image.LANCZOS)
+            name = f'{sheet}_{v}.webp'
+            c.save(os.path.join(OUT, name), quality=82, method=6)
+            out[v] = [name, c.width, c.height]
         man[sheet] = out
     json.dump(man, open(os.path.join(OUT, 'manifest.json'), 'w'), indent=1)
     print('wrote', sum(len(v) for v in man.values()), 'textures to', OUT)

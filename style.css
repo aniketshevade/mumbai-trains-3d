@@ -242,3 +242,7 @@ button.line .lname .muted { font-weight: 500; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; font-weight: 600; }
 #b-stops li { grid-template-columns: 50px 1fr; }
+
+/* GTA mode toggle (gta.js): pressed state */
+.gta-toggle[aria-pressed="true"] { background: #5b3a66; color: #ffffff; }
+.gta-toggle[aria-pressed="true"]:hover { background: #4a2f54; }

@@ -22,15 +22,16 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 | Vasai Road – Diva – Panvel track | OpenStreetMap, via the TracksideTransport extract | ODbL 1.0 |
 | Base map | [OpenFreeMap](https://openfreemap.org), © OpenStreetMap contributors | ODbL 1.0 |
 | Bus routes, stops, TMT/KDMT/VVMT timetables | [reclaimchennai/India_GTFS](https://github.com/reclaimchennai/India_GTFS) `maharashtra/mumbai/bus.zip`, from [croyla/mumbai-gtfs](https://github.com/croyla/mumbai-gtfs) | MIT-0 |
+| Bus route lines (roads) | OpenStreetMap roads via OpenFreeMap z14 vector tiles | ODbL 1.0 |
 | BEST live bus positions | reclaim.city GTFS-Realtime feed (`maps.reclaim.city/mumbai/rt/vehicle_positions.pb`) | as published |
 | Aircraft positions | [OpenSky Network](https://opensky-network.org), [adsb.lol](https://adsb.lol) (ODbL), [adsb.fi](https://adsb.fi), via the relay in `proxy/` | per source |
 | Flight routes | [adsbdb.com](https://www.adsbdb.com) | as published |
 | Airport weather (METAR) | [aviationweather.gov](https://aviationweather.gov) | public domain |
 | Runways, taxiways, gates | OpenStreetMap via OpenFreeMap tiles | ODbL 1.0 |
 
-`data/network.json` and `data/trips.json` are a derived database of the above and are offered under the **Open Database License 1.0**. © OpenStreetMap contributors. The code (`index.html`, `app.js`, `style.css`, `scripts/`) is MIT.
+`data/network.json`, `data/trips.json` and `data/bus.json` are a derived database of the above and are offered under the **Open Database License 1.0**. © OpenStreetMap contributors. The code (`index.html`, `app.js`, `style.css`, `scripts/`) is MIT.
 
-Changes from the sources: each suburban train pattern is re-routed onto real OpenStreetMap tracks (left-hand running, main lines preferred over yards and sidings); 112 Western-line trips that repeated Harbour CSMT/Panvel – Goregaon trains with wrong stations were dropped; a train is marked fast when it passes a station of its own line without stopping.
+Changes from the sources: each suburban train pattern is re-routed onto real OpenStreetMap tracks (left-hand running, main lines preferred over yards and sidings); 112 Western-line trips that repeated Harbour CSMT/Panvel – Goregaon trains with wrong stations were dropped; a train is marked fast when it passes a station of its own line without stopping. Bus route lines are rebuilt on OpenStreetMap roads (each stop snapped to its road, each stop-to-stop hop routed with one-ways kept) in place of the feed's near-straight shapes; stops whose feed position is far off their route are passed by.
 
 ## Rebuild the data
 
@@ -38,7 +39,7 @@ Put the source files in `raw/trackside/` (the feed's `gtfs/*.txt`, `data/line_st
 
 ```sh
 python3 scripts/build.py
-python3 scripts/build_bus.py   # needs the unzipped bus feed in raw/bus/
+python3 scripts/build_bus.py   # needs the unzipped bus feed in raw/bus/; first run downloads ~16 MB of road tiles to raw/roads/
 python3 -m http.server 8820
 ```
 

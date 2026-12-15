@@ -57,6 +57,9 @@
   let svcCache = {};
   let selTrain = null, selStation = null, follow = false, lastStopIdx = -1;
   let map, hoverPopup, lastFrame = 0, ready = false;
+  // extension point: air.js and bus.js register layers in window.MTL.layers (init, draw, tick, pick, label, select, clear, summary)
+  const ext = window.MTL = window.MTL || { layers: [] };
+  const clearExt = () => ext.layers.forEach((L) => L.clear && L.clear());
 
   /* ---------- time ---------- */
   const istDate = (offsetDays = 0) => new Date(Date.now() + IST * 1000 + offsetDays * 864e5);
@@ -282,6 +285,7 @@
     map.getSource('bodies').setData(bodies);
     if (rakeCars.length) map.triggerRepaint();
     map.getSource('heads').setData(heads);
+    for (const L of ext.layers) if (L.draw) try { L.draw(z); } catch (err) { console.warn(`${L.id} draw:`, err); }
     if (selTrain && follow && !map.isEasing()) {
       const r = running.find((x) => x.key === selTrain);
       if (r) chase(r, false); else holdAtOrigin(false);
@@ -439,7 +443,9 @@
       const el = document.querySelector(`[data-count="${l.id}"]`);
       if (el && l.running) el.textContent = visible.has(l.id) ? (counts[l.id] || 0) : '–';
     }
-    $('summary').textContent = `${WEEKDAY[d.getUTCDay()]} · ${moving.length} trains moving`;
+    for (const L of ext.layers) if (L.tick) try { L.tick(); } catch (err) { console.warn(`${L.id} tick:`, err); }
+    $('summary').textContent = [`${WEEKDAY[d.getUTCDay()]} · ${moving.length} trains moving`,
+      ...ext.layers.map((L) => L.summary && L.summary()).filter(Boolean)].join(' · ');
     for (const mode of ['rail', 'metro']) {
       const el = document.querySelector(`[data-gcount="${mode}"]`);
       if (el) el.textContent = net.lines.filter((l) => l.mode === mode && visible.has(l.id)).reduce((n, l) => n + (counts[l.id] || 0), 0);
@@ -469,7 +475,7 @@
   }
 
   function show(view) {
-    for (const v of ['overview', 'train', 'station']) $(`view-${v}`).hidden = v !== view;
+    document.querySelectorAll('#panel > section[id^="view-"]').forEach((el) => { el.hidden = el.id !== `view-${view}`; });
     $('panel').scrollTop = 0;
   }
 
@@ -494,7 +500,7 @@
         g.setAttribute('aria-expanded', String(open)); g.nextElementSibling.hidden = !open;
         return;
       }
-      const b = e.target.closest('button.line'); if (!b) return;
+      const b = e.target.closest('button.line[data-line]'); if (!b) return;
       const id = b.dataset.line, on = !visible.has(id);
       on ? visible.add(id) : visible.delete(id);
       b.setAttribute('aria-pressed', on);
@@ -518,6 +524,7 @@
   function selectTrain(key, fly = true) {
     stopFollow(false);
     setSheet(true);
+    clearExt();
     selTrain = key; selStation = null; lastStopIdx = -1;
     const [ti, off] = key.split(':').map(Number);
     const tr = trips[ti], tp = tpls[tr[4]], line = lineById[tr[0]];
@@ -567,6 +574,7 @@
   /* station view */
   function selectStation(si, fly = true) {
     setSheet(true);
+    clearExt();
     selStation = si; selTrain = null; follow = false;
     map.setFilter('sel-halo', ['==', ['get', 'key'], '']);
     const s = net.stations[si];
@@ -613,6 +621,7 @@
   function overview() {
     stopFollow(false);
     selTrain = null; selStation = null;
+    clearExt();
     map.setFilter('sel-halo', ['==', ['get', 'key'], '']);
     show('overview');
   }
@@ -758,10 +767,11 @@
       minZoom: 8.6, maxZoom: 21.5, maxPitch: 85,
       maxBounds: [[72.4, 18.55], [73.8, 19.95]],   // MMR only: no national boundaries come into view
       antialias: true,
-      attributionControl: { compact: true, customAttribution: 'Timetables: TracksideTransport (rail), reclaim.city (metro)' },
+      attributionControl: { compact: true, customAttribution: 'Timetables: TracksideTransport (rail), reclaim.city (metro, buses) · Live: reclaim.city (BEST), OpenSky, adsb.lol, adsb.fi' },
     });
     if (new URLSearchParams(location.search).has('debug')) window.__map = map;
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+    Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY });
     if (!mobile) map.setPadding({ left: 400, top: 0, right: 0, bottom: 0 });   // keep the centre clear of the panel
     map.on('load', () => {
       const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol')?.id;
@@ -838,6 +848,7 @@
           'icon-optional': false, 'symbol-sort-key': ['-', 0, ['get', 'big']] },
         paint: { 'text-color': '#111214', 'icon-opacity': ['step', ['zoom'], 0, 12.8, 1],
           'text-halo-color': '#ffffff', 'text-halo-width': ['step', ['zoom'], 1.6, 12.8, 0] } });
+      for (const L of ext.layers) { try { L.init(map); } catch (err) { console.warn(`${L.id} layer unavailable:`, err); } }
       applyLineFilter();
       ready = true;
       draw(); tick(nowSec());
@@ -867,21 +878,25 @@
       if (body) return { train: headByKey.get(body.properties.key) };
       const tr = map.queryRenderedFeatures(box, { layers: ['train-hit'] });
       if (tr.length) return { train: near(tr) };
+      const tryExt = (late) => { for (const L of ext.layers) { if (!L.pick || !!L.late !== late) continue; const h = L.pick(pt); if (h) return { ext: L, hit: h }; } return null; };
+      const early = tryExt(false); if (early) return early;
       const st = map.queryRenderedFeatures(box, { layers: ['stations'] });
       if (st.length) return { station: near(st) };
-      return {};
+      return tryExt(true) || {};
     };
     map.on('click', (e) => {
       const p = pick(e.point);
       if (p.train) selectTrain(p.train.properties.key, false);
       else if (p.station) selectStation(p.station.properties.si, false);
+      else if (p.ext) { stopFollow(false); selTrain = null; selStation = null; map.setFilter('sel-halo', ['==', ['get', 'key'], '']); clearExt(); p.ext.select(p.hit, false); }
     });
     map.on('mousemove', (e) => {
       if (!canHover) return;
       const p = pick(e.point);
-      map.getCanvas().style.cursor = p.train || p.station ? 'pointer' : '';
+      map.getCanvas().style.cursor = p.train || p.station || p.ext ? 'pointer' : '';
       if (p.train) hoverPopup.setLngLat(p.train.geometry.coordinates).setText(p.train.properties.label).addTo(map);
       else if (p.station) hoverPopup.setLngLat(p.station.geometry.coordinates).setText(p.station.properties.name).addTo(map);
+      else if (p.ext) hoverPopup.setLngLat(p.hit.at).setText(p.ext.label(p.hit)).addTo(map);
       else hoverPopup.remove();
     });
     setupOrbit();
@@ -908,7 +923,7 @@
     document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', overview));
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;
-      if (follow) stopFollow(true); else if (selTrain || selStation !== null) overview();
+      if (follow) stopFollow(true); else overview();
     });
     $('follow').addEventListener('click', () => { follow ? stopFollow(true) : startFollow(); });
     $('sheet-toggle').addEventListener('click', () => setSheet($('app').classList.contains('sheet-min')));

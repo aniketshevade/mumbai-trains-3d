@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Mumbai trains, right now</title>
-<meta name="description" content="Every Mumbai suburban local and metro train on one 3D map, placed by the published timetables.">
+<title>Mumbai trains, buses and flights, right now</title>
+<meta name="description" content="Every Mumbai suburban local and metro train, BEST and municipal buses, and aircraft at Mumbai and Navi Mumbai airports on one 3D map.">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -13,7 +13,7 @@
 </head>
 <body>
 <div id="app">
-  <div id="map" role="application" aria-label="3D map of Mumbai suburban rail and metro with moving trains"></div>
+  <div id="map" role="application" aria-label="3D map of Mumbai with moving trains, buses and aircraft"></div>
 
   <aside id="panel" aria-live="polite">
     <header class="top">
@@ -21,12 +21,12 @@
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
       </button>
       <div class="nameboard">
-        <span class="nb-dev" lang="mr">मुंबई लोकल आणि मेट्रो</span>
-        <h1>Mumbai Local &amp; Metro</h1>
+        <span class="nb-dev" lang="mr">मुंबई लोकल · मेट्रो · बस · विमान</span>
+        <h1>Mumbai on the Move</h1>
       </div>
       <div class="indicator">
         <span id="clock" class="clock">--:--:--</span>
-        <span class="tz"><b>IST</b>Every train, right now</span>
+        <span class="tz"><b>IST</b>Trains, buses, flights</span>
       </div>
       <p id="summary">Loading timetable…</p>
     </header>
@@ -55,7 +55,7 @@
     <section id="view-train" hidden>
       <button type="button" class="back" data-back>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-        All lines
+        Overview
       </button>
       <h2 id="t-title"></h2>
       <p id="t-meta" class="muted"></p>
@@ -68,11 +68,52 @@
       <ol id="t-stops" class="stops"></ol>
     </section>
 
+    <!-- airport -->
+    <section id="view-airport" hidden>
+      <button type="button" class="back" data-back>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        Overview
+      </button>
+      <h2 id="a-title" class="v-board"></h2>
+      <p id="a-codes" class="v-sub muted"></p>
+      <p id="a-status" class="status"></p>
+      <p id="a-wx" class="small"></p>
+      <div id="a-list"></div>
+      <p id="a-src" class="small muted a-src"></p>
+    </section>
+
+    <!-- aircraft -->
+    <section id="view-aircraft" hidden>
+      <button type="button" class="back" data-back>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        Overview
+      </button>
+      <h2 id="p-title" class="v-title"></h2>
+      <p id="p-meta" class="v-meta muted"></p>
+      <p id="p-route" class="v-route"></p>
+      <p id="p-status" class="status"></p>
+      <dl id="p-facts" class="facts"></dl>
+      <p class="small muted">Drawn about 45 seconds behind, moving only between places a receiver heard it. Routes come from adsbdb.com and can be out of date.</p>
+    </section>
+
+    <!-- bus -->
+    <section id="view-bus" hidden>
+      <button type="button" class="back" data-back>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        Overview
+      </button>
+      <h2 id="b-title" class="v-title"></h2>
+      <p id="b-route" class="v-route"></p>
+      <p id="b-meta" class="v-meta muted"></p>
+      <p id="b-status" class="status"></p>
+      <ol id="b-stops" class="stops"></ol>
+    </section>
+
     <!-- station board -->
     <section id="view-station" hidden>
       <button type="button" class="back" data-back>
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-        All lines
+        Overview
       </button>
       <h2 id="s-title"></h2>
       <p id="s-lines" class="muted"></p>
@@ -104,7 +145,7 @@
     </section>
 
     <footer class="foot">
-      <p class="small muted">Positions are worked out from the published timetable at the current time in India. They are not GPS and do not show delays, cancellations or blocks.</p>
+      <p class="small muted">Trains, and TMT, KDMT and VVMT buses, are placed from published timetables at the current time in India: not GPS, so no delays, cancellations or blocks. BEST buses and aircraft are live positions from open feeds.</p>
       <details class="small">
         <summary>About the data</summary>
         <ul id="sources" class="sources"></ul>
@@ -112,12 +153,16 @@
         <p class="muted">Platform numbers, 15-car marks and the Vasai Road – Diva – Panvel MEMU times: data published on <a href="https://m-indicator.online/" target="_blank" rel="noopener">m-indicator.online</a> (copied 14 Dec 2026), which says it draws on Mobond's m-Indicator. Its times match the railway time tables at 99% of stops.</p>
         <p class="muted">Metro timetable: <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener">India Metro feed by reclaim.city</a> (unofficial; ODbL). Lines marked ≈ publish headways only, so trains are spaced evenly at the stated frequency.</p>
         <p class="muted"> Track and stations © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors. Map tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>. Live long-distance data: <a href="https://railradar.in" target="_blank" rel="noopener">RailRadar</a>, with your own key.</p>
+        <p class="muted">Buses: routes, stops and the TMT, KDMT and VVMT timetables from the <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener">Mumbai region bus feed by reclaim.city</a> (built from <a href="https://github.com/croyla/mumbai-gtfs" target="_blank" rel="noopener">croyla/mumbai-gtfs</a>, MIT-0). BEST buses move from reclaim.city's live GPS feed (GTFS-Realtime), checked every 15 seconds; a faded bus has not reported for over three minutes. Unofficial; not affiliated with BEST, TMT, KDMT or VVMT.</p>
+        <p class="muted">Aircraft: transponder positions picked up by volunteers' receivers on <a href="https://opensky-network.org" target="_blank" rel="noopener">OpenSky Network</a>, <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL) and <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, fetched every 30 seconds through a small relay and drawn about 45 seconds behind. Receivers often miss aircraft on the ground; a parked aircraft stays where it was last heard for 20 minutes. Routes by callsign from <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb.com</a>, shown only when they start or end at the airport the aircraft is at. Weather: METAR reports from <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a>. Runway in use is worked out from aircraft lined up with a runway; when none has been seen, the page says which runway the wind favours. Runways, taxiways and gates © OpenStreetMap contributors.</p>
       </details>
     </footer>
   </aside>
 </div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
+<script src="air.js"></script>
+<script src="bus.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

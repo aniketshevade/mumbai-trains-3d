@@ -21,10 +21,15 @@
     m3:         { body: '#B0BEC5', band: '#009688', door: '#009688', roof: '#CFD6DA', cab: '#00796B' },
     nm1:        { body: '#B0BEC5', band: '#77248B', door: '#77248B', roof: '#CFD6DA', cab: '#77248B' },
   };
-  // Textured 3D cars, cut from the rake asset sheets (assets/rakes, built by scripts/make_rake_textures.py)
-  const RAKE_Z = 16;                                           // from this zoom the textured cars replace the simple boxes
-  const CAR_DIM = { rail: [20.7, 3.66, 4.15], metro: [22, 3.2, 3.9] };   // length, width, height in metres
-  let rakeCars = [];
+  // 3D cars (vehicles.js, models from scripts/make_models.py) wear the rake sheets (assets/rakes, make_rake_textures.py)
+  const V = window.MTL && window.MTL.v3d;
+  const SOLID_Z = 12.3, HI_Z = 16;                              // cars replace dots from SOLID_Z; detailed models from HI_Z
+  const CAR_DIM = { rail: [20.7, 3.66, 4.15], metro: [22, 3.2, 3.9] };   // model length, width, height in metres
+  // metro decks on viaducts and Line 3 in its tunnel, in metres above the street (one height per line: depots and
+  // ramps at the ends are not modelled)
+  const ELEV = { M1: 13, M2A: 13, M2B: 13, M7: 13, NM1: 11, MONO: 10, M3: -14 };
+  const NOSE = { siemens_cr: ['raked', 0.027], siemens_wr: ['raked', 0.017], bombardier: ['raked', 0.017], ac: ['flat', 0.006], medha: ['flat', 0.009] };
+  const ROOF = { medha: '#9AA0A6', ac: '#B0B5BB' };
   function rakeTypeOf(tr) {
     const id = tr[0];
     if (id === 'M1') return 'metro_l1';
@@ -93,16 +98,6 @@
     return [c[lo][0] + (c[hi][0] - c[lo][0]) * f, c[lo][1] + (c[hi][1] - c[lo][1]) * f];
   }
 
-  // centreline points from km a to km b (a < b), including shape vertices in between
-  function shapeSlice(sh, a, b) {
-    const d = sh.d, pts = [shapePoint(sh, a)];
-    let lo = 0, hi = d.length - 1;                     // first vertex after a, by binary search
-    while (lo < hi) { const m = (lo + hi) >> 1; if (d[m] <= a) lo = m + 1; else hi = m; }
-    for (let i = lo; i < d.length && d[i] < b; i++) pts.push(sh.c[i]);
-    pts.push(shapePoint(sh, b));
-    return pts;
-  }
-
   // a curved box following the track: polygon ring around the centreline, half-width hw metres
   function ribbon(pts, hw, shift = 0) {
     const m = pts.map(([lon, lat]) => [lon * KX, lat * KY]);
@@ -166,15 +161,14 @@
     return out;
   }
 
-  /* ---------- 3D bodies ---------- */
+  /* ---------- trains in 3D ---------- */
+  // Each train becomes a row of instanced cars on its track. Zoomed out a train keeps a readable size: cars widen and
+  // a rake is drawn as fewer, longer units; from zoom 15.3 every car is drawn, at true size from about zoom 17.
   function trainFeatures(list, zoom, bounds) {
     const mpp = 78271.517 * Math.cos(19.1 * Math.PI / 180) / Math.pow(2, zoom);
-    const feats = [], heads = [];
+    const heads = [], cars3d = [];
     headByKey.clear();
-    rakeCars = [];
-    const rake3d = zoom >= RAKE_Z && rakesReady;
-    const sw = Math.min(2.4, Math.max(1, Math.pow(2, 17.4 - zoom)));   // widen cars a little until they read on screen
-    // on-screen size floor so trains stay visible when zoomed out, small enough not to merge into bands
+    const solid = zoom >= SOLID_Z && V && V.ready, lod = zoom >= HI_Z ? 'hi' : 'lo';
     const zf = Math.min(1, Math.max(0, (zoom - 9.5) / 4.5));
     const lenPx = 16 + 10 * zf, widthPx = 5 + 7 * Math.pow(zf, 1.6);
     for (const r of list) {
@@ -184,64 +178,46 @@
       if (bounds && !bounds.contains(head)) continue;
       const hf = { type: 'Feature', properties: { key, color: line.color, label: labelOf(tr) }, geometry: { type: 'Point', coordinates: head } };
       heads.push(hf); headByKey.set(key, hf);
-      const cars = carsOf(tr), carM = CAR_M[line.mode];
-      const realLen = cars * carM / 1000;
-      const lenKm = Math.max(realLen, lenPx * mpp / 1000);
-      // half-width: pixel floor when zoomed out; close to a real 3.7 m car (tracks ~5 m apart) when zoomed in
-      const hw = Math.max(2.2, Math.min(widthPx / 2 * mpp, 2.5 + 9 * Math.max(0, 15 - zoom))), h = Math.max(4.4, hw * 2.3);
-      const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
-      // trains routed onto real OSM tracks sit exactly on their track, never shifted (a shift put rakes on platforms);
-      // only the few patterns left on the timetable's own line keep left of it, fast trains one track further out
-      const shift = sh.t ? 0 : dir * hw * (tr[6] & 1 ? 3.4 : 1.15);
-      const nCars = zoom >= 14.2 ? cars : zoom >= 12.6 ? 3 : 1;
-      const gapKm = nCars > 1 ? Math.max(0.0012, 1.4 * mpp / 1000) : 0;
-      const carKm = (lenKm - gapKm * (nCars - 1)) / nCars;
-      const under = UNDERGROUND.has(tr[0]) ? 1 : 0;
-      const detail = zoom >= 13.4;
-      const lv = liveryOf(tr), doors = zoom >= 15.3, glass = lv.glass || '#232A33';
-      let slice = null;                                  // centreline of the current car, sliced once
-      const part = (w, z0, z1, color, pts = slice) => feats.push({ type: 'Feature',
-        properties: { key, color, b: z0 * h, h: z1 * h, under },
-        geometry: { type: 'Polygon', coordinates: [ribbon(pts, hw * w, shift)] } });
-      const cut = (a0, b0) => shapeSlice(sh, Math.min(a0, b0), Math.max(a0, b0));
-      for (let c = 0; c < nCars; c++) {
+      if (!solid) continue;
+      const cars = carsOf(tr), [modelLen, cw] = CAR_DIM[line.mode];
+      const lenKm = Math.max(cars * CAR_M[line.mode] / 1000, lenPx * mpp / 1000);
+      const hwFloor = Math.min(widthPx / 2 * mpp, 2.5 + 9 * Math.max(0, 15 - zoom));
+      const k = Math.max(1, Math.min(2.4, Math.pow(2, 16.9 - zoom)), hwFloor / (cw / 2));
+      const units = zoom >= 15.3 ? cars : Math.max(1, Math.min(cars, Math.round(lenKm * 1000 / (cw * k * 3.2))));
+      const gapKm = zoom >= 15.3 ? 0.0006 : Math.max(0.0012, 1.4 * mpp / 1000);
+      const carKm = (lenKm - gapKm * (units - 1)) / units;
+      const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1, type = rakeTypeOf(tr), y = ELEV[tr[0]] || 0, under = y < 0;
+      const metro = line.mode === 'metro', parts = lod === 'hi' && units === cars && !under;
+      for (let c = 0; c < units; c++) {
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
-        if (rake3d) {
-          const pf = shapePoint(sh, k1), pb = shapePoint(sh, k0);
-          const dE = (pf[0] - pb[0]) * KX, dN = (pf[1] - pb[1]) * KY, L = Math.hypot(dE, dN) || 1;
-          let lon = (pf[0] + pb[0]) / 2, lat = (pf[1] + pb[1]) / 2;
-          if (shift) { const o = dir * shift / L; lon += -dN * o / KX; lat += dE * o / KY; }
-          const [, cw, ch] = CAR_DIM[line.mode];
-          const rearCab = c === nCars - 1 && c !== 0;
-          rakeCars.push({ key, type: rakeTypeOf(tr), cab: c === 0 || rearCab, lon, lat, len: L - 0.6,
-            w: cw * sw, h: ch * sw, yaw: Math.atan2(dN, dE) + (rearCab ? Math.PI : 0) });
-          continue;
-        }
-        slice = cut(k0, k1);
-        if (!detail) { part(1, 0, 0.72, '#1B1E23'); part(1, 0.72, 1, '#FFFFFF'); continue; }
-        // car body: undercarriage, livery band, (stripe), window band, upper body, roof
-        const top = lv.tall ? 0.55 : 0.47;
-        part(0.78, 0, 0.18, '#2D3137');
-        part(1, 0.18, top, lv.band);
-        if (lv.stripe) part(1.01, top - 0.05, top, lv.stripe);
-        part(1, top, 0.74, glass);
-        part(1, 0.74, 0.9, lv.body);
-        part(0.82, 0.9, 1, lv.roof);
-        // doors: four per side, in the door colour, over the window band
-        if (doors) for (const f of [0.13, 0.38, 0.62, 0.87]) {
-          const m = k0 + (k1 - k0) * f, half = 0.0007;
-          part(1.015, 0.18, 0.86, lv.door, cut(m - half, m + half));
-        }
-        // driving cabs at both ends of the rake: cab-colour nose with a dark windscreen
-        const nose = Math.min(carKm * 0.14, 0.0032), wind = Math.min(carKm * 0.05, 0.0009);
-        for (const [end, sgn] of [[c === 0 ? k1 : null, -1], [c === nCars - 1 ? k0 : null, 1]]) {
-          if (end === null) continue;
-          part(1.01, 0.18, 0.9, lv.cab, cut(end + sgn * dir * nose, end));
-          part(1.02, 0.5, 0.8, '#14181D', cut(end + sgn * dir * wind, end));
-        }
+        const pf = shapePoint(sh, k1), pb = shapePoint(sh, k0);
+        const dE = (pf[0] - pb[0]) * KX, dN = (pf[1] - pb[1]) * KY, L = Math.hypot(dE, dN) || 1;
+        const rear = c === units - 1 && c !== 0;
+        const it = { v: `${type}:${c === 0 || rear ? 'cab' : 'mid'}:${lod}${under ? ':u' : ''}`, lon: (pf[0] + pb[0]) / 2, lat: (pf[1] + pb[1]) / 2,
+          y, yaw: Math.atan2(dN, dE) + (rear ? Math.PI : 0), sx: L / modelLen, sy: k, sz: k, sh: under ? 0 : 0.3, ref: key };
+        cars3d.push(it);
+        if (parts && c % 3 === 1) cars3d.push({ ...it, v: metro ? 'part:panto_metro' : 'part:panto', sh: 0, ref: null });
+        if (parts && (metro || type === 'ac')) cars3d.push({ ...it, v: metro ? 'part:roof_ac_metro' : 'part:roof_ac', sh: 0, ref: null });
       }
     }
-    return { bodies: { type: 'FeatureCollection', features: feats }, heads: { type: 'FeatureCollection', features: heads } };
+    if (V) V.put('train', cars3d);
+    return { type: 'FeatureCollection', features: heads };
+  }
+  function defineRakes(man) {
+    for (const [type, p] of Object.entries(man)) {
+      const metro = type.startsWith('metro'), [nose, u0] = metro ? ['metro', 0.022] : NOSE[type] || ['raked', 0.02];
+      const roof = metro ? '#CFD6DA' : ROOF[type] || '#C0C3C7', R = (f) => `assets/rakes/${f}`;
+      // drawings have the cab on the left: the +Z side shows the cab drawing mirrored so the cab stays at the front;
+      // intermediate cars show their drawing the right way round on both sides
+      const cab = { sideL: { map: R(p.cab), u: [u0, 1 - u0] }, sideR: { map: R(p.cab), u: [u0, 1 - u0] }, end_front: { map: R(p.front) }, end_rear: { map: R(p.back) }, roof };
+      const mid = { sideL: { map: R(p.mid) }, sideR: { map: R(p.mid), u: [1, -1] }, end_front: { map: R(p.back) }, end_rear: { map: R(p.back) }, roof };
+      const cm = metro ? 'metro_cab' : `emu_cab_${nose}`, mm = metro ? 'metro_mid' : 'emu_mid';
+      for (const [lod, sfx] of [['hi', ''], ['lo', '_lo']]) {
+        V.define(`${type}:cab:${lod}`, cm + sfx, cab); V.define(`${type}:mid:${lod}`, mm + sfx, mid);
+        V.define(`${type}:cab:${lod}:u`, cm + sfx, cab, 0.45); V.define(`${type}:mid:${lod}:u`, mm + sfx, mid, 0.45);
+      }
+    }
+    for (const part of ['panto', 'panto_metro', 'roof_ac', 'roof_ac_metro']) V.define(`part:${part}`, part);
   }
 
   const name = (si) => net.stations[si].name;
@@ -271,7 +247,7 @@
   }
 
   /* ---------- frame loop ---------- */
-  let running = [];
+  let running = [], dotsEverywhere = false;
   const headByKey = new Map();
   function frame(ts) {
     requestAnimationFrame(frame);
@@ -291,10 +267,9 @@
     const z = map.getZoom();
     const b = z >= 12.4 ? map.getBounds() : null;
     if (b) b.extend([b.getWest() - 0.02, b.getSouth() - 0.02]).extend([b.getEast() + 0.02, b.getNorth() + 0.02]);
-    const { bodies, heads } = trainFeatures(running, z, b);
-    map.getSource('bodies').setData(bodies);
-    if (rakeCars.length) map.triggerRepaint();
+    const heads = trainFeatures(running, z, b);
     map.getSource('heads').setData(heads);
+    if (V && V.failed && !dotsEverywhere) { dotsEverywhere = true; map.setLayerZoomRange('train-dots', 0, 24); }
     for (const L of ext.layers) if (L.draw) try { L.draw(z); } catch (err) { console.warn(`${L.id} draw:`, err); }
     if (selTrain && follow && !map.isEasing()) {
       const r = running.find((x) => x.key === selTrain);
@@ -372,74 +347,6 @@
     window.addEventListener('pointerup', () => { drag = null; });
     // right-drag / two-finger rotate also change the angle to the track
     map.on('rotate', (e) => { if (follow && e.originalEvent) relBearing = wrap(map.getBearing() - trackBearing); });
-  }
-
-  /* ---------- textured 3D rakes: three.js inside the map ---------- */
-  let rakesReady = false;
-  function makeRakeLayer() {
-    let renderer, scene, camera;
-    const meshes = {}, MAX = 600, texCache = {};
-    return {
-      id: 'rakes-3d', type: 'custom', renderingMode: '3d',
-      onAdd(m, gl) {
-        camera = new THREE.Camera();
-        scene = new THREE.Scene();
-        scene.add(new THREE.AmbientLight(0xffffff, 1.6));
-        const sun = new THREE.DirectionalLight(0xffffff, 1.1); sun.position.set(0.5, 1, 0.7); scene.add(sun);
-        renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
-        renderer.autoClear = false;
-        const aniso = renderer.capabilities.getMaxAnisotropy(), loader = new THREE.TextureLoader();
-        const tex = (file, mirror) => {
-          const k = file + (mirror ? ':m' : '');
-          if (texCache[k]) return texCache[k];
-          const t = loader.load('assets/rakes/' + file, () => m.triggerRepaint());
-          t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = aniso;
-          if (mirror) { t.wrapS = THREE.RepeatWrapping; t.repeat.x = -1; }
-          return (texCache[k] = t);
-        };
-        const geo = new THREE.BoxGeometry(1, 1, 1);
-        const lam = (o) => new THREE.MeshLambertMaterial(o);
-        fetch('assets/rakes/manifest.json').then((r) => r.json()).then((man) => {
-          for (const [type, p] of Object.entries(man)) {
-            const roof = lam({ color: type.startsWith('metro') ? 0xc9d1d6 : 0xb9bec5 }), under = lam({ color: 0x2a2d31 });
-            for (const kind of ['cab', 'mid']) {
-              // box faces: +x front end, -x rear end, +y roof, -y floor, +z and -z sides. The car points along +x.
-              // Drawings have the cab on the left, so the +z side (front on the viewer's right) is mirrored.
-              const mats = [lam({ map: tex(kind === 'cab' ? p.front : p.back) }), lam({ map: tex(p.back) }), roof, under,
-                lam({ map: tex(p[kind], true) }), lam({ map: tex(p[kind]) })];
-              const mesh = new THREE.InstancedMesh(geo, mats, MAX);
-              mesh.count = 0; mesh.frustumCulled = false;
-              meshes[type + ':' + kind] = mesh; scene.add(mesh);
-            }
-          }
-          rakesReady = true; lastFrame = 0; m.triggerRepaint();
-        }).catch(() => { /* textures missing: the simple boxes stay */ });
-      },
-      render(gl, matrix) {
-        if (!rakesReady || map.getZoom() < RAKE_Z) return;
-        const c = map.getCenter(), kx = 111320 * Math.cos(c.lat * Math.PI / 180);
-        const origin = maplibregl.MercatorCoordinate.fromLngLat(c, 0), s = origin.meterInMercatorCoordinateUnits();
-        for (const mesh of Object.values(meshes)) mesh.count = 0;
-        const M = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-        const pos = new THREE.Vector3(), sc = new THREE.Vector3();
-        for (const car of rakeCars) {
-          const mesh = meshes[car.type + ':' + (car.cab ? 'cab' : 'mid')];
-          if (!mesh || mesh.count >= MAX) continue;
-          // local metres around the map centre: x east, y up, z south
-          pos.set((car.lon - c.lng) * kx, car.h / 2, -(car.lat - c.lat) * KY);
-          q.setFromAxisAngle(up, car.yaw);
-          sc.set(car.len, car.h, car.w);
-          mesh.setMatrixAt(mesh.count++, M.compose(pos, q, sc));
-        }
-        for (const mesh of Object.values(meshes)) mesh.instanceMatrix.needsUpdate = true;
-        const model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, origin.z)
-          .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
-        camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(model);
-        renderer.resetState();
-        renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-        renderer.render(scene, camera);
-      },
-    };
   }
 
   /* ---------- panel ---------- */
@@ -524,6 +431,7 @@
     map.setFilter('track-casing', ['all', f, ['==', ['get', 'running'], true]]);
     map.setFilter('track', ['all', f, ['==', ['get', 'running'], true]]);
     map.setFilter('track-static', ['all', f, ['==', ['get', 'running'], false]]);
+    map.setFilter('track-tunnel', ['all', f, ['get', 'under'], ['==', ['get', 'running'], true]]);
     const sf = visible.size ? ['any', ...[...visible].map((id) => ['in', `|${id}|`, ['get', 'lines']])] : ['==', 1, 0];
     map.setFilter('stations', sf);
     map.setFilter('station-labels', sf);
@@ -748,9 +656,30 @@
   function trackGeoJSON() {
     return { type: 'FeatureCollection', features: net.shapes.map((sh, i) => {
       const l = lineById[net.shape_line[i]]; if (!l) return null;
-      return { type: 'Feature', properties: { line: l.id, color: l.color, running: l.running, metro: l.mode === 'metro' },
+      return { type: 'Feature', properties: { line: l.id, color: l.color, running: l.running, metro: l.mode === 'metro',
+        elev: (ELEV[l.id] || 0) > 0, under: (ELEV[l.id] || 0) < 0 },
         geometry: { type: 'LineString', coordinates: sh.c } };
     }).filter(Boolean) };
+  }
+
+  // metro viaducts: a deck in a concrete tint of the line colour on piers every 32 m
+  const mix = (a, b, t) => '#' + [1, 3, 5].map((i) => Math.round(parseInt(a.substr(i, 2), 16) * (1 - t) + parseInt(b.substr(i, 2), 16) * t).toString(16).padStart(2, '0')).join('');
+  function viaductGeoJSON() {
+    const feats = [], seen = new Set();
+    net.shapes.forEach((sh, i) => {
+      const l = lineById[net.shape_line[i]], y = l && ELEV[l.id];
+      if (!l || !l.running || !(y > 0)) return;
+      const key = `${sh.c[0]}|${sh.c[sh.c.length - 1]}|${sh.c.length}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      feats.push({ type: 'Feature', properties: { c: mix(l.color, '#d5d7da', 0.62), b: y - 1.4, h: y - 0.05 }, geometry: { type: 'Polygon', coordinates: [ribbon(sh.c, 2.8)] } });
+      for (let km = 0.016; km < sh.d[sh.d.length - 1]; km += 0.032) {
+        const [lon, lat] = shapePoint(sh, km), dx = 0.9 / KX, dy = 0.9 / KY;
+        feats.push({ type: 'Feature', properties: { c: '#c2c5c9', b: 0, h: y - 1.4 },
+          geometry: { type: 'Polygon', coordinates: [[[lon - dx, lat - dy], [lon + dx, lat - dy], [lon + dx, lat + dy], [lon - dx, lat + dy], [lon - dx, lat - dy]]] } });
+      }
+    });
+    return { type: 'FeatureCollection', features: feats };
   }
 
   function stationGeoJSON() {
@@ -809,9 +738,13 @@
       const w = (rail, metro) => ['interpolate', ['linear'], ['zoom'], 9, ['case', ['get', 'metro'], metro[0], rail[0]], 14, ['case', ['get', 'metro'], metro[1], rail[1]], 17, ['case', ['get', 'metro'], metro[2], rail[2]]];
       map.addLayer({ id: 'track-casing', type: 'line', source: 'tracks', filter: ['==', ['get', 'running'], true],
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#ffffff', 'line-width': w([3.2, 5.5, 5], [2.6, 4.5, 4.5]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 1, 15, 0] } }, firstSymbol);
+        paint: { 'line-color': '#ffffff', 'line-width': w([3.2, 5.5, 5], [2.6, 4.5, 4.5]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, ['case', ['get', 'under'], 0, 1], 15, 0] } }, firstSymbol);
       map.addLayer({ id: 'track', type: 'line', source: 'tracks', layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': ['get', 'color'], 'line-width': w([1.6, 3.2, 2.4], [1.3, 2.6, 2.2]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 1, 15.5, 0.45] } }, firstSymbol);
+        paint: { 'line-color': ['get', 'color'], 'line-width': w([1.6, 3.2, 2.4], [1.3, 2.6, 2.2]),
+          'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, ['case', ['get', 'under'], 0.5, 1], 14.6, ['case', ['get', 'elev'], 0, ['get', 'under'], 0, 0.7], 15.5, ['case', ['get', 'elev'], 0, ['get', 'under'], 0, 0.45]] } }, firstSymbol);
+      map.addLayer({ id: 'track-tunnel', type: 'line', source: 'tracks', minzoom: 13.5, filter: ['all', ['get', 'under'], ['==', ['get', 'running'], true]],
+        paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 13.5, 1.5, 17, 3], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 0, 14.6, 0.75],
+          'line-dasharray': [1.2, 1.4] } }, firstSymbol);
       map.addLayer({ id: 'track-static', type: 'line', source: 'tracks', layout: { 'line-join': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-opacity': 0.75, 'line-width': w([1.4, 3, 4], [1.2, 2.4, 3.5]), 'line-dasharray': [2, 1.6] } }, firstSymbol);
 
@@ -820,14 +753,16 @@
         paint: { 'circle-color': '#FFD100', 'circle-stroke-color': '#111214',
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 9.5, ['+', 1.6, ['get', 'big']], 13, ['+', 3.5, ['*', 1.5, ['get', 'big']]], 16, 6],
           'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9.5, 0.8, 14, 1.6] } });
-      map.addSource('bodies', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32, tolerance: 0.2 });
-      map.addLayer({ id: 'trains-under', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, maxzoom: RAKE_Z, filter: ['==', ['get', 'under'], 1],
-        paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-opacity': 0.5 } });
-      map.addLayer({ id: 'trains', type: 'fill-extrusion', source: 'bodies', minzoom: 12.3, maxzoom: RAKE_Z, filter: ['==', ['get', 'under'], 0],
-        paint: { 'fill-extrusion-color': ['get', 'color'], 'fill-extrusion-height': ['get', 'h'], 'fill-extrusion-base': ['get', 'b'],
-          'fill-extrusion-opacity': 1, 'fill-extrusion-vertical-gradient': false } });
-      try { if (window.THREE) map.addLayer(makeRakeLayer()); }
-      catch (err) { console.warn('3D rakes unavailable, using simple boxes:', err); rakesReady = false; }
+      map.addSource('viaducts', { type: 'geojson', data: viaductGeoJSON() });
+      map.addLayer({ id: 'viaducts', type: 'fill-extrusion', source: 'viaducts', minzoom: 13.2,
+        paint: { 'fill-extrusion-color': ['get', 'c'], 'fill-extrusion-base': ['get', 'b'], 'fill-extrusion-height': ['get', 'h'],
+          'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 13.2, 0, 14.2, 0.92], 'fill-extrusion-vertical-gradient': false } });
+      if (V && !V.failed) {
+        try {
+          map.addLayer(V.layer());
+          fetch('assets/rakes/manifest.json').then((r) => r.json()).then(defineRakes).catch(() => { console.warn('rake textures missing'); });
+        } catch (err) { console.warn('3D vehicles unavailable, showing dots:', err); dotsEverywhere = true; map.setLayerZoomRange('train-dots', 0, 24); }
+      } else { dotsEverywhere = true; map.setLayerZoomRange('train-dots', 0, 24); }
       map.addSource('heads', { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, buffer: 32 });
       map.addLayer({ id: 'sel-halo', type: 'circle', source: 'heads', filter: ['==', ['get', 'key'], ''],
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 11, 15, 22], 'circle-color': 'rgba(0,0,0,0)',
@@ -875,17 +810,8 @@
         const pa = map.project(a.geometry.coordinates), pb = map.project(b.geometry.coordinates);
         return Math.hypot(pa.x - pt.x, pa.y - pt.y) - Math.hypot(pb.x - pt.x, pb.y - pt.y);
       })[0];
-      if (rakeCars.length) {
-        let best = null, bd = 28;
-        for (const car of rakeCars) {
-          const p = map.project([car.lon, car.lat]), d = Math.hypot(p.x - pt.x, p.y - pt.y);
-          if (d < bd && headByKey.has(car.key)) { bd = d; best = car; }
-        }
-        if (best) return { train: headByKey.get(best.key) };
-      }
-      const body = map.queryRenderedFeatures([[pt.x - 6, pt.y - 6], [pt.x + 6, pt.y + 6]], { layers: ['trains', 'trains-under'] })
-        .find((f) => headByKey.has(f.properties.key));
-      if (body) return { train: headByKey.get(body.properties.key) };
+      const car = V && V.ready && map.getZoom() >= SOLID_Z ? V.pick(pt, 'train', 24) : null;
+      if (car && headByKey.has(car.ref)) return { train: headByKey.get(car.ref) };
       const tr = map.queryRenderedFeatures(box, { layers: ['train-hit'] });
       if (tr.length) return { train: near(tr) };
       const tryExt = (late) => { for (const L of ext.layers) { if (!L.pick || !!L.late !== late) continue; const h = L.pick(pt); if (h) return { ext: L, hit: h }; } return null; };

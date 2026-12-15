@@ -140,6 +140,17 @@
     return { km: km[i] + (km[i + 1] - km[i]) * profile(f), i, phase: 'run' };
   }
 
+  const carsOf = (tr) => (tr[6] & 4 ? 15 : CARS[tr[0]] || 6);
+  // The timetable puts a train's head at the station point, the middle of the platform. A real rake stops with its cab
+  // at the far end so it fills the platform: move the head forward by half the rake's length, never past the track's end.
+  // The shift is the same everywhere along the run, so trains still move smoothly.
+  function headAtPlatformEnd(tr, tp, loc) {
+    const d = net.shapes[tp[3]].d, dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
+    const half = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 2000;
+    loc.km = Math.min(d[d.length - 1], Math.max(d[0], loc.km + dir * half));
+    return loc;
+  }
+
   // every train on the map now: [{key, ti, off, loc}]
   function runningTrains(t) {
     const out = [], today = services(0), yday = services(-1);
@@ -149,7 +160,7 @@
         if (!svc.has(tr[1]) || !visible.has(tr[0])) continue;
         const s = tripStart[ti] + off, e = tripEnd[ti] + off;
         if (t < s - PRE || t > e + POST) continue;
-        out.push({ key: `${ti}:${off}`, ti, off, loc: locate(tpls[tr[4]], t - s) });
+        out.push({ key: `${ti}:${off}`, ti, off, loc: headAtPlatformEnd(tr, tpls[tr[4]], locate(tpls[tr[4]], t - s)) });
       }
     }
     return out;
@@ -173,7 +184,7 @@
       if (bounds && !bounds.contains(head)) continue;
       const hf = { type: 'Feature', properties: { key, color: line.color, label: labelOf(tr) }, geometry: { type: 'Point', coordinates: head } };
       heads.push(hf); headByKey.set(key, hf);
-      const cars = CARS[tr[0]] || 6, carM = CAR_M[line.mode];
+      const cars = carsOf(tr), carM = CAR_M[line.mode];
       const realLen = cars * carM / 1000;
       const lenKm = Math.max(realLen, lenPx * mpp / 1000);
       // half-width: pixel floor when zoomed out; close to a real 3.7 m car (tracks ~5 m apart) when zoomed in

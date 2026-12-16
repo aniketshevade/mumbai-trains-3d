@@ -36,7 +36,8 @@
   // the polyline resampled every STEP metres, with the deck height at each point: an S-curve up from each end to the
   // peak (no kink where the ramp meets the level), raised where it crosses a railway
   const ease = (t) => t * t * (3 - 2 * t);
-  function resample(pts, peak, cross = [], slab = 1.4, step = STEP) {
+  // joined: bit 1/2 = the start/end meets another piece of the same bridge (stays at deck height, no ramp)
+  function resample(pts, peak, cross = [], slab = 1.4, step = STEP, joined = 0) {
     const out = [], len = [0];
     for (let i = 1; i < pts.length; i++) len.push(len[i - 1] + Math.hypot((pts[i][0] - pts[i - 1][0]) * KX, (pts[i][1] - pts[i - 1][1]) * KY));
     const L = len[len.length - 1], n = Math.max(1, Math.round(L / step)), ramp = Math.max(1, peak / GRADE);
@@ -44,7 +45,7 @@
       const s = L * k / n;
       while (j < pts.length - 2 && len[j + 1] < s) j++;
       const f = (s - len[j]) / ((len[j + 1] - len[j]) || 1);
-      let h = peak * ease(Math.min(1, Math.min(s, L - s) / ramp));
+      let h = peak * ease(Math.min(1, Math.min(joined & 1 ? 1e9 : s, joined & 2 ? 1e9 : L - s) / ramp));
       for (const c of cross) h = Math.max(h, CLEAR + slab - CLEAR_GRADE * Math.abs(s - c));
       out.push({ at: [pts[j][0] + (pts[j + 1][0] - pts[j][0]) * f, pts[j][1] + (pts[j + 1][1] - pts[j][1]) * f], h, s });
     }
@@ -54,10 +55,11 @@
     const feats = [];
     grid = new Map(); segs = [];
     meshList = [];
-    list.forEach(([kind, w, peak, enc, cross]) => {
-      const line = decode(enc), { pts, L } = resample(line, peak, cross || [], SLAB[kind]), hw = kind ? w / 2 : w / 2 + PAVE, aw = w / 2;
+    list.forEach(([kind, w, peak, enc, cross, tracks, joined]) => {
+      const line = decode(enc), { pts, L } = resample(line, peak, cross || [], SLAB[kind], STEP, joined), sl = !kind && onSeaLink(line);
+      const hw = sl ? SEALINK.deckHW : kind ? w / 2 : w / 2 + PAVE, aw = sl ? SEALINK.asphaltHW : w / 2;   // the Sea Link's decks are 20 m
       if (peak > 0.3) {
-        const all = resample(line, peak, cross || [], SLAB[kind], MSTEP).pts, fine = [all[0]];
+        const all = resample(line, peak, cross || [], SLAB[kind], MSTEP, joined).pts, fine = [all[0]];
         // keep a point only where the deck turns, changes slope or a pier stands: straight level spans need few
         for (let i = 1; i < all.length - 1; i++) {
           const a = fine[fine.length - 1], p = all[i], q = all[i + 1];
@@ -69,7 +71,8 @@
         fine.push(all[all.length - 1]);
         let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
         for (const p of fine) { x0 = Math.min(x0, p.at[0]); x1 = Math.max(x1, p.at[0]); y0 = Math.min(y0, p.at[1]); y1 = Math.max(y1, p.at[1]); }
-        meshList.push({ pts: fine, hw, aw, kind, box: [x0, y0, x1, y1] });
+        // a deck of several tracks (OSM draws one bridge per track) carries each track where it really runs
+        meshList.push({ pts: fine, hw, aw, kind, box: [x0, y0, x1, y1], tracks: tracks && tracks.length ? tracks.map(decode) : null });
       }
       // consecutive 6 m pieces at (nearly) one height become one curved slab: smooth ramps, few polygons on the level
       let run = null;
@@ -104,6 +107,98 @@
     });
     return { type: 'FeatureCollection', features: feats };
   }
+  /* ---------- named structures ---------- */
+  // Bandra-Worli Sea Link (Wikipedia: twin 20 m box-girder decks, piers every 50 m; Bandra channel 50-250-250-50 m on one
+  // diamond tower 128 m above pile cap, inverted Y with its legs along the bridge, four planes of semi-harp stays, 264
+  // stays; Worli channel 150 m main span, 55 m towers, 160 stays). Positions read off Esri World Imagery (z17-z19):
+  // the Bandra tower stands between the decks, the Worli channel has a tower line at each end of its 150 m span with an
+  // I-frame tower on each deck. The coastal road's two connectors meet it at Worli under blue bowstring arches (~140 m).
+  // Deck heights come from the bridge data (estimates: OSM has no clearance); arch rise is an estimate.
+  const SEALINK = { axis: [[72.815285, 19.028998], [72.817057, 19.0357455]], bandra: [72.817057, 19.0357455],
+    worli: [[72.815624, 19.030297], [72.815285, 19.028998]], deckOff: 10.5, deckHW: 10, asphaltHW: 8 };
+  const ARCHES = [[[72.811407, 19.014635], [72.81121, 19.013375]], [[72.811696, 19.014643], [72.81146, 19.013375]]];
+  const LCOL = { tower: '#d9d6cf', cable: '#f2f2f4', arch: '#3f8fd2' };
+  const onSeaLink = (line) => [SEALINK.bandra, ...SEALINK.worli].some((p) => line.some((q, i) => i && segDist(p, line[i - 1], q) < 15));
+  function segDist(p, a, b) {
+    const dx = (b[0] - a[0]) * KX, dy = (b[1] - a[1]) * KY, L2 = dx * dx + dy * dy || 1e-9;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * KX * dx + (p[1] - a[1]) * KY * dy) / L2));
+    return Math.hypot((a[0] + (b[0] - a[0]) * t - p[0]) * KX, (a[1] + (b[1] - a[1]) * t - p[1]) * KY);
+  }
+  function landmarks(quad, c, kx, gnd, rgb) {
+    const col = {}; for (const [k, v] of Object.entries(LCOL)) col[k] = new THREE.Color(v).toArray();
+    const S = (lon, lat, y) => [(lon - c.lng) * kx, y, -(lat - c.lat) * KY];
+    // a square prism from a to b (scene points), half-width r: legs, beams, stays, arch ribs
+    const prism = (a, b, r, cl) => {
+      const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(...d) || 1, w = d.map((v) => v / L);
+      let u = Math.abs(w[1]) < 0.9 ? [w[2], 0, -w[0]] : [1, 0, 0]; const ul = Math.hypot(...u); u = u.map((v) => v / ul);
+      const v = [w[1] * u[2] - w[2] * u[1], w[2] * u[0] - w[0] * u[2], w[0] * u[1] - w[1] * u[0]];
+      const P = (p, s, t) => [p[0] + (u[0] * s + v[0] * t) * r, p[1] + (u[1] * s + v[1] * t) * r, p[2] + (u[2] * s + v[2] * t) * r];
+      for (const [s0, t0, s1, t1, n] of [[1, -1, 1, 1, u], [-1, 1, -1, -1, u.map((x) => -x)], [-1, 1, 1, 1, v], [1, -1, -1, -1, v.map((x) => -x)]])
+        quad(P(a, s0, t0), P(b, s0, t0), P(b, s1, t1), P(a, s1, t1), n, cl);
+    };
+    const near = (p) => Math.abs(p[0] - c.lng) * kx < RADIUS && Math.abs(p[1] - c.lat) * KY < RADIUS;
+    // the Sea Link: axis direction (north), sideways unit (east), a point `along` m up the axis and `side` m east of it
+    const [A0, A1] = SEALINK.axis, ae = (A1[0] - A0[0]) * KX, an = (A1[1] - A0[1]) * KY, al = Math.hypot(ae, an), dir = [ae / al, an / al], nrm = [dir[1], -dir[0]];
+    const yaw = Math.atan2(dir[1], dir[0]);
+    const at = (p, along, side) => [p[0] + (dir[0] * along + nrm[0] * side) / KX, p[1] + (dir[1] * along + nrm[1] * side) / KY];
+    const deckTop = (q) => gnd(q[0], q[1]) + (MTL.deckH(q[0], q[1], yaw, 0) || 0);
+    const base = (q) => gnd(q[0], q[1]) - 1;
+    if (near(SEALINK.bandra)) {
+      // Bandra channel tower: legs flare from the pile cap to deck level, converge to a head at 74 m, shaft to 128 m
+      const B = SEALINK.bandra, top = 128, head = 74, g = base(B), dk = deckTop(at(B, 0, SEALINK.deckOff));
+      const foot = (s) => S(...at(B, s * 9, 0), g), knee = (s) => S(...at(B, s * 21, 0), g + dk + 2), crown = S(...B, g + head);
+      for (const s of [1, -1]) { prism(foot(s), knee(s), 2.4, col.tower); prism(knee(s), crown, 2.1, col.tower); }
+      prism(knee(1), knee(-1), 1.6, col.tower);                                          // strut under the decks
+      prism(crown, S(...B, g + top), 2.6, col.tower); prism(S(...B, g + top), S(...B, g + top + 4), 1.2, col.tower);
+      // four planes of stays (two per deck, at its inner edge and 4 m in), 33 a side, semi-harp: anchors spread over the head
+      for (const side of [1, -1]) for (const lane of [1.5, 5.5]) for (const sd of [1, -1]) for (let k = 0; k < 33; k++) {
+        const along = sd * (20 + k * 7), q = at(B, along, side * lane), hT = head + 4 + (top - head - 8) * (k / 32);
+        prism(S(...at(B, sd * 1.5, side * 1.2), g + hT), S(...q, deckTop(at(B, along, side * SEALINK.deckOff)) + 0.4), 0.13, col.cable);
+      }
+    }
+    for (const W of SEALINK.worli) {
+      if (!near(W)) continue;
+      // Worli channel: an I-frame tower on each deck (a leg at each edge, leaning in a little), stays to its own edge,
+      // 10 each way per leg, towards the 150 m span and back over the 50 m spans
+      const g = base(W), toSpan = W === SEALINK.worli[0] ? -1 : 1;
+      for (const side of [1, -1]) {
+        const dc = side * SEALINK.deckOff, dk = deckTop(at(W, 0, dc));
+        for (const e of [1, -1]) {
+          const off = dc + e * (SEALINK.deckHW - 0.8), leg0 = S(...at(W, 0, off), g), leg1 = S(...at(W, 0, dc + e * (SEALINK.deckHW - 2.2)), g + 55);
+          prism(leg0, leg1, 1.3, col.tower);
+          for (const sd of [toSpan, -toSpan]) for (let k = 0; k < 10; k++) {
+            const along = sd * (10 + k * (sd === toSpan ? 6.5 : 4.5)), hT = 36 + 18 * (k / 9);
+            prism(S(...at(W, 0, dc + e * (SEALINK.deckHW - 2.2 + 1.4 * (55 - hT) / 55)), g + hT), S(...at(W, along, off), dk + 0.4), 0.11, col.cable);
+          }
+        }
+        prism(S(...at(W, 0, dc + SEALINK.deckHW - 1.5), g + 53), S(...at(W, 0, dc - SEALINK.deckHW + 1.5), g + 53), 0.9, col.tower);   // top beam
+        prism(S(...at(W, 0, dc + SEALINK.deckHW - 1), dk - 2.5), S(...at(W, 0, dc - SEALINK.deckHW + 1), dk - 2.5), 1.1, col.tower);    // beam under the deck
+      }
+    }
+    // the bowstring arches: two ribs over each connector's edges, hangers every 10 m, cross beams every ~14 m
+    // each arch sits on the deck line nearest to where the imagery shows it, its ribs on that deck's edges
+    const snap = (p) => { let best = [1e9, p, null]; for (const br of meshList) { if (br.kind) continue; const P = br.pts;
+      for (let i = 1; i < P.length; i++) { const a = P[i - 1].at, b = P[i].at, dx = (b[0] - a[0]) * KX, dy = (b[1] - a[1]) * KY, L2 = dx * dx + dy * dy || 1e-9;
+        const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * KX * dx + (p[1] - a[1]) * KY * dy) / L2)), q = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        const d = Math.hypot((q[0] - p[0]) * KX, (q[1] - p[1]) * KY); if (d < best[0]) best = [d, q, br]; } } return best; };
+    for (const [a0, b0] of ARCHES) {
+      if (!near(a0)) continue;
+      const [, a, br] = snap(a0), [, b] = snap(b0), ro = br ? br.hw - 0.4 : 7.5;
+      const e = (b[0] - a[0]) * KX, n = (b[1] - a[1]) * KY, L = Math.hypot(e, n), u = [e / L, n / L], sn = [u[1], -u[0]], ay = Math.atan2(u[1], u[0]);
+      const pt = (s, o) => [a[0] + (u[0] * s + sn[0] * o) / KX, a[1] + (u[1] * s + sn[1] * o) / KY];
+      // one deck height for the whole arch, the highest found along its centre line (the deck is near level over 140 m)
+      let dz = 0; for (let k = 0; k <= 10; k++) { const q = pt(L * k / 10, 0); dz = Math.max(dz, gnd(q[0], q[1]) + (MTL.deckH(q[0], q[1], ay, 0) || 0)); }
+      const rise = 24, N = 20, rib = (s, o) => [pt(s, o), dz, dz + 0.8 + rise * 4 * (s / L) * (1 - s / L)];
+      for (const o of [-ro, ro]) for (let k = 0; k < N; k++) {
+        const [q0, , h0] = rib(L * k / N, o), [q1, , h1] = rib(L * (k + 1) / N, o);
+        prism(S(...q0, h0), S(...q1, h1), 0.75, col.arch);
+        const [qq, d, hh] = rib(L * k / N, o);
+        if (k) prism(S(...qq, d), S(...qq, hh), 0.09, col.cable);
+      }
+      for (let k = 2; k < N - 1; k += 2) { const [q0, , h0] = rib(L * k / N, -ro), [q1, , h1] = rib(L * k / N, ro); prism(S(...q0, h0), S(...q1, h1), 0.45, col.arch); }
+    }
+  }
+
   /* ---------- bridges as built, for the three.js layer ---------- */
   function meshes(c, kx, gnd) {
     if (!meshList || !window.THREE) return null;
@@ -144,8 +239,8 @@
           strip(-hw, -aw, 0, rgb.pave[0]); strip(aw, hw, 0, rgb.pave[0]); strip(-aw, aw, 0, rgb.asphalt[0]);
           if (aw > 2.5) for (const sd of [1, -1]) strip(sd * (aw - 0.53), sd * (aw - 0.38), 0.02, rgb.paint[0]);
         } else {
-          strip(-hw, hw, 0, rgb.top[k]); strip(-BALLAST, BALLAST, 0.02, rgb.ballast[0]);
-          for (const sd of [1, -1]) strip(sd * (GAUGE - 0.04), sd * (GAUGE + 0.04), 0.18, rgb.rail[0]);
+          strip(-hw, hw, 0, rgb.top[k]);
+          if (!br.tracks) { strip(-BALLAST, BALLAST, 0.02, rgb.ballast[0]); for (const sd of [1, -1]) strip(sd * (GAUGE - 0.04), sd * (GAUGE + 0.04), 0.18, rgb.rail[0]); }
         }
         for (const sd of [1, -1]) {
           const sn = [NX[i] * sd, 0, NZ[i] * sd], o = sd * hw, oi = sd * (hw - WALL_T), og = sd * Math.max(0.6, hw - LIP);
@@ -185,7 +280,30 @@
           quad(cpt(-cw, -cl, y0), cpt(cw, -cl, y0), cpt(cw, cl, y0), cpt(-cw, cl, y0), down, rgb.girder[k]);
         }
       }
+      // tracks on a multi-track deck: ballast bed and two rails along each track's own line, at the deck's height there
+      if (br.tracks) {
+        const L = P[n - 1].s || 1, topAt = (f) => { let i = 0; while (i < n - 2 && P[i + 1].s < f * L) i++; const u = Math.min(1, Math.max(0, (f * L - P[i].s) / ((P[i + 1].s - P[i].s) || 1))); return [P[i].h + (P[i + 1].h - P[i].h) * u, i]; };
+        for (const tr of br.tracks) {
+          const m = tr.length, tx = [], tz = [], ty = [], th = [], cum = [0];
+          for (let q = 1; q < m; q++) cum.push(cum[q - 1] + Math.hypot((tr[q][0] - tr[q - 1][0]) * kx, (tr[q][1] - tr[q - 1][1]) * KY));
+          // tracks can be drawn the other way round from the deck: measure along whichever direction its start matches
+          const rev = Math.hypot((tr[0][0] - P[0].at[0]) * kx, (tr[0][1] - P[0].at[1]) * KY) > Math.hypot((tr[m - 1][0] - P[0].at[0]) * kx, (tr[m - 1][1] - P[0].at[1]) * KY);
+          for (let q = 0; q < m; q++) {
+            const f = cum[q] / (cum[m - 1] || 1), [h] = topAt(rev ? 1 - f : f);
+            tx.push((tr[q][0] - c.lng) * kx); tz.push(-(tr[q][1] - c.lat) * KY); th.push(h); ty.push(gnd(tr[q][0], tr[q][1]) + h);
+          }
+          for (let q = 0; q < m - 1; q++) {
+            if (th[q] < 0.2 && th[q + 1] < 0.2) continue;
+            const dx = tx[q + 1] - tx[q], dz = tz[q + 1] - tz[q], d = Math.hypot(dx, dz) || 1, nx = -dz / d, nz = dx / d;
+            const pt = (qq, o, e) => [tx[qq] + nx * o, ty[qq] + e, tz[qq] + nz * o];
+            const band = (o1, o2, e, cl) => quad(pt(q, o1, e), pt(q + 1, o1, e), pt(q + 1, o2, e), pt(q, o2, e), up, cl);
+            band(-BALLAST, BALLAST, 0.02, rgb.ballast[0]);
+            for (const sd of [1, -1]) band(sd * (GAUGE - 0.04), sd * (GAUGE + 0.04), 0.18, rgb.rail[0]);
+          }
+        }
+      }
     }
+    try { landmarks(quad, c, kx, gnd, rgb); } catch (err) { console.warn('landmarks:', err); }
     if (!nv) return null;
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));

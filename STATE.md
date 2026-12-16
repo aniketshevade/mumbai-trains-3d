@@ -30,6 +30,9 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 - fps Dadar z16: desktop ~60; 4x CPU 12.6 (live baseline 12.4). Phone 390x844 checked.
 
 ## Unverified
+- Uncommitted round 2 (bridges.js, build_bridges.py, data/bridges.json): joined bridge pieces (Vashi level, side view checked),
+  merged multi-track rail decks (82), Sea Link towers/stays + Worli bowstring arches (checked in pane). Coastal Road beyond
+  the arches (twin tunnels, promenade, sea wall) not modelled. Frame-rate cost of ~2,000 stay prisms not measured.
 - Frame rate after this round: pane rAF throttled (2.7 fps even at z12); synchronous _render+gl.finish 5-6.5 ms at Dadar z16.
 - Turnaround hand-over while following not watched live; trains still popping where separate() drops idle ones (44 of 152
   drops across a day are at CSMT, mostly 'wait' trains with no linked arrival).

@@ -9,7 +9,8 @@ Metro viaducts (class transit) are left out: app.js already draws those.
 Rail bridges come from the OSM rail extract (raw/trackside/rail_overpass.json.gz) instead: the z12 tiles generalise
 rail geometry, which put the freight corridor's viaduct across Panvel station. A road bridge that crosses a railway at
 ground level records where (metres along it), so the page can give the trains underneath clearance.
-Output: [[kind (0 road, 1 rail), width m (road: asphalt), peak height m, encoded polyline, [metres along where it crosses rail]], ...].
+Output: [[kind (0 road, 1 rail), width m (road: asphalt), peak height m, encoded polyline, [metres along where it crosses rail],
+(rail decks of several tracks) [encoded track lines]], ...].
 
     python3 scripts/build_sea.py && python3 scripts/build_bridges.py
 """
@@ -56,6 +57,93 @@ def rail_lines():
                     for cy in range(int(min(a[1], b[1]) * 500), int(max(a[1], b[1]) * 500) + 1):
                         grid[(cx, cy)].append((a, b))
     return bridges, grid
+
+
+def near(p, line):
+    """Distance in metres from p to a polyline, and the closest point."""
+    best = (1e9, p)
+    for a, b in zip(line, line[1:]):
+        dx, dy = (b[0] - a[0]) * KX, (b[1] - a[1]) * KY
+        L2 = dx * dx + dy * dy or 1e-12
+        t = max(0, min(1, ((p[0] - a[0]) * KX * dx + (p[1] - a[1]) * KY * dy) / L2))
+        q = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+        best = min(best, (metres(p, q), q))
+    return best
+
+
+def resample(pts, step=10):
+    out, d = [pts[0]], 0.0
+    for a, b in zip(pts, pts[1:]):
+        L = metres(a, b); n = max(1, int(L // step))
+        out += [(a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n) for k in range(1, n + 1)]
+    return out
+
+
+def spread(centre, track):
+    """How far a track strays from the deck's centre line, metres."""
+    return max(near(p, centre)[0] for p in resample(track, 20))
+
+
+def merge_tracks(rail_bridges):
+    """OSM draws a bridge per track: parallel track bridges (every point of one within 7 m of the other, along most of its
+    length) become one deck on their mean line, carrying each track. Yields (layer, centre line, [track lines])."""
+    group = list(range(len(rail_bridges)))
+    find = lambda i: i if group[i] == i else find(group[i])
+    lens = [sum(metres(a, b) for a, b in zip(p, p[1:])) for _, p in rail_bridges]
+    for i, (_, a) in enumerate(rail_bridges):
+        for j in range(i + 1, len(rail_bridges)):
+            b = rail_bridges[j][1]
+            if abs(a[0][0] - b[0][0]) > 0.01 or abs(a[0][1] - b[0][1]) > 0.01 or min(lens[i], lens[j]) < 0.7 * max(lens[i], lens[j]):
+                continue
+            short, long_ = (a, b) if lens[i] <= lens[j] else (b, a)
+            if all(near(p, long_)[0] < 7 for p in resample(short, 25)):
+                group[find(j)] = find(i)
+    sets = {}
+    for i in range(len(rail_bridges)):
+        sets.setdefault(find(i), []).append(i)
+    for members in sets.values():
+        base = max(members, key=lambda i: lens[i])
+        tracks = [rail_bridges[i][1] for i in members]
+        if len(tracks) == 1:
+            yield rail_bridges[base][0], tracks[0], tracks
+            continue
+        centre = []
+        for p in resample(rail_bridges[base][1], 10):
+            qs = [near(p, t)[1] for t in tracks]
+            centre.append((sum(q[0] for q in qs) / len(qs), sum(q[1] for q in qs) / len(qs)))
+        yield max(rail_bridges[i][0] for i in members), centre, tracks
+
+
+def join_pieces(bridges):
+    """OSM splits one structure into several bridge ways (a sea bridge into spans, a flyover into its ramps). An end that
+    meets another bridge of the same kind (within 3 m) is joined: it stays at the deck height instead of ramping to the
+    ground (sea level in a creek), and joined bridges share the highest peak of their group. Appends the joined ends
+    (bit 1 start, bit 2 end) to each bridge."""
+    import collections
+    grid = collections.defaultdict(set)
+    cell = 0.0005
+    for i, b in enumerate(bridges):
+        for a, c in zip(b[7], b[7][1:]):
+            for gx in range(int(min(a[0], c[0]) / cell) - 1, int(max(a[0], c[0]) / cell) + 2):
+                for gy in range(int(min(a[1], c[1]) / cell) - 1, int(max(a[1], c[1]) / cell) + 2):
+                    grid[(gx, gy)].add(i)
+    group = list(range(len(bridges)))
+    find = lambda i: i if group[i] == i else find(group[i])
+    flags = [0] * len(bridges)
+    for i, b in enumerate(bridges):
+        for bit, p in ((1, b[7][0]), (2, b[7][-1])):
+            for j in grid.get((int(p[0] / cell), int(p[1] / cell)), ()):
+                if j != i and bridges[j][0] == b[0] and near(p, bridges[j][7])[0] < 3:
+                    flags[i] |= bit
+                    group[find(j)] = find(i)
+    peak = {}
+    for i, b in enumerate(bridges):
+        peak[find(i)] = max(peak.get(find(i), 0), b[2])
+    for i, b in enumerate(bridges):
+        if flags[i]:
+            b[2] = peak[find(i)]
+        b.append(flags[i])
+    print('joined bridge ends:', sum(bin(f).count('1') for f in flags))
 
 
 def crossings(pts, grid):
@@ -110,11 +198,18 @@ def main():
     z14 = rg.fetch_tiles(need)
     parts = bridge_parts(sorted(z14.items()), rg.lonlat)
     # stitch pieces that meet end to end at a tile edge (exactly two ends at the point, same class)
-    key = lambda p: (round(p[0] * 1e6), round(p[1] * 1e6))
+    # ends closer than 1.5 m are one point: each tile quantises its own copy of a line, so the two halves of a bridge
+    # cut at a z14 tile edge end a few centimetres apart (unjoined, each half ramped down to the ground: dips and gaps)
+    cell, snap, where = 1e-5, 1.5, {}
     ends = {}
     for i, (c, l, w, pts) in enumerate(parts):
         for e in (0, 1):
-            ends.setdefault(key(pts[-e]), []).append((i, e))
+            p = pts[-e]; gx, gy = int(p[0] / cell), int(p[1] / cell)
+            k = next((kk for dx in (-1, 0, 1) for dy in (-1, 0, 1) for kk, q in where.get((gx + dx, gy + dy), ())
+                      if metres(p, q) < snap), None)
+            if k is None:
+                k = (gx, gy, len(ends)); where.setdefault((gx, gy), []).append((k, p))
+            ends.setdefault(k, []).append((i, e))
     nxt = {}
     for k, v in ends.items():
         if len(v) == 2 and v[0][0] != v[1][0] and parts[v[0][0]][0] == parts[v[1][0]][0]:
@@ -149,21 +244,24 @@ def main():
         peak = min(height(length, layer) * (0.8 if cls == 'rail' else 1), GRADE * length / 2)
         if peak < 0.8:
             continue
-        bridges.append([0, round(parts[i][2], 1), round(peak, 1), encode(pts), round(length), crossings(pts, rail_grid)])
-    for layer, pts in rail_bridges:
+        bridges.append([0, round(parts[i][2], 1), round(peak, 1), encode(pts), round(length), crossings(pts, rail_grid), [], pts])
+    for layer, pts, tracks in merge_tracks(rail_bridges):
         length = sum(metres(a, b) for a, b in zip(pts, pts[1:]))
         if length < 25:
             continue
         pts = simplify(pts, 0.8)
         peak = min(height(length, layer) * 0.8, GRADE * length / 2)
         if peak >= 0.8:
-            bridges.append([1, WIDTH['rail'], round(peak, 1), encode(pts), round(length), []])
+            w = WIDTH['rail'] + max(spread(pts, t) for t in tracks) * 2 if len(tracks) > 1 else WIDTH['rail']
+            bridges.append([1, round(w, 1), round(peak, 1), encode(pts), round(length), [],
+                            [encode(simplify(t, 0.3)) for t in tracks] if len(tracks) > 1 else [], pts])
+    join_pieces(bridges)
     bridges.sort(key=lambda b: -b[4])
     print(len(parts), 'pieces ->', len(bridges), 'bridges;', sum(b[4] for b in bridges) / 1000, 'km;',
           sum(1 for b in bridges if b[0]), 'rail; longest', [(b[4], b[2]) for b in bridges[:6]],
           '; road bridges over rail:', sum(1 for b in bridges if b[5]))
     with open(OUT, 'w') as f:
-        json.dump([b[:4] + [b[5]] for b in bridges], f, separators=(',', ':'))
+        json.dump([b[:4] + [b[5], b[6], b[8]] for b in bridges], f, separators=(',', ':'))
     print(f'{OUT}: {os.path.getsize(OUT) / 1e3:.0f} KB')
 
 

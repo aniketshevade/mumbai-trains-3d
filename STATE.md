@@ -4,7 +4,7 @@ Updated 2026-12-16 (afternoon)
 ## Goal
 Live 3D map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus, ferry and BOM/NMI aircraft from timetables and
 live feeds, on real tracks, roads, water and bridges, wearing the user's sheets, smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: dbb4eca (Pages built, live site checked at Dadar).
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: dcb9b12 (Pages built, live site checked at Panvel: PF labels, 3673 rails, 387 platforms, no NMMT disc).
 
 ## Done 2026-12-16 afternoon (pushed in dbb4eca, live)
 - Clicks: GTA mode made stations/stops unclickable (fixed); hover popup no longer eats clicks; follow has on-map Stop
@@ -16,7 +16,7 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 - Terrain knee + median. GTA VI look: green ground, lavender urban (scripts/build_urban.py → data/urban.json).
 - Checked: Kurla, Nerul, Dadar z16–17.8, zoomed-out z10.2, phone 390x844; 60 fps at Dadar z16 desktop.
 
-## Done after dbb4eca (local, NOT pushed)
+## Done after dbb4eca (pushed in d34ba7d + stamp dcb9b12, live)
 - NMMT disc removed; rail bridges from OSM extract; road-over-rail clearance; smooth decks (checked Marine Lines, Panvel).
 - Platform numbers (PF n) from z16.3. prompts/long-distance-sheets.md: image prompts for Mumbai long-distance trains.
 

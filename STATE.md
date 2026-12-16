@@ -44,6 +44,12 @@ Local commits after it: STATE.md notes only, not pushed.
   (feature-state 'shed', checked on moveend + building tile load; 'idle' never fires while trains animate). OSM does have
   the CSMT platform tracks (checked: rails under PF 1-7). Checked top-down and pitched at CSMT, local only.
 
+- V-shaped back-and-forth at switches: the route search let a path run past a crossover and reverse (2,606 reversals
+  >60 deg in 348 shapes, 71 in long-distance). Search is now over (node, came-from) with no turn >60 deg (RailGraph.turn_ok;
+  Vasai line and build_ld too). Now 0 except the 2 Harbour Goregaon-Panvel shapes, where OSM's Bandra/Wadala junctions
+  join only by a reversal (allowed as a last try). Cost: wrong-way 61.7 -> 133 km, head-on 160 -> 252 km (those were
+  bought by reversals); overlap check still 0-2 pairs. LD: 28/29 (22538 cannot reach Thane without reversing).
+
 ## Unverified
 - fps with 4x CPU throttle never measured (60 fps desktop only). Panvel WDFC deck overlaps name board. One bare "PF" label seen.
 

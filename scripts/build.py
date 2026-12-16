@@ -241,6 +241,17 @@ class RailGraph:
                         return True
         return False
 
+    def turn_ok(self, p, u, v, min_cos=0.5):
+        """False where p -> u -> v turns more than 60 degrees: a reversal, which a train cannot make at a switch."""
+        if p is None:
+            return True
+        ax, ay = self.xy[u][0] - self.xy[p][0], self.xy[u][1] - self.xy[p][1]
+        bx, by = self.xy[v][0] - self.xy[u][0], self.xy[v][1] - self.xy[u][1]
+        la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+        return self.any_turn or la < 0.05 or lb < 0.05 or (ax * bx + ay * by) / (la * lb) >= min_cos
+
+    any_turn = False                                         # set only for a last try when no legal path exists
+
     def link(self, a, b, limit=3000.0):
         """Shortest track path a -> b (metres, honouring one-way tracks), or None beyond limit."""
         dist, prev, pq = {a: 0.0}, {}, [(0.0, a)]
@@ -266,6 +277,12 @@ class RailGraph:
         """For a shape route() rejects: the same with a wider search; else as far along it as the track allows, joined to
         the terminus by the shortest track path when that is short. Never a straight jump. Returns (lon, lat, km) or None."""
         r = self.route(pts, wide=True, **kw)
+        if r is None:                                        # OSM's junction is drawn so that only a reversal joins it
+            self.any_turn = True
+            r = self.route(pts, wide=True, **kw)
+            self.any_turn = False
+            if r is not None:
+                print('    routed only by allowing a reversal (OSM junction geometry)')
         if r is not None:
             return r
         end = pts[-1][2]
@@ -381,18 +398,24 @@ class RailGraph:
             self.why = 'no track at an end'
             return None
         srcs = {a} | ({n for n in nodes if math.dist(self.xy[n], sxy[0]) < 80} if (wide and start is None) else set())
-        dist, prev, pq = {n: 0.0 for n in srcs}, {}, [(0.0, n) for n in srcs]
+        # search over (node, the node it came from): a train cannot turn back at a switch (the V a plain node search
+        # draws when it runs past a crossover and reverses onto the other track)
+        dist, prev = {(n, None): 0.0 for n in srcs}, {}
+        pq = [(0.0, n, None) for n in srcs]
+        goal = None
         while pq:
-            d, u = heapq.heappop(pq)
+            d, u, pu = heapq.heappop(pq)
             if u in ends:
-                b = u
+                b, goal = u, (u, pu)
                 break
-            if d > dist[u]:
+            if d > dist[(u, pu)]:
                 continue
             for e in self.adj[u]:
                 if e not in cost:
                     continue
                 v = self.edges[e][1] if self.edges[e][0] == u else self.edges[e][0]
+                if not self.turn_ok(pu, u, v):
+                    continue
                 w = cost[e]
                 dv = self.edges[e][7]
                 if DIRW and dv and (dv == 1) != (u == self.edges[e][0]):
@@ -403,15 +426,16 @@ class RailGraph:
                     elif (u, v) in used and group not in used[(u, v)]:
                         w *= 1.4                            # another service's track, same way: allowed, not preferred
                 nd = d + w
-                if nd < dist.get(v, 1e18):
-                    dist[v], prev[v] = nd, u
-                    heapq.heappush(pq, (nd, v))
-        if b not in dist:
+                if nd < dist.get((v, u), 1e18):
+                    dist[(v, u)], prev[(v, u)] = nd, (u, pu)
+                    heapq.heappush(pq, (nd, v, u))
+        if goal is None:
             self.why = 'no connected path'
             return None
-        path = [b]
-        while path[-1] in prev:
-            path.append(prev[path[-1]])
+        st, path = goal, [goal[0]]
+        while st in prev:
+            st = prev[st]
+            path.append(st[0])
         path.reverse()
         self.last_path = path
         # reject detours: a real-track path should be about as long as the shape
@@ -948,7 +972,36 @@ def vasai_line(o):
         px, py = xy(lon, lat)
         return min(nodes, key=lambda k: (coords[k][0] - px) ** 2 + (coords[k][1] - py) ** 2)
 
-    def path(a, b):
+    def turn_ok(p, u, v):                                    # no reversal at a switch (see RailGraph.turn_ok)
+        if p is None:
+            return True
+        ax, ay = coords[u][0] - coords[p][0], coords[u][1] - coords[p][1]
+        bx, by = coords[v][0] - coords[u][0], coords[v][1] - coords[u][1]
+        la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+        return la < 0.05 or lb < 0.05 or (ax * bx + ay * by) / (la * lb) >= 0.5
+
+    def path(a, b, came=None):
+        dist, prev, pq, goal = {(a, came): 0}, {}, [(0, a, came)], None
+        while pq:
+            d, u, pu = heapq.heappop(pq)
+            if u == b:
+                goal = (u, pu)
+                break
+            if d > dist[(u, pu)]:
+                continue
+            for v, w in graph[u]:
+                if turn_ok(pu, u, v) and d + w < dist.get((v, u), 1e18):
+                    dist[(v, u)], prev[(v, u)] = d + w, (u, pu)
+                    heapq.heappush(pq, (d + w, v, u))
+        if goal is None:                                      # nothing without a reversal: plain shortest path
+            return path_any(a, b)
+        st, out = goal, [b]
+        while st in prev:
+            st = prev[st]
+            out.append(st[0])
+        return out[::-1]
+
+    def path_any(a, b):
         dist, prev, pq = {a: 0}, {}, [(0, a)]
         while pq:
             d, u = heapq.heappop(pq)
@@ -968,7 +1021,7 @@ def vasai_line(o):
     ends = [nearest(float(s['lon']), float(s['lat'])) for s in sts]
     line = []
     for a, b in zip(ends, ends[1:]):
-        seg = path(a, b)
+        seg = path(a, b, line[-2] if len(line) > 1 else None)
         line += seg if not line else seg[1:]
     km, pts = 0.0, []
     for i, k in enumerate(line):

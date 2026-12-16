@@ -116,24 +116,28 @@ class Router:
         best = min(by, key=lambda pid: min(math.dist(q, (x, y)) for q in self.plat.polys[pid]['xy']))
         return by[best]
 
-    def path(self, src, targets):
-        dist, prev, pq = {src: 0.0}, {}, [(0.0, src)]
+    def path(self, src, targets, came=None):
+        """Cheapest track path src -> any target, never reversing at a switch (state: node and where it came from)."""
+        dist, prev, pq = {(src, came): 0.0}, {}, [(0.0, src, came)]
         while pq:
-            d, u = heapq.heappop(pq)
+            d, u, pu = heapq.heappop(pq)
             if u in targets:
-                p = [u]
-                while p[-1] != src:
-                    p.append(prev[p[-1]])
+                st, p = (u, pu), [u]
+                while st in prev:
+                    st = prev[st]
+                    p.append(st[0])
                 return p[::-1]
-            if d > dist[u] or d > 60000:
+            if d > dist[(u, pu)] or d > 60000:
                 continue
             for e in self.g.adj[u]:
                 ed = self.g.edges[e]
                 v = ed[1] if ed[0] == u else ed[0]
+                if not self.g.turn_ok(pu, u, v):
+                    continue
                 nd = d + self.edge_cost(e, u)
-                if nd < dist.get(v, 1e18):
-                    dist[v], prev[v] = nd, u
-                    heapq.heappush(pq, (nd, v))
+                if nd < dist.get((v, u), 1e18):
+                    dist[(v, u)], prev[(v, u)] = nd, (u, pu)
+                    heapq.heappush(pq, (nd, v, u))
         return None
 
 
@@ -179,9 +183,24 @@ def main():
             tgt.discard(nodes[-1])
             if not tgt:
                 continue
-            p = R.path(nodes[-1], tgt)
+            p = R.path(nodes[-1], tgt, nodes[-2] if len(nodes) > 1 else None)
+            back = 0
+            while p is None and back < 3 and len(reach) > 1:
+                # the last leg ended on a track that cannot go on without reversing: undo it and come here direct
+                j = max(k for k in reach if k < i)
+                if j == 0:
+                    break
+                del reach[j]
+                nodes = nodes[:reach[max(reach)] + 1]
+                p = R.path(nodes[-1], tgt, nodes[-2] if len(nodes) > 1 else None)
+                back += 1
+            if p is None and s['isHalt']:                    # its platform unreachable without reversing: any track there
+                p = R.path(nodes[-1], (R.near_nodes(*pts[i], 150) or R.near_nodes(*pts[i], 400)) - {nodes[-1]},
+                           nodes[-2] if len(nodes) > 1 else None)
             if p is None:
-                print('ld:', t['number'], 'no path to', s['station']['code']); ok = False; break
+                if s['isHalt'] or i == len(run) - 1:
+                    print('ld:', t['number'], 'no path to', s['station']['code']); ok = False; break
+                continue                                     # a station it only passes: drop it as a guide point
             nodes += p[1:]
             reach[i] = len(nodes) - 1
         if not ok or len(nodes) < 2:

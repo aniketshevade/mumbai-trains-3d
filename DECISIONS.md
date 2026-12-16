@@ -69,3 +69,4 @@
 - 2026-12-16: Roads from z15.8 drawn at real width (asphalt, pavement, lane lines), kept out of GTA recolouring. Why: user: "make roads realistic too like the tracks".
 - 2026-12-16: Every suburban shape must be on OSM track; a shape the normal router rejects is retried wider (route_whole) and never falls back to the smoothed GTFS line. Route lines ship within 0.3 m, polyline-encoded. Why: user: CSMT glitch, "check the tracks for unnatural changes".
 - 2026-12-16: 3D buildings that cover running rails (station sheds) are sunk below ground so tracks, platforms and trains show. Why: user's CSMT screenshots; the trains looked off-track because the roofs hid the rails.
+- 2026-12-16: No route may turn more than 60 degrees at a node (no reversing at switches), accepting more one-way and head-on km. Why: user: trains drew a V going back and forth when changing tracks at CSMT.

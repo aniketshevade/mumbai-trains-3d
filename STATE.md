@@ -1,10 +1,10 @@
 # Mumbai Trains Live: state
-Updated 2026-12-16 (night)
+Updated 2026-12-16 (late night)
 
 ## Goal
 Live 3D map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus, ferry, BOM/NMI aircraft and long-distance train,
 placed from timetables and live feeds, on real tracks, roads, water and bridges, wearing the user's sheets, smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 2bbda31 (live checked).
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 2bbda31 (live checked). Local changes since: uncommitted (app.js, bridges.js, build_bridges.py, data/bridges.json, DECISIONS.md).
 
 ## Done (verified)
 - Routing (scripts/build.py RailGraph): one-way OSM tracks (railway:preferred_direction, x25); m-Indicator platform
@@ -20,10 +20,19 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 - Bridges from z14.4: three.js meshes (bridges.js meshes() via vehicles.js addStatic): sloped deck, parapets, girder,
   octagonal columns + caps, within 2.8 km, thinned (Dadar 386k verts); extrusions further out.
 - Roads from z15.8 at real width (app.js addRoadDetail): asphalt, pavement, edge + dashed centre lines, not GTA-recoloured.
-- Station sheds: 3D buildings with >=3 rail samples inside sunk below ground (feature-state 'shed', on moveend/tile load).
+- Station sheds (uncommitted): merged OpenFreeMap features holding a shed filtered out of 'buildings-3d' by id, their other
+  outlines redrawn from 'bld-keep' (one per tile holding its centre). CSMT rails visible; Masjid 18 -> 421 buildings.
+- Bridges (uncommitted): road bridges from z14 tiles (raw/roads +948 tiles), deck = asphalt width + 1.7 m pavements, painted
+  asphalt/edge lines; rail decks ballast + rails; base road lines filtered off bridges from z13; ground rails cut along rail
+  bridges (offDecks). Tilak bridge checked. Cars true width from z15.6.
+- Turnarounds (uncommitted): linkTurnarounds() joins 1,827 of 4,704 arrivals to the next departure from the same platform
+  (no other stop in between, <=30 min); follow hands over. ?debug MTL.dbgOverlap(sec) -> trains hidden 0-4 at any time.
 - fps Dadar z16: desktop ~60; 4x CPU 12.6 (live baseline 12.4). Phone 390x844 checked.
 
 ## Unverified
+- Frame rate after this round: pane rAF throttled (2.7 fps even at z12); synchronous _render+gl.finish 5-6.5 ms at Dadar z16.
+- Turnaround hand-over while following not watched live; trains still popping where separate() drops idle ones (44 of 152
+  drops across a day are at CSMT, mostly 'wait' trains with no linked arrival).
 - Live CSMT throat not re-shot after 2bbda31 (checked locally). Shed sinking checked only at CSMT.
 - 2 Harbour Goregaon<->Panvel shapes keep a reversal at Bandra/Wadala (OSM junction joins only that way).
 - Cost of no-reversal rule: wrong-way 61.7 -> 133 km, head-on 160 -> 252 km (drawn offset left); not inspected visually.

@@ -61,6 +61,7 @@
 
   let net, tpls, trips, lineById = {}, visible = new Set(), stationTrips = [];
   let tripStart, tripEnd;           // absolute seconds (service-day clock) of first / last stop
+  let nextRake, prevRake;           // turnarounds: the trip the same rake runs next / ran before (-1: none)
   let svcCache = {};
   let selTrain = null, selStation = null, follow = false, lastStopIdx = -1;
   let map, hoverPopup, lastFrame = 0, ready = false;
@@ -162,7 +163,10 @@
         const tr = trips[ti];
         if (!svc.has(tr[1]) || !visible.has(tr[0])) continue;
         const s = tripStart[ti] + off, e = tripEnd[ti] + off;
-        if (t < s - (tr[8] || PRE) || t > e + POST) continue;   // tr[8]: a long-distance train parked before departure
+        // tr[8]: a long-distance train parked before departure. A rake that turns round waits at the platform from its
+        // arrival as its next trip, and is drawn only as that trip from then on.
+        const nx = off === 0 ? nextRake[ti] : -1, pv = off === 0 ? prevRake[ti] : -1;
+        if (t < s - (pv >= 0 ? tripStart[ti] - tripEnd[pv] : tr[8] || PRE) || t > e + (nx >= 0 ? 0 : POST) || (nx >= 0 && t >= e)) continue;
         out.push({ key: `${ti}:${off}`, ti, off, loc: headAtPlatformEnd(tr, tpls[tr[4]], locate(tpls[tr[4]], t - s)) });
       }
     }
@@ -258,7 +262,10 @@
       const cars = carsOf(tr), [modelLen, cw] = CAR_DIM[line.mode];
       const lenKm = Math.max(cars * CAR_M[line.mode] / 1000, lenPx * mpp / 1000);
       const hwFloor = Math.min(widthPx / 2 * mpp, 2.5 + 9 * Math.max(0, 15 - zoom));
-      const k = Math.max(1, Math.min(2.4, Math.pow(2, 16.9 - zoom)), hwFloor / (cw / 2));
+      // widened for readability only while real tracks are not drawn: from zoom 15.6 (rails shown) a car is its true
+      // width, so it stays inside its own track and never spills over the next one
+      const kw = Math.max(1, Math.min(2.4, Math.pow(2, 16.9 - zoom)), hwFloor / (cw / 2)), tw = Math.min(1, Math.max(0, (zoom - 15) / 0.6));
+      const k = kw + (1 - kw) * tw;
       const units = zoom >= 15.3 ? cars : Math.max(1, Math.min(cars, Math.round(lenKm * 1000 / (cw * k * 3.2))));
       const gapKm = zoom >= 15.3 ? 0.0006 : Math.max(0.0012, 1.4 * mpp / 1000);
       const carKm = (lenKm - gapKm * (units - 1)) / units;
@@ -358,6 +365,10 @@
     map.getSource('heads').setData(heads);
     if (V && V.failed && !dotsEverywhere) { dotsEverywhere = true; map.setLayerZoomRange('train-dots', 0, 24); }
     for (const L of ext.layers) if (L.draw) try { L.draw(z); } catch (err) { console.warn(`${L.id} draw:`, err); }
+    if (selTrain && !running.some((x) => x.key === selTrain)) {
+      const [ti, off] = selTrain.split(':').map(Number), nx = off === 0 ? nextRake[ti] : -1;
+      if (nx >= 0 && running.some((x) => x.key === `${nx}:0`)) handOver(`${nx}:0`);
+    }
     if (selTrain && follow && !map.isEasing()) {
       const r = running.find((x) => x.key === selTrain);
       if (r) chase(r, false); else holdAtOrigin(false);
@@ -858,9 +869,9 @@
       paint: { 'text-color': '#111214', 'text-halo-color': '#ffd100', 'text-halo-width': 2.2 } });
     // the base map's own rail lines would show under ours, slightly off: keep them only while ours are not drawn
     for (const id of ['railway', 'railway_dashline', 'railway_service', 'railway_service_dashline']) if (map.getLayer(id)) map.setLayerZoomRange(id, map.getLayer(id).minzoom || 0, RZ + 0.6);
-    Promise.all(['data/rails.json', 'data/platforms.json'].map((u) => fetch(ext.asset(u)).then((r) => r.json()))).then(([rails, plats]) => {
+    Promise.all([...['data/rails.json', 'data/platforms.json'].map((u) => fetch(ext.asset(u)).then((r) => r.json())), ext.bridgesReady]).then(([rails, plats]) => {
       const lines = rails.map(([s, enc]) => [s, decodeP(enc, 1e6)]);
-      map.getSource('rails').setData({ type: 'FeatureCollection', features: lines.map(([s, c]) => ({ type: 'Feature', properties: { s },
+      map.getSource('rails').setData({ type: 'FeatureCollection', features: offDecks(lines).map(([s, c]) => ({ type: 'Feature', properties: { s },
         geometry: { type: 'LineString', coordinates: c } })) });
       indexRails(lines);
       map.getSource('platforms').setData({ type: 'FeatureCollection', features: plats.map(([enc, ref]) => ({ type: 'Feature', properties: { ref },
@@ -868,9 +879,37 @@
     }).catch((err) => console.warn('track detail unavailable:', err));
   }
 
+  // Rails on a bridge are drawn on its deck (bridges.js); painted on the ground as well they would show beside a train
+  // riding the deck. Each line is cut where it runs along a rail bridge (checked every 3 m).
+  function offDecks(lines) {
+    if (!ext.deckH) return lines;
+    const out = [];
+    for (const [s, c] of lines) {
+      const yawAt = (i) => Math.atan2((c[i + 1][1] - c[i][1]) * KY, (c[i + 1][0] - c[i][0]) * KX);
+      let prevOn = ext.deckH(c[0][0], c[0][1], yawAt(0), 1) > 0.25, run = prevOn ? [] : [c[0]];
+      const flush = () => { if (run.length > 1) out.push([s, run]); run = []; };
+      for (let i = 0; i < c.length - 1; i++) {
+        const a = c[i], b = c[i + 1], yaw = yawAt(i), n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) / 3));
+        for (let k = 1; k <= n; k++) {
+          const p = k === n ? b : [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n];
+          const on = ext.deckH(p[0], p[1], yaw, 1) > 0.25;
+          if (on && !prevOn) { run.push(p); flush(); }          // a deck starts: the ground piece ends here
+          else if (!on && prevOn) run = [p];                     // back on the ground
+          else if (!on && k === n) run.push(p);
+          prevOn = on;
+        }
+      }
+      flush();
+    }
+    return out;
+  }
+
   // Station sheds: OSM building outlines over the tracks (CSMT's platform roofs) would hide the rails while the trains draw
-  // over them. A 3D building with a running rail inside its outline is drawn flat. Rails are sampled every 8 m into a grid;
-  // buildings in view are tested after each move (feature-state 'shed').
+  // over them. A building with running rail inside its outline is left out. Rails are sampled every 8 m into a grid.
+  // OpenFreeMap merges every building of one height in a tile into a single feature (one z14 tile near Masjid: 1,624
+  // outlines of 5 m in one feature), and MapLibre clamps extrusion heights at 0, so a shed can be neither sunk nor
+  // filtered alone: the merged feature is filtered out of 'buildings-3d' and its other outlines are redrawn from
+  // 'bld-keep'. Each outline is kept by the one tile holding its centre, as tiles repeat their neighbours' edges.
   const railGrid = new Map(), RG = 0.0004;
   function indexRails(lines) {
     for (const [, c] of lines) for (let i = 0; i < c.length - 1; i++) {
@@ -882,26 +921,51 @@
     }
     flattenSheds();
   }
-  const shedChecked = new Set(), shedIds = new Set();
   const inside = (p, ring) => { let o = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
     const [xi, yi] = ring[i], [xj, yj] = ring[j]; if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) o = !o; } return o; };
+  const railHits = (ring) => {
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, hit = 0;
+    for (const [x, y] of ring) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    for (let gx = Math.floor(x0 / RG); gx <= Math.floor(x1 / RG); gx++) for (let gy = Math.floor(y0 / RG); gy <= Math.floor(y1 / RG); gy++)
+      for (const p of railGrid.get(`${gx},${gy}`) || []) if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1 && inside(p, ring)) hit++;
+    return hit;
+  };
+  const tileLng = (x, z) => x / 2 ** z * 360 - 180, tileLat = (y, z) => Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) * 180 / Math.PI;
+  const shedIds = new Set(), pieceId = new Map(), keptPiece = new Set(), keep = [];
   function flattenSheds() {
-    if (!railGrid.size || !map.getLayer('buildings-3d') || map.getZoom() < 14) return;
-    for (const f of map.queryRenderedFeatures(undefined, { layers: ['buildings-3d'] })) {
-      if (f.id == null || shedIds.has(f.id)) continue;
-      const rings = f.geometry.type === 'Polygon' ? [f.geometry.coordinates[0]] : f.geometry.coordinates.map((p) => p[0]);
-      const pk = `${f.id}|${rings[0][0]}`;                  // one building comes in a piece per tile: test each piece
-      if (shedChecked.has(pk)) continue;
-      shedChecked.add(pk);
-      let hit = 0;
-      for (const ring of rings) {
-        let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
-        for (const [x, y] of ring) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
-        for (let gx = Math.floor(x0 / RG); gx <= Math.floor(x1 / RG); gx++) for (let gy = Math.floor(y0 / RG); gy <= Math.floor(y1 / RG); gy++)
-          for (const p of railGrid.get(`${gx},${gy}`) || []) if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1 && inside(p, ring)) hit++;
+    const sc = map.style?.sourceCaches?.openmaptiles;
+    if (!railGrid.size || !sc || !map.getLayer('buildings-3d') || map.getZoom() < 14) return;
+    let changed = false;
+    const tiles = Object.values(sc._tiles).filter((t) => t.tileID.canonical.z === 14 && t.latestFeatureIndex);
+    const polys = (f, t) => { const { x, y, z } = t.tileID.canonical, g = f.toGeoJSON(x, y, z).geometry;
+      return g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : []; };
+    for (const t of tiles) {                                   // find sheds
+      const L = t.latestFeatureIndex.loadVTLayers().building; if (!L) continue;
+      for (let i = 0; i < L.length; i++) {
+        const key = `${t.tileID.key}#${i}`; if (pieceId.has(key)) continue;
+        const f = L.feature(i); pieceId.set(key, f.id);
+        if (f.id == null || shedIds.has(f.id)) continue;
+        if (polys(f, t).some((pg) => railHits(pg[0]) >= 3)) { shedIds.add(f.id); changed = true; }
       }
-      if (hit >= 3) { shedIds.add(f.id); map.setFeatureState({ source: 'openmaptiles', sourceLayer: 'building', id: f.id }, { shed: true }); }
     }
+    for (const t of tiles) {                                   // redraw the rest of each shed's feature
+      const L = t.latestFeatureIndex.loadVTLayers().building; if (!L) continue;
+      const { x, y, z } = t.tileID.canonical, w = tileLng(x, z), e = tileLng(x + 1, z), n = tileLat(y, z), s = tileLat(y + 1, z);
+      for (let i = 0; i < L.length; i++) {
+        const key = `${t.tileID.key}#${i}`; if (keptPiece.has(key) || !shedIds.has(pieceId.get(key))) continue;
+        keptPiece.add(key); changed = true;
+        const f = L.feature(i), pr = f.properties;
+        for (const pg of polys(f, t)) {
+          const r = pg[0]; let cx = 0, cy = 0; for (const [px, py] of r) { cx += px; cy += py; } cx /= r.length; cy /= r.length;
+          if (cx < w || cx >= e || cy <= s || cy > n || railHits(r) >= 3) continue;
+          keep.push({ type: 'Feature', properties: { render_height: pr.render_height, render_min_height: pr.render_min_height },
+            geometry: { type: 'Polygon', coordinates: pg } });
+        }
+      }
+    }
+    if (!changed) return;
+    map.setFilter('buildings-3d', ['!', ['in', ['id'], ['literal', [...shedIds]]]]);
+    map.getSource('bld-keep')?.setData({ type: 'FeatureCollection', features: keep });
   }
 
   function setupMap() {
@@ -1040,10 +1104,14 @@
           paint: { 'fill-extrusion-color': '#e6e7ea', 'fill-extrusion-opacity': 0.55,
             // OSM has typo heights (an apartment of 4 floors tagged 900 m, one of 7 tagged 1,000 m); nothing in Mumbai
             // tops ~320 m, so a taller value is ignored and the building drawn at the default height
-            'fill-extrusion-height': ['case', ['boolean', ['feature-state', 'shed'], false], -1,     // a shed sinks under the ground
-              ['let', 'h', ['coalesce', ['get', 'render_height'], 8], ['case', ['>', ['var', 'h'], 340], 8, ['var', 'h']]]],
-            'fill-extrusion-base': ['case', ['boolean', ['feature-state', 'shed'], false], -2,
-              ['let', 'b', ['coalesce', ['get', 'render_min_height'], 0], ['case', ['>', ['var', 'b'], 340], 0, ['var', 'b']]]] } }, firstSymbol);
+            'fill-extrusion-height': ['let', 'h', ['coalesce', ['get', 'render_height'], 8], ['case', ['>', ['var', 'h'], 340], 8, ['var', 'h']]],
+            'fill-extrusion-base': ['let', 'b', ['coalesce', ['get', 'render_min_height'], 0], ['case', ['>', ['var', 'b'], 340], 0, ['var', 'b']]] } }, firstSymbol);
+        map.addSource('bld-keep', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+        const { paint: bp, minzoom: bz } = map.getStyle().layers.find((l) => l.id === 'buildings-3d');
+        map.addLayer({ id: 'bld-keep', type: 'fill-extrusion', source: 'bld-keep', minzoom: bz, paint: bp }, firstSymbol);
+        // same colour as the tile buildings, GTA mode included
+        map.on('styledata', () => { const c = map.getPaintProperty('buildings-3d', 'fill-extrusion-color');
+          if (map.getLayer('bld-keep') && JSON.stringify(c) !== JSON.stringify(map.getPaintProperty('bld-keep', 'fill-extrusion-color'))) map.setPaintProperty('bld-keep', 'fill-extrusion-color', c); });
         // after a move and as building tiles arrive ('idle' never comes while trains animate)
         let shedTimer = 0;
         const sheds = () => { clearTimeout(shedTimer); shedTimer = setTimeout(flattenSheds, 300); };
@@ -1193,6 +1261,70 @@
     for (const tr of ld.trips) trips.push([tr[0], tr[1] + v0, tr[2], tr[3] + h0, tr[4] + t0, ...tr.slice(5)]);
   }
 
+  // At a terminus a local's rake waits a few minutes and leaves again the other way: the timetable lists that as two
+  // trips, and drawing both put an arriving train onto the one waiting to leave. Each of today's arrivals is joined to
+  // the earliest unclaimed departure of the same rake kind and length from the same platform (rake centres within
+  // 15 m) between TURN_MIN and TURN_MAX later, provided no other train stops at that platform in between (else the rake
+  // has gone to a siding: both trips keep their short waits). That rake is then drawn as one train throughout.
+  const TURN_MIN = 90, TURN_MAX = 30 * 60, TURN_M = 15, TURN_CELL = 30;
+  function linkTurnarounds() {
+    nextRake = new Int32Array(trips.length).fill(-1); prevRake = new Int32Array(trips.length).fill(-1);
+    const today = services(0), deps = new Map(), arrs = [];
+    const at = (ti, last) => { const tp = tpls[trips[ti][4]], km = tp[2]; return shapePoint(net.shapes[tp[3]], km[last ? km.length - 1 : 0]); };
+    const cellKey = (p, dx = 0, dy = 0) => `${Math.floor(p[0] * KX / TURN_CELL) + dx},${Math.floor(p[1] * KY / TURN_CELL) + dy}`;
+    const kind = (tr) => `${lineById[tr[0]].mode}|${rakeTypeOf(tr)}|${carsOf(tr)}`;
+    trips.forEach((tr, ti) => {
+      if (tr[0] === 'LD' || !today.has(tr[1])) return;
+      const p = at(ti, false), k = `${kind(tr)}|${cellKey(p)}`;
+      let g = deps.get(k); if (!g) deps.set(k, g = []); g.push([tripStart[ti], ti, p]);
+      arrs.push(ti);
+    });
+    for (const g of deps.values()) g.sort((a, b) => a[0] - b[0]);
+    arrs.sort((a, b) => tripEnd[a] - tripEnd[b]);
+    const stops = new Map();                                 // every stop of today's trains: [time, trip, point] by cell
+    for (const ti of arrs) {
+      const tp = tpls[trips[ti][4]], sh = net.shapes[tp[3]];
+      tp[2].forEach((km, pos) => { const q = shapePoint(sh, km), k = cellKey(q); let g = stops.get(k); if (!g) stops.set(k, g = []); g.push([tripStart[ti] + tp[1][pos], ti, q]); });
+    }
+    const busy = (p, t0, t1, a, b) => {
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const [tt, ti, q] of stops.get(cellKey(p, dx, dy)) || [])
+        if (tt > t0 && tt < t1 && ti !== a && ti !== b && Math.hypot((q[0] - p[0]) * KX, (q[1] - p[1]) * KY) < TURN_M) return true;
+      return false;
+    };
+    let n = 0;
+    for (const ti of arrs) {
+      const e = tripEnd[ti], p = at(ti, true), kd = kind(trips[ti]);
+      let best = null;
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const d of deps.get(`${kd}|${cellKey(p, dx, dy)}`) || []) {
+        if (d[0] < e + TURN_MIN) continue;
+        if (d[0] > e + TURN_MAX || (best && d[0] >= best[0])) break;
+        if (prevRake[d[1]] >= 0 || d[1] === ti || Math.hypot((d[2][0] - p[0]) * KX, (d[2][1] - p[1]) * KY) > TURN_M) continue;
+        if (busy(p, e, d[0], ti, d[1])) break;               // the platform is used before this departure: no later one either
+        best = d;
+      }
+      if (best) { nextRake[ti] = best[1]; prevRake[best[1]] = ti; n++; }
+    }
+    if (location.search.includes('debug')) {
+      console.log('turnarounds linked:', n, 'of', arrs.length, 'trips');
+      // ?debug: how many trains separate() has to take off or hold at a time of day, with or without turnarounds
+      ext.dbgOverlap = (t, linked = true) => {
+        const nx = nextRake, pv = prevRake;
+        if (!linked) { nextRake = new Int32Array(trips.length).fill(-1); prevRake = nextRake; }
+        const raw = runningTrains(t), kept = separate(raw);
+        nextRake = nx; prevRake = pv;
+        const ks = new Set(kept.map((r) => r.key)), at = (r) => { const tp = tpls[trips[r.ti][4]]; return shapePoint(net.shapes[tp[3]], r.loc.km).map((v) => +v.toFixed(4)); };
+        return { raw: raw.length, dropped: raw.length - kept.length, held: kept.filter((r) => r.loc.held).length,
+          gone: raw.filter((r) => !ks.has(r.key)).map((r) => [trips[r.ti][0], r.loc.phase, ...at(r)]) };
+      };
+    }
+  }
+  // the followed rake reaches its terminus and becomes its next trip: keep following it
+  function handOver(key) {
+    const keep = follow, rb = relBearing;
+    selectTrain(key, false);
+    if (keep) { startFollow(); relBearing = rb; }
+  }
+
   /* ---------- boot ---------- */
   async function boot() {
     const ldPending = fetch(ext.asset('data/longdist.json')).then((r) => (r.ok ? r.json() : null)).catch(() => null);   // alongside the timetable
@@ -1209,6 +1341,7 @@
     net.lines.forEach((l) => { lineById[l.id] = l; visible.add(l.id); });
     tripStart = trips.map((tr) => tr[5]);
     tripEnd = trips.map((tr) => { const r = tpls[tr[4]][1]; return tr[5] + r[r.length - 1]; });
+    linkTurnarounds();
     stationTrips = net.stations.map(() => []);
     trips.forEach((tr, ti) => tpls[tr[4]][0].forEach((si, pos) => stationTrips[si].push([ti, pos])));
     buildLineList();

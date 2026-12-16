@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Bake road and rail bridges into data/bridges.json from the z12 OpenFreeMap tiles cached by build_sea.py (raw/sea).
+"""Bake road and rail bridges into data/bridges.json from OpenFreeMap tiles: the z12 tiles cached by build_sea.py
+(raw/sea) say where road bridges are, the z14 tiles around them (raw/roads, fetched as needed) give their exact lines.
 
 Every `transportation` line with brunnel=bridge is clipped to its tile, tile-edge pieces are stitched back into whole
 bridges, and each gets a width by class and a peak deck height by length (longer bridges stand higher, `layer` >= 2 adds
@@ -8,7 +9,7 @@ Metro viaducts (class transit) are left out: app.js already draws those.
 Rail bridges come from the OSM rail extract (raw/trackside/rail_overpass.json.gz) instead: the z12 tiles generalise
 rail geometry, which put the freight corridor's viaduct across Panvel station. A road bridge that crosses a railway at
 ground level records where (metres along it), so the page can give the trains underneath clearance.
-Output: [[kind (0 road, 1 rail), width m, peak height m, encoded polyline, [metres along where it crosses rail]], ...].
+Output: [[kind (0 road, 1 rail), width m (road: asphalt), peak height m, encoded polyline, [metres along where it crosses rail]], ...].
 
     python3 scripts/build_sea.py && python3 scripts/build_bridges.py
 """
@@ -22,6 +23,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.join(ROOT, 'raw', 'sea')
 OUT = os.path.join(ROOT, 'data', 'bridges.json')
 KX = 111320 * math.cos(math.radians(19.1)); KY = 110540
+# asphalt width by class, as app.js addRoadDetail draws roads (one-ways x0.8); the deck adds a 1.7 m pavement each side
+ROAD_W = {'motorway': 11, 'trunk': 10.5, 'primary': 9.5, 'secondary': 8, 'tertiary': 7, 'minor': 5.5, 'service': 3.6}
 WIDTH = {'motorway': 11, 'trunk': 10, 'primary': 9, 'secondary': 8, 'tertiary': 7, 'minor': 6, 'busway': 7, 'service': 5, 'rail': 5}
 GRADE = 0.05
 
@@ -78,22 +81,38 @@ def crossings(pts, grid):
     return sorted(set(out))
 
 
-def main():
-    rail_bridges, rail_grid = rail_lines()
-    parts = []                                    # (class, layer, [(lon, lat)])
-    for path in sorted(glob.glob(os.path.join(CACHE, f'{Z}_*.pbf'))):
-        tx, ty = map(int, os.path.basename(path)[:-4].split('_')[1:])
-        for props, extent, lines in rg.decode_lines(open(path, 'rb').read(), 'transportation'):
+def bridge_parts(tiles, to_lonlat):
+    """(class, layer, asphalt width m, [(lon, lat)]) for each road bridge line clipped to its tile."""
+    parts = []
+    for (tx, ty), data in tiles:
+        for props, extent, lines in rg.decode_lines(data, 'transportation'):
             cls = props.get('class')
             if props.get('brunnel') != 'bridge' or cls not in WIDTH or cls == 'rail':
                 continue
+            w = ROAD_W.get(cls, 5) * (0.8 if props.get('oneway') == 1 else 1)
             for line in lines:
                 for piece in rg.clip(line, 0, extent):
-                    parts.append((cls, int(props.get('layer') or 1), [lonlat(tx * extent + x, ty * extent + y, extent) for x, y in piece]))
+                    parts.append((cls, int(props.get('layer') or 1), w, [to_lonlat(tx * extent + x, ty * extent + y, extent) for x, y in piece]))
+    return parts
+
+
+def main():
+    rail_bridges, rail_grid = rail_lines()
+    # z12 tiles find where the road bridges are; their z14 tiles (the ones the page draws roads from, not generalised)
+    # give the geometry, so a deck lies exactly on its road
+    z12 = []
+    for path in sorted(glob.glob(os.path.join(CACHE, f'{Z}_*.pbf'))):
+        tx, ty = map(int, os.path.basename(path)[:-4].split('_')[1:])
+        z12.append(((tx, ty), open(path, 'rb').read()))
+    rough = bridge_parts(z12, lonlat)
+    need = rg.tiles_for([(a, b) for _, _, _, pts in rough for a, b in zip(pts, pts[1:])], pad=0)
+    print(len(rough), 'z12 bridge pieces ->', len(need), 'z14 tiles')
+    z14 = rg.fetch_tiles(need)
+    parts = bridge_parts(sorted(z14.items()), rg.lonlat)
     # stitch pieces that meet end to end at a tile edge (exactly two ends at the point, same class)
     key = lambda p: (round(p[0] * 1e6), round(p[1] * 1e6))
     ends = {}
-    for i, (c, l, pts) in enumerate(parts):
+    for i, (c, l, w, pts) in enumerate(parts):
         for e in (0, 1):
             ends.setdefault(key(pts[-e]), []).append((i, e))
     nxt = {}
@@ -114,7 +133,7 @@ def main():
         start, side = cur, e                     # side: the end we entered by; walk out the other end
         while True:
             used.add(cur)
-            seg = parts[cur][2]
+            seg = parts[cur][3]
             seg = seg if side == 0 else seg[::-1]
             pts += seg if not pts else seg[1:]
             layer = max(layer, parts[cur][1])
@@ -130,7 +149,7 @@ def main():
         peak = min(height(length, layer) * (0.8 if cls == 'rail' else 1), GRADE * length / 2)
         if peak < 0.8:
             continue
-        bridges.append([0, WIDTH[cls], round(peak, 1), encode(pts), round(length), crossings(pts, rail_grid)])
+        bridges.append([0, round(parts[i][2], 1), round(peak, 1), encode(pts), round(length), crossings(pts, rail_grid)])
     for layer, pts in rail_bridges:
         length = sum(metres(a, b) for a, b in zip(pts, pts[1:]))
         if length < 25:

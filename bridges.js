@@ -14,7 +14,11 @@
   // from MESH_Z the bridges near the view are drawn by the three.js layer (vehicles.js) as built: a smooth sloped deck,
   // parapet walls, a girder under an overhanging slab and round columns with a pier cap. Further out, map extrusions.
   const MESH_Z = 14.4, RADIUS = 2800, MSTEP = 4, LIFT = 2.6, TOP = 0.45, LIP = 0.7, WALL = [1.05, 0.9], WALL_T = 0.3;
-  const MCOL = { top: ['#d7d5de', '#a69e8f'], wall: ['#efeef3', '#c9c6cf'], girder: ['#b6b4bf', '#8f8c99'], pier: '#c3c5ca' };
+  const MCOL = { top: ['#d7d5de', '#a69e8f'], wall: ['#efeef3', '#c9c6cf'], girder: ['#b6b4bf', '#8f8c99'], pier: '#c3c5ca',
+    pave: '#d4d0dc', asphalt: '#7c7f88', paint: '#f4f4f6', ballast: '#b3aa98', rail: '#454a52' };
+  // the deck carries what runs on it, as app.js draws it on the ground: a road's asphalt (its width from the data) with a
+  // PAVE m pavement each side and white edge lines; a track's ballast bed and two rails at broad gauge (1.676 m)
+  const PAVE = 1.7, BALLAST = 2.2, GAUGE = 1.676 / 2;
 
   function decode(s) {
     const pts = []; let i = 0, lat = 0, lon = 0;
@@ -51,7 +55,7 @@
     grid = new Map(); segs = [];
     meshList = [];
     list.forEach(([kind, w, peak, enc, cross]) => {
-      const line = decode(enc), { pts, L } = resample(line, peak, cross || [], SLAB[kind]), hw = w / 2;
+      const line = decode(enc), { pts, L } = resample(line, peak, cross || [], SLAB[kind]), hw = kind ? w / 2 : w / 2 + PAVE, aw = w / 2;
       if (peak > 0.3) {
         const all = resample(line, peak, cross || [], SLAB[kind], MSTEP).pts, fine = [all[0]];
         // keep a point only where the deck turns, changes slope or a pier stands: straight level spans need few
@@ -65,7 +69,7 @@
         fine.push(all[all.length - 1]);
         let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
         for (const p of fine) { x0 = Math.min(x0, p.at[0]); x1 = Math.max(x1, p.at[0]); y0 = Math.min(y0, p.at[1]); y1 = Math.max(y1, p.at[1]); }
-        meshList.push({ pts: fine, hw, kind, box: [x0, y0, x1, y1] });
+        meshList.push({ pts: fine, hw, aw, kind, box: [x0, y0, x1, y1] });
       }
       // consecutive 6 m pieces at (nearly) one height become one curved slab: smooth ramps, few polygons on the level
       let run = null;
@@ -117,7 +121,7 @@
     for (const br of meshList) {
       const [x0, y0, x1, y1] = br.box;
       if (x1 < c.lng - rx || x0 > c.lng + rx || y1 < c.lat - ry || y0 > c.lat + ry) continue;
-      const P = br.pts, n = P.length, hw = br.hw, k = br.kind;
+      const P = br.pts, n = P.length, hw = br.hw, aw = br.aw, k = br.kind;
       // per point: scene x/z, sideways unit normal (averaged at joints so curves stay smooth), deck top height
       const X = [], Z = [], NX = [], NZ = [], T = [], G = [];
       for (let i = 0; i < n; i++) {
@@ -134,7 +138,15 @@
         const j = i + 1, ha = P[i].h, hb = P[j].h;
         if (ha < 0.2 && hb < 0.2) continue;
         const ta = T[i], tb = T[j];
-        quad(at(i, -hw, ta), at(j, -hw, tb), at(j, hw, tb), at(i, hw, ta), up, rgb.top[k]);      // deck surface
+        // deck surface in strips across, inner ones a little higher so they never flicker against the slab
+        const strip = (o1, o2, e, cl) => quad(at(i, o1, ta + e), at(j, o1, tb + e), at(j, o2, tb + e), at(i, o2, ta + e), up, cl);
+        if (k === 0) {
+          strip(-hw, -aw, 0, rgb.pave[0]); strip(aw, hw, 0, rgb.pave[0]); strip(-aw, aw, 0, rgb.asphalt[0]);
+          if (aw > 2.5) for (const sd of [1, -1]) strip(sd * (aw - 0.53), sd * (aw - 0.38), 0.02, rgb.paint[0]);
+        } else {
+          strip(-hw, hw, 0, rgb.top[k]); strip(-BALLAST, BALLAST, 0.02, rgb.ballast[0]);
+          for (const sd of [1, -1]) strip(sd * (GAUGE - 0.04), sd * (GAUGE + 0.04), 0.18, rgb.rail[0]);
+        }
         for (const sd of [1, -1]) {
           const sn = [NX[i] * sd, 0, NZ[i] * sd], o = sd * hw, oi = sd * (hw - WALL_T), og = sd * Math.max(0.6, hw - LIP);
           const wa = ha > 0.6 ? wall : 0, wb = hb > 0.6 ? wall : 0;
@@ -203,10 +215,12 @@
     }
     return best;
   };
+  let ready; MTL.bridgesReady = new Promise((r) => { ready = r; });   // app.js waits for it to cut rails under decks
   async function init(map) {
     let list;
-    try { list = await fetch(MTL.asset ? MTL.asset('data/bridges.json') : 'data/bridges.json').then((r) => r.json()); } catch (e) { return; }
+    try { list = await fetch(MTL.asset ? MTL.asset('data/bridges.json') : 'data/bridges.json').then((r) => r.json()); } catch (e) { ready(); return; }
     const data = build(list);
+    ready();
     map.addSource('bridges', { type: 'geojson', data });
     const meshOn = !!(MTL.v3d && !MTL.v3d.failed && window.THREE);
     if (meshOn) MTL.v3d.addStatic(meshes, (z) => z >= MESH_Z);
@@ -215,6 +229,9 @@
         'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], MINZ, 0, MINZ + 1, 1], 'fill-extrusion-vertical-gradient': true } });
     // the base map's motorway bridge line would run on the ground under the deck: keep it only where the deck is not drawn
     for (const id of ['highway_motorway_bridge_casing', 'highway_motorway_bridge_inner']) if (map.getLayer(id)) map.setLayerZoomRange(id, 6, MINZ);
+    // the same for every other road the base map draws: from zoom 13 its bridges are left to the decks
+    for (const id of ['highway_minor', 'highway_major_casing', 'highway_major_inner', 'highway_major_subtle', 'highway_motorway_subtle'])
+      if (map.getLayer(id)) map.setFilter(id, ['all', map.getFilter(id), ['any', ['<', ['zoom'], 13], ['!=', ['get', 'brunnel'], 'bridge']]]);
     MTL.bridgeCount = list.length;
   }
   MTL.layers.push({ id: 'bridges', init });

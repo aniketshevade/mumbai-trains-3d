@@ -1159,6 +1159,7 @@
       $('summary').textContent = 'Could not load the timetable. Reload the page to try again.';
       return;
     }
+    net.shapes.forEach((sh) => { if (sh.e) { sh.c = decodeP(sh.e, 1e6); delete sh.e; } });   // build.py ships them encoded
     await mergeLongDistance(ldPending);
     net.lines.forEach((l) => { lineById[l.id] = l; visible.add(l.id); });
     tripStart = trips.map((tr) => tr[5]);

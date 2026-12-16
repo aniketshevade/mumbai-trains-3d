@@ -194,6 +194,43 @@ class RailGraph:
                     for cy in range(int(min(ay, by) // self.CELL), int(max(ay, by) // self.CELL) + 1):
                         self.grid[(cx, cy)].append(e)
 
+        self.join_gaps()
+
+    def join_gaps(self, reach=4.0):
+        """OSM track pieces that end within reach metres of another track without sharing a node (a mapping gap) are
+        joined by a short edge, so a route does not stop there."""
+        deg = collections.Counter(n for e in self.edges for n in e[:2])
+        cells = collections.defaultdict(list)
+        for n, (x, y) in self.xy.items():
+            cells[(int(x // reach), int(y // reach))].append(n)
+        added = 0
+        for n, k in deg.items():
+            if k != 1:
+                continue
+            x, y = self.xy[n]
+            own = {m for e in self.adj[n] for m in self.edges[e][:2]}
+            best, bd = None, reach
+            for gx in range(int(x // reach) - 1, int(x // reach) + 2):
+                for gy in range(int(y // reach) - 1, int(y // reach) + 2):
+                    for m in cells.get((gx, gy), ()):
+                        if m in own:
+                            continue
+                        d = math.dist((x, y), self.xy[m])
+                        if 0 < d < bd:
+                            best, bd = m, d
+            if best is None:
+                continue
+            ref = self.edges[self.adj[n][0]]
+            e = len(self.edges)
+            self.edges.append((n, best, bd, ref[3], ref[4], ref[5], ref[6], 0))
+            self.adj[n].append(e); self.adj[best].append(e)
+            bx, by = self.xy[best]
+            for cx in range(int(min(x, bx) // self.CELL), int(max(x, bx) // self.CELL) + 1):
+                for cy in range(int(min(y, by) // self.CELL), int(max(y, by) // self.CELL) + 1):
+                    self.grid[(cx, cy)].append(e)
+            added += 1
+        print(f'rail graph: joined {added} OSM track gaps under {reach:.0f} m')
+
     def near_rail(self, x, y, r):
         cx, cy = int(x // self.CELL), int(y // self.CELL)
         for gx in (cx - 1, cx, cx + 1):
@@ -204,9 +241,62 @@ class RailGraph:
                         return True
         return False
 
-    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None, plat=None, stops_xy=(), want=()):
+    def link(self, a, b, limit=3000.0):
+        """Shortest track path a -> b (metres, honouring one-way tracks), or None beyond limit."""
+        dist, prev, pq = {a: 0.0}, {}, [(0.0, a)]
+        while pq:
+            d, u = heapq.heappop(pq)
+            if u == b:
+                p = [b]
+                while p[-1] != a:
+                    p.append(prev[p[-1]])
+                return p[::-1]
+            if d > dist[u] or d > limit:
+                continue
+            for e in self.adj[u]:
+                ed = self.edges[e]
+                v = ed[1] if ed[0] == u else ed[0]
+                w = ed[2] * (DIRW if ed[7] and (ed[7] == 1) != (u == ed[0]) else 1.0)
+                if d + w < dist.get(v, 1e18):
+                    dist[v], prev[v] = d + w, u
+                    heapq.heappush(pq, (d + w, v))
+        return None
+
+    def route_whole(self, pts, **kw):
+        """For a shape route() rejects: the same with a wider search; else as far along it as the track allows, joined to
+        the terminus by the shortest track path when that is short. Never a straight jump. Returns (lon, lat, km) or None."""
+        r = self.route(pts, wide=True, **kw)
+        if r is not None:
+            return r
+        end = pts[-1][2]
+        for cut in (0.5, 1.0, 1.5, 2.0, 3.0, 4.0):
+            seg = [p for p in pts if p[2] <= end - cut]
+            if len(seg) < 2:
+                break
+            r = self.route(seg, wide=True, **kw)
+            if r is None:
+                continue
+            last = self.last_path[-1]
+            tx, ty = xy(pts[-1][0], pts[-1][1])
+            best = None
+            for n in self.xy:
+                if abs(self.xy[n][0] - tx) < 80 and abs(self.xy[n][1] - ty) < 80:
+                    p = self.link(last, n, limit=1500 * cut + 500)
+                    if p and (best is None or len(p) < len(best)):
+                        best = p
+            out = list(r)
+            if best:
+                k = out[-1][2]
+                for u, v in zip(best, best[1:]):
+                    k += math.dist(self.xy[u], self.xy[v]) / 1000
+                    out.append((v[0], v[1], k))
+            print(f'    ends {cut} km short of the shape end' + (', joined to the terminus by track' if best else ''))
+            return out
+        return None
+
+    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None, plat=None, stops_xy=(), want=(), start=None, wide=False):
         if line:
-            corridor = 90.0                                 # wide enough to see every track of a 10-track approach
+            corridor = 220.0 if wide else 90.0               # wide enough to see every track of a 10-track approach
         """Path over real tracks that follows a shape [(lon, lat, km)], preferring tracks on the left of the
         corridor centre (Indian Railways run on the left). Returns [(lon, lat, km)] or None."""
         sxy = [xy(lon, lat) for lon, lat, _ in pts]
@@ -222,7 +312,9 @@ class RailGraph:
                         if d <= corridor and (e not in cand or d < cand[e][0]):
                             side = (bx - ax) * (my - ay) - (by - ay) * (mx - ax)
                             cand[e] = (d, d if side >= 0 else -d, i)
+        self.why = None
         if not cand:
+            self.why = 'no track near the shape'
             return None
         # local corridor centre per shape segment: median lateral offset of nearby main tracks
         # left/right is judged from the centre of the train's OWN line's tracks (not the whole bundle), so that e.g.
@@ -282,13 +374,18 @@ class RailGraph:
                     best, bd = n, d
             return best if bd < 120 else None
 
-        a, b = pick(*sxy[0]), pick(*sxy[-1])
+        a, b = (start if start in nodes else pick(*sxy[0])), pick(*sxy[-1])
+        # a wide retry may end on any track near the end point: the nearest node can be on a parallel line
+        ends = {n for n in nodes if math.dist(self.xy[n], sxy[-1]) < 80} if (start is not None or wide) else {b}
         if a is None or b is None:
+            self.why = 'no track at an end'
             return None
-        dist, prev, pq = {a: 0.0}, {}, [(0.0, a)]
+        srcs = {a} | ({n for n in nodes if math.dist(self.xy[n], sxy[0]) < 80} if (wide and start is None) else set())
+        dist, prev, pq = {n: 0.0 for n in srcs}, {}, [(0.0, n) for n in srcs]
         while pq:
             d, u = heapq.heappop(pq)
-            if u == b:
+            if u in ends:
+                b = u
                 break
             if d > dist[u]:
                 continue
@@ -310,9 +407,10 @@ class RailGraph:
                     dist[v], prev[v] = nd, u
                     heapq.heappush(pq, (nd, v))
         if b not in dist:
+            self.why = 'no connected path'
             return None
         path = [b]
-        while path[-1] != a:
+        while path[-1] in prev:
             path.append(prev[path[-1]])
         path.reverse()
         self.last_path = path
@@ -323,7 +421,8 @@ class RailGraph:
                 km += math.dist(self.xy[n], self.xy[path[j - 1]]) / 1000
             out.append((n[0], n[1], km))
         span = pts[-1][2] - pts[0][2]
-        if span > 0 and not (0.9 * span < km < 1.12 * span + 0.3):
+        if span > 0 and not (0.9 * span < km < (1.3 if wide else 1.12) * span + 0.3):
+            self.why = f'track path {km:.2f} km vs shape {span:.2f} km'
             return None
         return out
 
@@ -481,8 +580,8 @@ class Out:
     def shape(self, line, pts_lonlat_km, on_track=False):
         src = pts_lonlat_km if on_track else smooth(pts_lonlat_km)
         p = [(*xy(lon, lat), (lon, lat, km)) for lon, lat, km in src]
-        s = simplify(p, 1.2 if on_track else 2.5)
-        self.shapes.append({'c': [[round(q[2][0], 6), round(q[2][1], 6)] for q in s],
+        s = simplify(p, 0.3 if on_track else 2.5)          # on track: within 0.3 m, so rakes sit on their rails in curves
+        self.shapes.append({'e': encode([(q[2][0], q[2][1]) for q in s]),
                             'd': [round(q[2][2], 4) for q in s], 't': 1 if on_track else 0})
         self.shape_line.append(line)
         return len(self.shapes) - 1, [(q[0], q[1], q[2][2]) for q in s]
@@ -625,10 +724,15 @@ def suburban(o):
         sxy = [xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes_s]
         want = [(x, y, {shape_pf[sid][c].most_common(1)[0][0]} if shape_pf[sid][c] else set()) for (x, y), c in zip(sxy, codes_s)]
         routed = graph.route(shape_pts[sid], line=line, fast=fast, used=use_new, group=group, plat=plat, stops_xy=sxy, want=want)
-        if routed is not None:
+        piece = False
+        if routed is None:                                   # route it in pieces; only a piece with no track stays off
+            routed, piece = graph.route_whole(shape_pts[sid], line=line, fast=fast, used=use_new, group=group, plat=plat, stops_xy=sxy, want=want), True
+        if routed is not None and not piece:
             paths[sid] = (list(graph.last_path), [p[2] for p in routed])
             for a, b in zip(graph.last_path, graph.last_path[1:]):
                 use_new[(a, b)].add(group)
+        if routed is None:
+            print(f'  not on track: shape {sid} ({line}, {shape_pts[sid][-1][2] - shape_pts[sid][0][2]:.1f} km): {graph.why}')
         routed_n += routed is not None
         shape_idx[sid], disp_xy[sid] = o.shape(line, routed or shape_pts[sid], on_track=routed is not None)
     print(f'suburban: {routed_n}/{len(raw_shapes)} shapes put on real OSM tracks')
@@ -638,6 +742,13 @@ def suburban(o):
     wrong = sum(graph.edges[eix[(a, b)]][2] for nodes, _ in paths.values() for a, b in zip(nodes, nodes[1:])
                 if graph.edges[eix[(a, b)]][7] and (graph.edges[eix[(a, b)]][7] == 1) != (a == graph.edges[eix[(a, b)]][0])) / 1000
     print(f'suburban: {wrong:.1f} km of patterns run against a one-way track')
+    hops = []
+    for sid, (nodes, kms) in paths.items():
+        n = sum(1 for a_, b_ in zip(nodes, nodes[1:]) if not graph.edges[eix[(a_, b_)]][4]
+                and (a_ == nodes[0] or graph.edges[eix[(nodes[nodes.index(a_) - 1], a_)]][4]))
+        hops.append((n / max(1, kms[-1]) * 10, n, sid))
+    hops.sort(reverse=True)
+    print(f'suburban: track switches (entries onto non-running track) per 10 km, worst:', [(round(h, 1), n, sid[-22:]) for h, n, sid in hops[:6]])
     pf_ok = [0, 0]
     for sid, (nodes, _) in paths.items():
         for c in shape_stops[sid]:

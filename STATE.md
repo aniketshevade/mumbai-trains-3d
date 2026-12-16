@@ -32,6 +32,13 @@ Local commits after it: STATE.md notes only, not pushed.
 - Roads from z15.8 at real width by class: asphalt, pavement, edge lines, dashed centre (app.js addRoadDetail).
 - fps Dadar z16: desktop 60.2; 4x CPU 12.6 (live site 12.4). Phone 390x844 checked.
 
+## Done 2026-12-16 night (local, NOT pushed)
+- CSMT glitch: 6 shapes (4 Parel-bound CR, 2 Trans-Harbour) never got on track and drew smoothed GTFS lines across the
+  CSMT/Byculla/Thane throats. Now: OSM gaps <4 m joined; failed shapes retried with a 220 m corridor, multi-start and
+  any-track end (route_whole). 367/367 on track, 0 routes >3 m from a rail, 0 stretches >25 m off-parallel (gap.py check).
+- On-track shapes kept within 0.3 m of OSM (was 1.2 m): rakes sit on their rails in curves. Shapes ship polyline-encoded
+  ('e', decoded in app.js boot): network.json 2.9 MB -> 1.76 MB.
+
 ## Unverified
 - fps with 4x CPU throttle never measured (60 fps desktop only). Panvel WDFC deck overlaps name board. One bare "PF" label seen.
 

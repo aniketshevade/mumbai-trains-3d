@@ -51,7 +51,7 @@
         if (top < 0.25) continue;
         feats.push({ type: 'Feature', properties: { c: DECK[kind], b: Math.max(0, top - SLAB[kind]), h: top },
           geometry: { type: 'Polygon', coordinates: [[P(a, nx - ex, ny - ey), P(b, nx + ex, ny + ey), P(b, -nx + ex, -ny + ey), P(a, -nx - ex, -ny - ey), P(a, nx - ex, ny - ey)]] } });
-        segs.push({ a: a.at, b: b.at, ha: a.h, hb: b.h, hw: hw + 1, brg: Math.atan2(dx, dy) });
+        segs.push({ a: a.at, b: b.at, ha: a.h, hb: b.h, hw: hw + 1, brg: Math.atan2(dx, dy), kind });
         const si = segs.length - 1;
         for (let cx = Math.floor(Math.min(a.at[0], b.at[0]) * 2000); cx <= Math.floor(Math.max(a.at[0], b.at[0]) * 2000); cx++)
           for (let cy = Math.floor(Math.min(a.at[1], b.at[1]) * 2000); cy <= Math.floor(Math.max(a.at[1], b.at[1]) * 2000); cy++) {
@@ -67,8 +67,9 @@
     });
     return { type: 'FeatureCollection', features: feats };
   }
-  // deck height under a point for a vehicle with yaw (three.js: angle from east, counter-clockwise), or 0
-  MTL.deckH = (lon, lat, yaw) => {
+  // deck height under a point for a vehicle with yaw (three.js: angle from east, counter-clockwise) on a bridge of its own
+  // kind (0 road, 1 rail), or 0. A train never rides a road flyover crossing its tracks at a slant, nor a bus a rail bridge.
+  MTL.deckH = (lon, lat, yaw, kind) => {
     if (!grid) return 0;
     const g = grid.get(Math.floor(lon * 2000) * 100000 + Math.floor(lat * 2000));
     if (!g) return 0;
@@ -77,8 +78,8 @@
     for (const si of g) {
       const s = segs[si], ax = (s.a[0] - lon) * KX, ay = (s.a[1] - lat) * KY, dx = (s.b[0] - s.a[0]) * KX, dy = (s.b[1] - s.a[1]) * KY;
       const L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0, d = Math.hypot(ax + dx * t, ay + dy * t);
-      if (d > s.hw || d >= bd) continue;
-      if (Math.abs(Math.sin(brg - s.brg)) > 0.5) continue;                  // not heading along this bridge: underneath, crossing
+      if (d > s.hw || d >= bd || s.kind !== kind) continue;
+      if (Math.abs(Math.sin(brg - s.brg)) > 0.26) continue;                 // not heading along this bridge (within 15°): underneath, crossing
       bd = d; best = s.ha + (s.hb - s.ha) * t;
     }
     return best;

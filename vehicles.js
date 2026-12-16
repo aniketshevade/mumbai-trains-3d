@@ -97,10 +97,10 @@
   const gCache = new Map();
   const terrainOn = () => !!(map && map.getTerrain && map.getTerrain());
   const centre = () => (terrainOn() && map.transform ? map.transform.elevation || 0 : 0);   // MapLibre 4.7 internals
-  // `it`, when given, is a vehicle on the surface: a road or rail bridge under it (bridges.js, MTL.deckH, same heading)
-  // lifts it onto the deck
+  // `it`, when given, is a vehicle on the surface with k (0 road, 1 rail): a bridge of that kind under it heading the
+  // same way (bridges.js, MTL.deckH) lifts it onto the deck
   function ground(lon, lat, it) {                   // ground under a point, in the frame the layer draws in
-    const deck = it && !it.abs && !it.y && window.MTL.deckH ? window.MTL.deckH(lon, lat, it.yaw || 0) : 0;
+    const deck = it && it.k != null && !it.abs && !it.y && window.MTL.deckH ? window.MTL.deckH(lon, lat, it.yaw || 0, it.k) : 0;
     if (!terrainOn()) return deck;
     const k = `${Math.round(lon * 2e4)}|${Math.round(lat * 2e4)}`;
     let a = gCache.get(k);

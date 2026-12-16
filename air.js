@@ -569,6 +569,7 @@
     },
     label: (hit) => { const p = planes.get(hit.hex); return p ? `${p.cs || p.reg || p.hex.toUpperCase()} · ${statusOf(p, at(p, Date.now() / 1000 - LAG))}` : ''; },
     select: (hit, fly) => selectPlane(hit.hex, fly),
+    selected: (hit) => hit.hex === sel,
     clear() { sel = null; selApt = null; lastDraw = 0; },
   };
   MTL.layers.push(layer);

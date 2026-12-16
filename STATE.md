@@ -1,70 +1,53 @@
 # Mumbai Trains Live: state
-Updated 2026-12-15 20:15 IST
+Updated 2026-12-16 (afternoon)
 
 ## Goal
 Live 3D map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus, ferry and BOM/NMI aircraft from timetables and
-live feeds, on real tracks, roads and water, wearing the user's sheets, smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: ea4da47 (Pages built).
+live feeds, on real tracks, roads, water and bridges, wearing the user's sheets, smooth on phones.
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: f57320b (Pages built).
 
-## Done (verified in a CDP Chrome on localhost, pushed)
-- NMMT buses (croyla compat feed, one road line per stop pattern) with sheet liveries and a dark #584C4C disc under them.
-- BEST live buses never leave their route line (on-line plan prefix; glide along line < 400 m, straight < 60 m, else jump).
-- Airports from OSM (scripts/build_airports.py → data/airports.json): taxiways + letters, stands, 3D terminals; both
-  aerodromes levelled in the terrain via the flatdem:// protocol (BOM 11 m OSM ele, NMI 3 m DEM median).
-- Aircraft at real altitude; labels at their on-screen 3D spot; follow aims at the plane and caps zoom-in.
-- Follow: wheel/pinch zoom about the vehicle (jumpTo no longer cancels gestures); one-finger orbit ignores multi-touch.
-- Search: stations, bus stops (operators listed), airports. KDMT row "trips before 11:00 only". Monorail "suspended".
-- Ferries (ferry.js, scripts/build_ferries.py): 13 routes, headway-spaced; 3D card-box boats (5 types) from z12.5.
-- Bus shelters (card boxes) at stops from z16.5. GTA mode (gta.js). Terrain: hill shading always; 3D on desktop only.
-- Base buildings > 340 m drawn at 8 m (OSM typos). Data files fetched with ?v= (MTL.asset).
-- 4× CPU: Dadar z16.5 60 fps without 3D terrain, 24 with it; desktop unthrottled 58.7 with terrain.
+## Done this session (localhost only, NOT committed or pushed)
+- Clicks: GTA mode made stations/stops unclickable (fixed); hover popup no longer eats clicks; follow has on-map Stop
+  button, double-click exit, click-another-to-switch. Verified with CDP real mouse events (scratchpad inter2.mjs).
+- Trains: platform-aware routing + stops centred on OSM platforms (build.py Platforms); separate() removes overlaps
+  (7 sample times: 3–12 pairs before, 0–1 after); metro ±2 m by direction; bridge lift only by kind.
+- Rails/ballast/sleepers + 3D platforms (data/rails.json, data/platforms.json from build.py).
+- Buses: left-lane offset, queueing; shelters at kerb facing road; stop names z15, deduped.
+- Terrain knee + median. GTA VI look: green ground, lavender urban (scripts/build_urban.py → data/urban.json).
+- Checked: Kurla, Nerul, Dadar z16–17.8, zoomed-out z10.2, phone 390x844; 60 fps at Dadar z16 desktop.
 
-## Changed 2026-12-15 evening (uncommitted, not pushed, no stamp.py run)
-- Live BEST buses drawn only on a road: fix snapped to own route line (<150 m) else nearest bus line (<40 m) else hidden
-  (bus.js snapFix/snapAny; 31 of 1,538 hidden). Scheduled buses: 39.6 km of 26,849 km lines still straight hops (NMMT 13AC 826 m).
-- Sea levelled to 0 m in flatdem from data/sea.json (scripts/build_sea.py, OSM ocean polygons, z12): fixes terrain spikes in
-  the sea and on shore roads (Malabar Hill/Chowpatty checked). No bus line runs in the sea except on bridges (Atal Setu, Vashi).
-- GTA on by default (only an explicit switch-off is stored). Zoomed out: sand land until z10.5, green from z13; forests drawn from z6.
+## Not done (user asked, still open)
+1. Long-distance Indian Railways trains from timetable (no source chosen yet; datameet 2016 is stale; needs user OK on source).
+2. Airport schedules → parked aircraft at stands (BOM/NMI; Adani sites or AeroDataBox key; needs source decision).
+3. Load-time audit: data sizes network.json 2.9 MB, bus.json 2.0 MB, bus_stops 0.9 MB, urban 315 KB, rails 177 KB.
+4. Not looked at: Marine Lines close-up after bridge fix, 4x-CPU fps, terrain spikes area the user saw (unknown spot).
 
-## Changed 2026-12-16
-- RailRadar long-distance panel removed (app.js, index.html, style.css); no key handling left.
-- 3D bridges: bridges.js + data/bridges.json (scripts/build_bridges.py reads the z12 tiles cached in raw/sea by build_sea.py).
-  60 fps at Dadar z16 in a CDP Chrome (software GL, desktop). Not checked on a phone or with 4x CPU throttle.
-
-## Unverified
-- Live site not clicked through after ea4da47. Real-phone pinch (only in-page synthetic touch tested).
-- Underground Line 3 x-ray cars with terrain; sea surface near the Sea Link with Terrarium bathymetry.
-- fps after boats/shelters; ferries on phone layout; Mora jetty position (Nominatim matched a road).
-
-## Next
-1. User decision pending: parked/taxiing aircraft (no open feed hears BOM/NMI ground traffic; OpenSky times out on
-   the Vercel relay, airplanes.live/adsb.one 403). Options: estimate from heard landings to OSM stands, place from
-   flight schedules (needs a source), or a receiver near BOM feeding adsb.lol.
-2. Boats look flat from the side: real hull shapes in scripts/make_models.py if the user wants.
-3. Missing ferry jetties (Arnala, Navapur, Murbe, Karanja, Sassoon Dock); CSMT platform spreading; shrink glb models.
+## Limits (known, told to user)
+- Bridge heights estimated from length (no OSM clearance); chained flyovers look tall; non-bridge approach ramps stay
+  flat; a vehicle under a bridge heading the same way is lifted too. Only motorway bridge base lines are hidden.
+- ~40 km of 26,849 km timetable bus lines are straight hops (worst NMMT 13AC, 826 m at Belapur).
 
 ## Dead ends
-- urllib to maps.reclaim.city → 403. CDP synthetic touch (Input.*) does not reach a background window: use in-page
-  TouchEvent/PointerEvent. chrome-devtools MCP profile held by an older session's Chrome: run own Chrome on port 9333.
-- MapLibre 4.7 'within' does not filter polygons: airport buildings drawn +1 m on grown footprints instead.
-- queryTerrainElevation is relative to the screen-centre height, not sea level.
-- KDMT: both open feeds publish only 39–54 early-morning trips. Monorail suspended since 20 Sep 2025 (no restart before 2027).
+- urllib to maps.reclaim.city → 403. CDP synthetic touch does not reach a background window.
+- MapLibre 4.7 'within' does not filter polygons. queryTerrainElevation is relative to screen-centre height.
+- road_graph.lonlat assumes z14: z12 bakes use build_sea.lonlat. KDMT feeds: only early-morning trips. Monorail suspended.
+- Test Chrome caches index.html: disable cache over CDP (Network.setCacheDisabled).
 
 ## Open questions
-- Ground aircraft approach (above). Source of ferries.csv (credited as a compiled list). Keep DECISIONS.md public?
+- Source of ferries.csv. Keep DECISIONS.md public?
 
 ## Key files
-- app.js: trains, terrain + flatdem, follow camera, search, layers. vehicles.js: three.js layer, ground(), MTL.asset.
-- bus.js: buses, stops, shelters. air.js: aircraft, airports. ferry.js: ferries. gta.js: GTA mode.
-- scripts/: build.py, build_bus.py + road_graph.py, build_nmmt.py, build_airports.py, build_ferries.py,
-  make_models.py (rail/road/air/sea.glb), make_vehicle_textures.py (sheets → assets/vehicles), stamp.py.
-- raw/ (git-ignored): feeds, OSM extracts, raw/vehicle-sheets/*.png (user sheets). prompts/vehicle-sheets.md.
+- app.js: trains, terrain + flatdem (sea, airports), follow, search. vehicles.js: three.js layer, ground() + bridge lift.
+- bus.js (snapFix/snapAny), bridges.js (MTL.deckH), gta.js, air.js, ferry.js.
+- scripts/: build.py, build_bus.py + road_graph.py, build_nmmt.py, build_airports.py, build_ferries.py, build_sea.py,
+  build_bridges.py, make_models.py, make_vehicle_textures.py, stamp.py.
+- raw/ (git-ignored): feeds, OSM extracts, tiles (raw/roads, raw/sea), vehicle sheets.
 
 ## Commands
-- Dev: `python3 -m http.server 8820 --directory .` → http://localhost:8820/index.html?debug (window.__map/__air/__bus).
-- Data: `python3 scripts/build.py`; `python3 scripts/build_bus.py` then `python3 scripts/build_nmmt.py` (appends);
-  `python3 scripts/build_airports.py [--fetch]`; `python3 scripts/build_ferries.py`.
-- Assets: `python3 scripts/make_models.py`; `../bin/python3 scripts/make_vehicle_textures.py` (Pillow, ~45 s).
-- Test: own Chrome `--remote-debugging-port=9333 --user-data-dir=<scratch>` + a small CDP node script.
-- Deploy: `python3 scripts/stamp.py` → commit → `grep -rEn "rg_[0-9a-f]{20,}" . --exclude-dir=raw` (empty) → ask user →
-  `git push` → `gh api repos/aniketshevade/mumbai-trains-live/pages/builds/latest`.
+- Dev: `python3 -m http.server 8820 --directory .` → http://localhost:8820/index.html?debug (__map/__air/__bus).
+- Data: build.py; build_bus.py then build_nmmt.py; build_airports.py [--fetch]; build_ferries.py;
+  build_sea.py then build_bridges.py (all `python3 scripts/…`).
+- Test: own Chrome `--remote-debugging-port=9333 --user-data-dir=<scratch>` + small CDP node script.
+- Deploy: `python3 scripts/stamp.py` → commit (no Claude co-author) →
+  `grep -rEn "rg_[0-9a-f]{20,}" . --exclude-dir=raw` (empty) → `git push` →
+  `gh api repos/aniketshevade/mumbai-trains-live/pages/builds/latest`. Ask before pushing unless told to deploy.

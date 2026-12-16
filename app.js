@@ -163,6 +163,74 @@
     return out;
   }
 
+  // Metro shapes are one centre line for both directions: each train runs METRO_SIDE metres left of it (left-hand running),
+  // so opposite trains pass side by side instead of through each other.
+  const METRO_SIDE = 2.0;
+  function trackPoint(sh, km, dir, side) {
+    const p = shapePoint(sh, km);
+    if (!side) return p;
+    const a = shapePoint(sh, km - dir * 0.01), b = shapePoint(sh, km + dir * 0.01);
+    const dE = (b[0] - a[0]) * KX, dN = (b[1] - a[1]) * KY, L = Math.hypot(dE, dN) || 1;
+    return [p[0] - dN / L * side / KX, p[1] + dE / L * side / KY];
+  }
+  const dirOf = (tp) => (tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1);
+  const sideOf = (tr) => (lineById[tr[0]].mode === 'metro' ? METRO_SIDE : 0);
+  // The timetable alone lets two trains share one piece of track: at a terminus a departing train waits on the track an
+  // arriving one ends on, and a local can catch up with the one ahead. Each train is sampled every 20 m along its rake;
+  // where two rakes overlap, a train that has finished its run (or not yet started) is taken off, and a train running
+  // into the one ahead is held at a signal 30 m behind its tail. Positions only, never the timetable shown in the panel.
+  function separate(list) {
+    const S = 0.02, R = 2.5, cell = 12, grid = new Map(), info = new Map();
+    const sample = (r) => {
+      const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], dir = dirOf(tp), side = sideOf(tr);
+      const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000, pts = [];
+      for (let s = 0; s <= len + 1e-9; s += S) pts.push(trackPoint(sh, r.loc.km - dir * s, dir, side));
+      const h = pts[0], n = pts[1] || h, hd = [(h[0] - n[0]) * KX, (h[1] - n[1]) * KY], L = Math.hypot(hd[0], hd[1]) || 1;
+      return { r, pts, hd: [hd[0] / L, hd[1] / L], dir, sh, side, len };
+    };
+    const ck = (p) => `${Math.floor(p[0] * KX / cell)},${Math.floor(p[1] * KY / cell)}`;
+    for (const r of list) {
+      const x = sample(r); info.set(r.key, x);
+      x.pts.forEach((p) => { const k = ck(p); let g = grid.get(k); if (!g) grid.set(k, g = []); g.push(x); });
+    }
+    const touches = (x, pts) => {
+      for (const p of pts) {
+        const cx = Math.floor(p[0] * KX / cell), cy = Math.floor(p[1] * KY / cell);
+        for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) for (const o of grid.get(`${i},${j}`) || []) {
+          if (o === x || o.gone) continue;
+          if (Math.abs(o.hd[0] * x.hd[0] + o.hd[1] * x.hd[1]) < 0.85) continue;          // crossing, not sharing a track
+          for (const q of o.pts) if (Math.hypot((q[0] - p[0]) * KX, (q[1] - p[1]) * KY) < R) return o;
+        }
+      }
+      return null;
+    };
+    const idle = (x) => x.r.loc.phase === 'end' || x.r.loc.phase === 'wait';
+    for (const x of info.values()) {
+      if (x.gone) continue;
+      const o = touches(x, x.pts); if (!o) continue;
+      if (idle(x) || idle(o)) {                                   // a terminus: the idle one makes way
+        let drop = idle(x) && idle(o) ? (x.r.loc.phase === 'end' ? x : o.r.loc.phase === 'end' ? o : x) : idle(x) ? x : o;
+        if (drop.r.key === selTrain) drop = drop === x ? o : x;  // never take away the train someone is looking at
+        drop.gone = true; continue;
+      }
+      if (o.hd[0] * x.hd[0] + o.hd[1] * x.hd[1] < 0) continue;  // head-on on a shared track: nothing sensible to do here
+      // the follower is the one whose head lies behind the other's head along its heading
+      const ahead = (a, b) => (b.pts[0][0] - a.pts[0][0]) * KX * a.hd[0] + (b.pts[0][1] - a.pts[0][1]) * KY * a.hd[1];
+      const f = ahead(x, o) > 0 ? x : o, lead = f === x ? o : x;
+      const d = net.shapes[tpls[trips[f.r.ti][4]][3]].d;
+      let km = f.r.loc.km;
+      for (let step = 0; step < 100; step++) {
+        km -= f.dir * S;
+        const pts = []; for (let s = 0; s <= f.len + 1e-9; s += S * 2) pts.push(trackPoint(f.sh, km - f.dir * s, f.dir, f.side));
+        if (km <= d[0] || km >= d[d.length - 1]) { f.gone = true; break; }
+        let clear = true;
+        for (const p of pts) { for (const q of lead.pts) if (Math.hypot((q[0] - p[0]) * KX, (q[1] - p[1]) * KY) < R) { clear = false; break; } if (!clear) break; }
+        if (clear) { f.r.loc = { ...f.r.loc, km: km - f.dir * 0.03, held: true }; break; }
+      }
+    }
+    return list.filter((r) => !info.get(r.key).gone);
+  }
+
   /* ---------- trains in 3D ---------- */
   // Each train becomes a row of instanced cars on its track. Zoomed out a train keeps a readable size: cars widen and
   // a rake is drawn as fewer, longer units; from zoom 15.3 every car is drawn, at true size from about zoom 17.
@@ -175,7 +243,7 @@
     const lenPx = 16 + 10 * zf, widthPx = 5 + 7 * Math.pow(zf, 1.6);
     for (const r of list) {
       const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], line = lineById[tr[0]];
-      const head = shapePoint(sh, r.loc.km);
+      const side = sideOf(tr), head = trackPoint(sh, r.loc.km, dirOf(tp), side);
       const key = r.key;
       if (bounds && !bounds.contains(head)) continue;
       const hf = { type: 'Feature', properties: { key, color: line.color, label: labelOf(tr) }, geometry: { type: 'Point', coordinates: head } };
@@ -192,11 +260,11 @@
       const metro = line.mode === 'metro', parts = lod === 'hi' && units === cars && !under;
       for (let c = 0; c < units; c++) {
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
-        const pf = shapePoint(sh, k1), pb = shapePoint(sh, k0);
+        const pf = trackPoint(sh, k1, dir, side), pb = trackPoint(sh, k0, dir, side);
         const dE = (pf[0] - pb[0]) * KX, dN = (pf[1] - pb[1]) * KY, L = Math.hypot(dE, dN) || 1;
         const rear = c === units - 1 && c !== 0;
         const it = { v: `${type}:${c === 0 || rear ? 'cab' : 'mid'}:${lod}${under ? ':u' : ''}`, lon: (pf[0] + pb[0]) / 2, lat: (pf[1] + pb[1]) / 2,
-          y, yaw: Math.atan2(dN, dE) + (rear ? Math.PI : 0), sx: L / modelLen, sy: k, sz: k, sh: under ? 0 : 0.3, ref: key };
+          y, yaw: Math.atan2(dN, dE) + (rear ? Math.PI : 0), sx: L / modelLen, sy: k, sz: k, sh: under ? 0 : 0.3, ref: key, k: 1 };
         cars3d.push(it);
         if (parts && c % 3 === 1) cars3d.push({ ...it, v: metro ? 'part:panto_metro' : 'part:panto', sh: 0, ref: null });
         if (parts && (metro || type === 'ac')) cars3d.push({ ...it, v: metro ? 'part:roof_ac_metro' : 'part:roof_ac', sh: 0, ref: null });
@@ -265,7 +333,7 @@
 
   function draw() {
     const t = nowSec();
-    running = runningTrains(t);
+    running = separate(runningTrains(t));
     const z = map.getZoom();
     const b = z >= 12.4 ? map.getBounds() : null;
     if (b) b.extend([b.getWest() - 0.02, b.getSouth() - 0.02]).extend([b.getEast() + 0.02, b.getNorth() + 0.02]);
@@ -292,7 +360,7 @@
     const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
     const a = shapePoint(sh, r.loc.km - dir * 0.05), b = shapePoint(sh, r.loc.km + dir * 0.01);
     const tb = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI;
-    return { center: shapePoint(sh, r.loc.km), trackBearing: tb };   // the engine (front cab) is the follow point
+    return { center: trackPoint(sh, r.loc.km, dir, sideOf(trips[r.ti])), trackBearing: tb };   // the engine (front cab) is the follow point
   }
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
   function chase(r, ease) { chaseTo(chaseView(r), ease); }
@@ -334,6 +402,7 @@
     map.scrollZoom.disable(); map.scrollZoom.enable(opt);
     map.touchZoomRotate.disable(); map.touchZoomRotate.enable(opt);
     if (on) map.dragPan.disable(); else map.dragPan.enable();
+    if (on) map.doubleClickZoom.disable(); else map.doubleClickZoom.enable();   // double-click leaves the follow instead
   }
   // a train that has not left yet: circle its origin station until it appears
   function holdAtOrigin(ease) {
@@ -352,19 +421,30 @@
   }
   // buses and aircraft: their module hands over a getter for { center, trackBearing, zoom } and its button
   let followGet = null, followBtn = null;
+  // the panel's follow button reads "Stop following" while it is on; a second exit sits on the map itself, since phones
+  // fold the panel away while following
+  function followUI(btn, on) {
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', String(on));
+    const label = [...btn.childNodes].find((n) => n.nodeType === 3 && n.textContent.trim());
+    if (label) {
+      if (!btn.dataset.label) btn.dataset.label = label.textContent.trim();
+      label.textContent = on ? ' Stop following ' : ` ${btn.dataset.label} `;
+    }
+    if (btn.nextElementSibling?.classList.contains('follow-hint')) btn.nextElementSibling.hidden = !on;
+    $('unfollow').hidden = !on;
+  }
   function startFollowExt(get, btn) {
     stopFollow(false);
     const t = get(); if (!t) return;
     follow = true; followGet = get; followBtn = btn; camBearing = null; relBearing = 38;
-    btn.setAttribute('aria-pressed', 'true');
-    if (btn.nextElementSibling?.classList.contains('follow-hint')) btn.nextElementSibling.hidden = false;
+    followUI(btn, true);
     followGestures(true); setSheet(false);
     chaseTo(t, true);
   }
   function startFollow() {
     follow = true; camBearing = null; relBearing = 38; followBtn = $('follow');
-    $('follow').setAttribute('aria-pressed', 'true');
-    $('follow-hint').hidden = false;
+    followUI($('follow'), true);
     followGestures(true);                               // dragging now orbits instead of moving the map away
     setSheet(false);                                    // phones: give the follow view the whole screen
     const r = running.find((x) => x.key === selTrain);
@@ -373,8 +453,9 @@
   function stopFollow(resetView) {
     if (!follow) return;
     follow = false; followGet = null;
-    for (const b of [$('follow'), followBtn]) if (b) b.setAttribute('aria-pressed', 'false');
+    for (const b of [$('follow'), followBtn]) followUI(b, false);
     document.querySelectorAll('.follow-hint').forEach((h) => { h.hidden = true; });
+    $('unfollow').hidden = true;
     followBtn = null;
     followGestures(false);
     if (resetView) map.easeTo({ pitch: 45, bearing: -8, zoom: Math.min(map.getZoom(), 16), duration: reduceMotion ? 0 : 600 });
@@ -546,9 +627,10 @@
 
   /* station view */
   function selectStation(si, fly = true) {
+    stopFollow(false);                 // (setting follow = false here left dragging and double-click switched off)
     setSheet(true);
     clearExt();
-    selStation = si; selTrain = null; follow = false;
+    selStation = si; selTrain = null;
     map.setFilter('sel-halo', ['==', ['get', 'key'], '']);
     const s = net.stations[si];
     $('s-title').textContent = s.name;
@@ -664,7 +746,7 @@
       const key = `${sh.c[0]}|${sh.c[sh.c.length - 1]}|${sh.c.length}`;
       if (seen.has(key)) return;
       seen.add(key);
-      feats.push({ type: 'Feature', properties: { c: mix(l.color, '#d5d7da', 0.62), b: y - 1.4, h: y - 0.05 }, geometry: { type: 'Polygon', coordinates: [ribbon(sh.c, 2.8)] } });
+      feats.push({ type: 'Feature', properties: { c: mix(l.color, '#d5d7da', 0.62), b: y - 1.4, h: y - 0.05 }, geometry: { type: 'Polygon', coordinates: [ribbon(sh.c, 4.4)] } });
       for (let km = 0.016; km < sh.d[sh.d.length - 1]; km += 0.032) {
         const [lon, lat] = shapePoint(sh, km), dx = 0.9 / KX, dy = 0.9 / KY;
         feats.push({ type: 'Feature', properties: { c: '#c2c5c9', b: 0, h: y - 1.4 },
@@ -688,6 +770,51 @@
     g.fillStyle = '#111214'; rr(0, 0, w, h, 7);
     g.fillStyle = '#ffd100'; rr(3, 3, w - 6, h - 6, 5);
     return { width: w, height: h, data: new Uint8Array(g.getImageData(0, 0, w, h).data.buffer) };
+  }
+
+  // Close up, the real track: ballast, sleepers and the two rails of every OSM running line and siding the trains are
+  // routed on (data/rails.json), and each platform (data/platforms.json, OSM) as a 0.9 m slab with a yellow edge.
+  // Widths are metres: at zoom z one metre is 2^z / 73,950 pixels here (latitude 19.1).
+  const metres = (m, floor = 0) => ['interpolate', ['exponential', 2], ['zoom'], 13, Math.max(floor, m * 0.1108), 22, m * 56.72];
+  function decodeP(s, f) {
+    const pts = []; let i = 0, la = 0, lo = 0;
+    while (i < s.length) {
+      for (let k = 0; k < 2; k++) {
+        let r = 0, sh = 0, b;
+        do { b = s.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20);
+        const d = r & 1 ? ~(r >> 1) : r >> 1;
+        if (k === 0) la += d; else lo += d;
+      }
+      pts.push([lo / f, la / f]);
+    }
+    return pts;
+  }
+  function addTrackDetail(before) {
+    const empty = { type: 'FeatureCollection', features: [] }, RZ = 15;
+    map.addSource('rails', { type: 'geojson', data: empty, tolerance: 0.2 });
+    map.addSource('platforms', { type: 'geojson', data: empty, tolerance: 0.2 });
+    map.addLayer({ id: 'rail-ballast', type: 'line', source: 'rails', minzoom: RZ, layout: { 'line-join': 'round', 'line-cap': 'butt' },
+      paint: { 'line-color': '#b3aa98', 'line-width': metres(4.4, 1.2), 'line-opacity': ['interpolate', ['linear'], ['zoom'], RZ, 0, RZ + 0.6, 1] } }, before);
+    map.addLayer({ id: 'rail-sleepers', type: 'line', source: 'rails', minzoom: 17.5, layout: { 'line-join': 'round', 'line-cap': 'butt' },
+      paint: { 'line-color': '#8d877c', 'line-width': metres(2.75), 'line-dasharray': [0.1, 0.13],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 17.5, 0, 18.3, 1] } }, before);
+    map.addLayer({ id: 'rail-rails', type: 'line', source: 'rails', minzoom: RZ, layout: { 'line-join': 'round', 'line-cap': 'butt' },
+      paint: { 'line-color': ['case', ['==', ['get', 's'], 1], '#6d7178', '#454a52'], 'line-gap-width': metres(1.676),
+        'line-width': ['interpolate', ['exponential', 2], ['zoom'], RZ, 0.6, 18, 1, 20, 2.2, 22, 7],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], RZ, 0, RZ + 0.6, 1] } }, before);
+    map.addLayer({ id: 'platforms-3d', type: 'fill-extrusion', source: 'platforms', minzoom: 14,
+      paint: { 'fill-extrusion-color': '#e2dccd', 'fill-extrusion-height': 0.9, 'fill-extrusion-base': 0, 'fill-extrusion-vertical-gradient': false,
+        'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 14, 0, 14.8, 1] } }, before);
+    map.addLayer({ id: 'platform-edge', type: 'line', source: 'platforms', minzoom: 15.5, layout: { 'line-join': 'round' },
+      paint: { 'line-color': '#ffd100', 'line-width': metres(0.6, 0.8) } }, before);
+    // the base map's own rail lines would show under ours, slightly off: keep them only while ours are not drawn
+    for (const id of ['railway', 'railway_dashline', 'railway_service', 'railway_service_dashline']) if (map.getLayer(id)) map.setLayerZoomRange(id, map.getLayer(id).minzoom || 0, RZ + 0.6);
+    Promise.all(['data/rails.json', 'data/platforms.json'].map((u) => fetch(ext.asset(u)).then((r) => r.json()))).then(([rails, plats]) => {
+      map.getSource('rails').setData({ type: 'FeatureCollection', features: rails.map(([s, enc]) => ({ type: 'Feature', properties: { s },
+        geometry: { type: 'LineString', coordinates: decodeP(enc, 1e6) } })) });
+      map.getSource('platforms').setData({ type: 'FeatureCollection', features: plats.map((enc) => ({ type: 'Feature', properties: {},
+        geometry: { type: 'Polygon', coordinates: [decodeP(enc, 1e6)] } })) });
+    }).catch((err) => console.warn('track detail unavailable:', err));
   }
 
   function setupMap() {
@@ -725,18 +852,43 @@
       const all = rs.flat();
       return { rs, bb: [Math.min(...all.map((p) => p[0])), Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[0])), Math.max(...all.map((p) => p[1]))] };
     })).catch(() => []);
+    // Only the hills stand up. The survey (SRTM) reads buildings, trees and noise as ground, so the flat city rose in odd
+    // humps and spikes: each tile gets a 3x3 median (single-pixel spikes go) and heights pass through a knee, nothing
+    // under 12 m, a soft ramp to 32 m, then the real slope 22 m lower (Malabar Hill ~28 m, the national park's ridges
+    // ~400 m). The sea and airports are then levelled as before. Both terrain sources share one processed tile.
+    const knee = (h) => (h <= 12 ? 0 : h < 32 ? (h - 12) * (h - 12) / 40 : h - 22);
+    const demCache = new Map();
     maplibregl.addProtocol('flatdem', async (params, abort) => {
-      const buf = await (await fetch(params.url.replace('flatdem://', 'https://'), { signal: abort.signal })).arrayBuffer();
-      const [z, x, y] = params.url.match(/(\d+)\/(\d+)\/(\d+)\.png$/).slice(1).map(Number), n = 2 ** z;
+      if (!demCache.has(params.url)) {
+        if (demCache.size > 300) demCache.delete(demCache.keys().next().value);
+        const job = flatTile(params.url); demCache.set(params.url, job);
+        job.catch(() => demCache.delete(params.url));
+      }
+      return { data: (await demCache.get(params.url)).slice(0) };
+    });
+    async function flatTile(url) {
+      const buf = await (await fetch(url.replace('flatdem://', 'https://'))).arrayBuffer();
+      const [z, x, y] = url.match(/(\d+)\/(\d+)\/(\d+)\.png$/).slice(1).map(Number), n = 2 ** z;
       const lon = (px) => px / n * 360 - 180, lat = (py) => Math.atan(Math.sinh(Math.PI * (1 - 2 * py / n))) * 180 / Math.PI;
       const tb = [lon(x), lat(y + 1), lon(x + 1), lat(y)];
       const meets = (f) => f.bb[0] < tb[2] && f.bb[2] > tb[0] && f.bb[1] < tb[3] && f.bb[3] > tb[1];
       const hit = (await flats).filter(meets), wet = (await sea).filter(meets);
-      if (!(hit.length || wet.length) || typeof OffscreenCanvas === 'undefined') return { data: buf };
-      const bmp = await createImageBitmap(new Blob([buf])), W = bmp.width, H = bmp.height, cv = new OffscreenCanvas(W, H), g = cv.getContext('2d');
+      if (typeof OffscreenCanvas === 'undefined') return buf;
+      const bmp = await createImageBitmap(new Blob([buf]), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
+      const W = bmp.width, H = bmp.height, cv = new OffscreenCanvas(W, H), g = cv.getContext('2d', { willReadFrequently: true });
       g.drawImage(bmp, 0, 0);
       const img = g.getImageData(0, 0, W, H), px = img.data;
       const put = (k, e) => { const v = e + 32768; px[k] = Math.floor(v / 256); px[k + 1] = Math.floor(v) % 256; px[k + 2] = Math.round((v % 1) * 256); };  // Terrarium: R*256 + G + B/256 - 32768
+      const h0 = new Float32Array(W * H);
+      for (let k = 0; k < W * H; k++) h0[k] = px[k * 4] * 256 + px[k * 4 + 1] + px[k * 4 + 2] / 256 - 32768;
+      const win = new Float32Array(9);
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+        let c = 0;
+        for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++)
+          win[c++] = h0[Math.min(H - 1, Math.max(0, j + dj)) * W + Math.min(W - 1, Math.max(0, i + di))];
+        win.sort();
+        put((j * W + i) * 4, knee(win[4]));
+      }
       if (wet.length) {                                                 // sea mask: draw the polygons, keep pixels more than half covered
         const mc = new OffscreenCanvas(W, H), m = mc.getContext('2d');
         m.fillStyle = '#000';
@@ -757,13 +909,13 @@
           const lo = lon(x + (i + 0.5) / W);
           for (const f of hit) {
             if (lo < f.bb[0] || lo > f.bb[2] || la < f.bb[1] || la > f.bb[3] || !inPoly(lo, la, f.r)) continue;
-            put((j * W + i) * 4, f.e); break;
+            put((j * W + i) * 4, knee(f.e)); break;
           }
         }
       }
       g.putImageData(img, 0, 0);
-      return { data: await (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer() };
-    });
+      return (await cv.convertToBlob({ type: 'image/png' })).arrayBuffer();
+    }
     map = new maplibregl.Map({
       container: 'map', style: 'https://tiles.openfreemap.org/styles/positron',
       center: mobile ? [72.93, 19.08] : [72.93, 19.1], zoom: mobile ? 9.6 : 10.3, pitch: mobile ? 30 : 45, bearing: -8,
@@ -772,7 +924,11 @@
       antialias: true,
       attributionControl: { compact: true, customAttribution: 'Timetables: TracksideTransport (rail), reclaim.city (metro, buses) · Live: reclaim.city (BEST), OpenSky, adsb.lol, adsb.fi' },
     });
-    if (new URLSearchParams(location.search).has('debug')) window.__map = map;
+    if (new URLSearchParams(location.search).has('debug')) {
+      window.__map = map;
+      window.__app = { get running() { return running; }, get net() { return net; }, get trips() { return trips; }, get tpls() { return tpls; },
+        shapePoint, carsOf, lineById, CAR_M, KX, KY, runningTrains, separate, trackPoint, dirOf, sideOf, get follow() { return follow; } };
+    }
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY,
       startFollowExt, stopFollow, following: () => follow });
@@ -801,20 +957,11 @@
             'fill-extrusion-base': ['let', 'b', ['coalesce', ['get', 'render_min_height'], 0], ['case', ['>', ['var', 'b'], 340], 0, ['var', 'b']]] } }, firstSymbol);
       }
       if (map.getSource('openmaptiles')) {
-        // the station's own footprint: railway land tinted, platforms in name-board yellow
+        // the station's own footprint: railway land tinted
         map.addLayer({ id: 'rail-land', type: 'fill', source: 'openmaptiles', 'source-layer': 'landuse', minzoom: 12.5,
           filter: ['==', ['get', 'class'], 'railway'], paint: { 'fill-color': '#ffd100', 'fill-opacity': 0.12 } }, firstSymbol);
-        const plat = ['==', ['get', 'subclass'], 'platform'];
-        map.addLayer({ id: 'platform-areas', type: 'fill', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14,
-          filter: ['all', plat, ['==', ['geometry-type'], 'Polygon']],
-          paint: { 'fill-color': '#ffd100', 'fill-opacity': 0.9, 'fill-outline-color': '#111214' } }, firstSymbol);
-        map.addLayer({ id: 'platform-lines-casing', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14,
-          filter: ['all', plat, ['==', ['geometry-type'], 'LineString']], layout: { 'line-cap': 'butt' },
-          paint: { 'line-color': '#111214', 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 14, 3, 18, 22, 20, 80] } }, firstSymbol);
-        map.addLayer({ id: 'platform-lines', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14,
-          filter: ['all', plat, ['==', ['geometry-type'], 'LineString']], layout: { 'line-cap': 'butt' },
-          paint: { 'line-color': '#ffd100', 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 14, 2, 18, 19, 20, 74] } }, firstSymbol);
       }
+      addTrackDetail(firstSymbol);
       map.addSource('tracks', { type: 'geojson', data: trackGeoJSON() });
       const w = (rail, metro) => ['interpolate', ['linear'], ['zoom'], 9, ['case', ['get', 'metro'], metro[0], rail[0]], 14, ['case', ['get', 'metro'], metro[1], rail[1]], 17, ['case', ['get', 'metro'], metro[2], rail[2]]];
       map.addLayer({ id: 'track-casing', type: 'line', source: 'tracks', filter: ['==', ['get', 'running'], true],
@@ -822,7 +969,7 @@
         paint: { 'line-color': '#ffffff', 'line-width': w([3.2, 5.5, 5], [2.6, 4.5, 4.5]), 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, ['case', ['get', 'under'], 0, 1], 15, 0] } }, firstSymbol);
       map.addLayer({ id: 'track', type: 'line', source: 'tracks', layout: { 'line-join': 'round', 'line-cap': 'round' },
         paint: { 'line-color': ['get', 'color'], 'line-width': w([1.6, 3.2, 2.4], [1.3, 2.6, 2.2]),
-          'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, ['case', ['get', 'under'], 0.5, 1], 14.6, ['case', ['get', 'elev'], 0, ['get', 'under'], 0, 0.7], 15.5, ['case', ['get', 'elev'], 0, ['get', 'under'], 0, 0.45]] } }, firstSymbol);
+          'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, ['case', ['get', 'under'], 0.5, 1], 14.6, ['case', ['get', 'elev'], 0, ['get', 'under'], 0, 0.7], 15.5, ['case', ['get', 'elev'], 0, ['get', 'under'], 0, 0.45], 16.3, 0] } }, firstSymbol);
       map.addLayer({ id: 'track-tunnel', type: 'line', source: 'tracks', minzoom: 13.5, filter: ['all', ['get', 'under'], ['==', ['get', 'running'], true]],
         paint: { 'line-color': ['get', 'color'], 'line-width': ['interpolate', ['linear'], ['zoom'], 13.5, 1.5, 17, 3], 'line-opacity': ['interpolate', ['linear'], ['zoom'], 13.5, 0, 14.6, 0.75],
           'line-dasharray': [1.2, 1.4] } }, firstSymbol);
@@ -885,31 +1032,50 @@
         const pa = map.project(a.geometry.coordinates), pb = map.project(b.geometry.coordinates);
         return Math.hypot(pa.x - pt.x, pa.y - pt.y) - Math.hypot(pb.x - pt.x, pb.y - pt.y);
       })[0];
+      // a click right on a station's icon or name board opens the station, even with trains standing at it
+      const onStation = map.queryRenderedFeatures([[pt.x - 4, pt.y - 4], [pt.x + 4, pt.y + 4]], { layers: ['gta-stations', 'station-labels'].filter((id) => map.getLayer(id)) });
+      if (onStation.length) return { station: onStation[0] };
       const car = V && V.ready && map.getZoom() >= SOLID_Z ? V.pick(pt, 'train', 24) : null;
       if (car && headByKey.has(car.ref)) return { train: headByKey.get(car.ref) };
       const tr = map.queryRenderedFeatures(box, { layers: ['train-hit'] });
       if (tr.length) return { train: near(tr) };
       const tryExt = (late) => { for (const L of ext.layers) { if (!L.pick || !!L.late !== late) continue; const h = L.pick(pt); if (h) return { ext: L, hit: h }; } return null; };
       const early = tryExt(false); if (early) return early;
-      const st = map.queryRenderedFeatures(box, { layers: ['stations'] });
+      // GTA mode hides the dots and shows tile icons instead: either one can be clicked
+      const st = map.queryRenderedFeatures(box, { layers: ['stations', 'gta-stations', 'station-labels'].filter((id) => map.getLayer(id)) });
       if (st.length) return { station: near(st) };
       return tryExt(true) || {};
     };
+    // While following, clicking another vehicle or stop shows it (and ends the follow); clicking the followed vehicle or
+    // empty ground changes nothing; a double-click anywhere leaves the follow.
+    const isFollowed = (p) => (p.train && p.train.properties.key === selTrain) || (p.ext && p.ext.selected && p.ext.selected(p.hit));
     map.on('click', (e) => {
-      const p = pick(e.point);
+      let p;
+      try { p = pick(e.point); } catch (err) { console.warn('pick:', err); return; }
+      if (follow && (isFollowed(p) || !(p.train || p.station || p.ext))) return;
       if (p.train) selectTrain(p.train.properties.key, false);
       else if (p.station) selectStation(p.station.properties.si, false);
       else if (p.ext) { stopFollow(false); selTrain = null; selStation = null; map.setFilter('sel-halo', ['==', ['get', 'key'], '']); clearExt(); p.ext.select(p.hit, false); }
     });
+    map.on('dblclick', () => { if (follow) stopFollow(true); });
+    // hover: at most one pick per frame, on the latest pointer position (picking walks every car on screen)
+    let hoverAt = null;
     map.on('mousemove', (e) => {
       if (!canHover) return;
-      const p = pick(e.point);
-      map.getCanvas().style.cursor = p.train || p.station || p.ext ? 'pointer' : '';
-      if (p.train) hoverPopup.setLngLat(p.train.geometry.coordinates).setText(p.train.properties.label).addTo(map);
-      else if (p.station) hoverPopup.setLngLat(p.station.geometry.coordinates).setText(p.station.properties.name).addTo(map);
-      else if (p.ext) hoverPopup.setLngLat(p.hit.at).setText(p.ext.label(p.hit)).addTo(map);
-      else hoverPopup.remove();
+      if (!hoverAt) requestAnimationFrame(() => {
+        const pt = hoverAt; hoverAt = null;
+        let p = {};
+        try { p = pick(pt); } catch (err) { /* a layer mid-update: try again on the next move */ }
+        map.getCanvas().style.cursor = p.train || p.station || p.ext ? 'pointer' : '';
+        if (p.train) hoverPopup.setLngLat(p.train.geometry.coordinates).setText(p.train.properties.label).addTo(map);
+        else if (p.station) hoverPopup.setLngLat(p.station.geometry.coordinates).setText(p.station.properties.name).addTo(map);
+        else if (p.ext) hoverPopup.setLngLat(p.hit.at).setText(p.ext.label(p.hit)).addTo(map);
+        else hoverPopup.remove();
+      });
+      hoverAt = e.point;
     });
+    map.getCanvas().addEventListener('mouseleave', () => hoverPopup.remove());
+    $('unfollow').addEventListener('click', () => stopFollow(true));
     setupOrbit();
   }
 

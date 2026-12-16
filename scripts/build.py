@@ -164,6 +164,8 @@ class RailGraph:
         data = json.load(gzip.open(os.path.join(RAW, 'rail_overpass.json.gz')))
         self.xy, self.edges, self.adj = {}, [], collections.defaultdict(list)
         self.grid = collections.defaultdict(list)
+        self.pf_cache = {}
+        self.ways = []                                      # [(service tag or None, [(lon, lat), ...])] for data/rails.json
         for w in data['elements']:
             g = w.get('geometry')
             if not g:
@@ -178,6 +180,7 @@ class RailGraph:
                 k = (round(p['lon'], 7), round(p['lat'], 7))
                 self.xy[k] = xy(*k)
                 keys.append(k)
+            self.ways.append((svc, keys))
             for a, b in zip(keys, keys[1:]):
                 if a == b:
                     continue
@@ -189,7 +192,17 @@ class RailGraph:
                     for cy in range(int(min(ay, by) // self.CELL), int(max(ay, by) // self.CELL) + 1):
                         self.grid[(cx, cy)].append(e)
 
-    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None):
+    def near_rail(self, x, y, r):
+        cx, cy = int(x // self.CELL), int(y // self.CELL)
+        for gx in (cx - 1, cx, cx + 1):
+            for gy in (cy - 1, cy, cy + 1):
+                for e in self.grid.get((gx, gy), ()):
+                    a, b = self.edges[e][0], self.edges[e][1]
+                    if seg_proj(x, y, *self.xy[a], *self.xy[b])[1] <= r:
+                        return True
+        return False
+
+    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None, plat=None, stops_xy=()):
         if line:
             corridor = 90.0                                 # wide enough to see every track of a 10-track approach
         """Path over real tracks that follows a shape [(lon, lat, km)], preferring tracks on the left of the
@@ -225,6 +238,11 @@ class RailGraph:
             v = sorted(set(round(x, 1) for x in near_own[i])) if len(near_own.get(i, ())) >= 2 else sorted(near_any.get(i, [0.0]))
             centre[i] = (v[0] + v[-1]) / 2 if v else 0.0
         cost = {}
+        stop_cells = set()
+        for sx, sy in stops_xy:                             # grid cells within ~600 m of a stop
+            r = int(600 // self.CELL)
+            cx, cy = int(sx // self.CELL), int(sy // self.CELL)
+            stop_cells.update((cx + i, cy + j) for i in range(-r, r + 1) for j in range(-r, r + 1))
         for e, (d, sd, i) in cand.items():
             L, mult, owner, lane = self.edges[e][2], self.edges[e][3], self.edges[e][5], self.edges[e][6]
             if line:
@@ -236,6 +254,15 @@ class RailGraph:
                 elif lane:
                     mult *= 0.9 if lane == ('fast' if fast else 'slow') else 1.6
             rel = sd - centre.get(i, 0.0)
+            # at a station the train stops at: a track with a platform face beside it, not the through lines
+            if plat is not None and stop_cells:
+                a, b = self.edges[e][0], self.edges[e][1]
+                mx = (self.xy[a][0] + self.xy[b][0]) / 2; my = (self.xy[a][1] + self.xy[b][1]) / 2
+                if (int(mx // self.CELL), int(my // self.CELL)) in stop_cells:
+                    if e not in self.pf_cache:
+                        self.pf_cache[e] = plat.nearest(mx, my, plat.BESIDE)[0]
+                    pd = self.pf_cache[e]
+                    mult *= 0.6 if pd <= plat.FACE else 2.2 if pd <= plat.BESIDE else 1.0
             cost[e] = L * mult * (1.0 + (0.8 if rel < -0.8 else 0.0)) + L * 0.004 * d
 
         nodes = {n for e in cand for n in self.edges[e][:2]}
@@ -289,6 +316,97 @@ class RailGraph:
         if span > 0 and not (0.9 * span < km < 1.12 * span + 0.3):
             return None
         return out
+
+
+class Platforms:
+    """OSM railway platforms (raw/trackside/platforms_overpass.json.gz) beside the suburban tracks.
+
+    Used three ways: routing prefers, at a station a train stops at, a track with a platform face beside it over the
+    through lines; each stop is set at the middle of the platform the routed track runs past; and the outlines are
+    written to data/platforms.json for the map."""
+    CELL = 40.0
+    FACE = 8.5           # a track centre this close to a platform edge serves it (platform edge ~1.7 m + slack)
+    BESIDE = 45.0        # a track this close to a platform, but not at a face, runs through the station without one
+
+    def __init__(self, graph):
+        path = os.path.join(RAW, 'platforms_overpass.json.gz')
+        self.polys, self.segs, self.grid = [], [], collections.defaultdict(list)
+        if not os.path.exists(path):
+            print('platforms: no OSM platform extract, skipping')
+            return
+        data = json.load(gzip.open(path))
+        for el in data['elements']:
+            tags = el.get('tags', {})
+            if tags.get('train') == 'no':
+                continue
+            parts = []
+            if el['type'] == 'way':
+                parts.append([(p['lon'], p['lat']) for p in el['geometry']])
+            else:
+                parts += [[(p['lon'], p['lat']) for p in m['geometry']] for m in el.get('members', []) if m.get('geometry') and m.get('role') in ('outer', '')]
+            for pts in parts:
+                if len(pts) < 2:
+                    continue
+                pxy = [xy(*p) for p in pts]
+                if not any(graph.near_rail(x, y, 15.0) for x, y in pxy[::max(1, len(pxy) // 6)] + [pxy[-1]]):
+                    continue                                # a metro, monorail or bus platform: not on suburban track
+                area = len(pts) > 3 and pts[0] == pts[-1]
+                pid = len(self.polys)
+                self.polys.append({'pts': pts, 'area': area, 'xy': pxy})
+                for a, b in zip(pxy, pxy[1:]):
+                    si = len(self.segs)
+                    self.segs.append((a, b, pid))
+                    for cx in range(int(min(a[0], b[0]) // self.CELL), int(max(a[0], b[0]) // self.CELL) + 1):
+                        for cy in range(int(min(a[1], b[1]) // self.CELL), int(max(a[1], b[1]) // self.CELL) + 1):
+                            self.grid[(cx, cy)].append(si)
+        print(f'platforms: {len(self.polys)} OSM platforms beside suburban tracks')
+
+    def nearest(self, x, y, reach):
+        """(metres, platform id) of the platform edge nearest (x, y) within reach, else (inf, None)."""
+        best, pid = float('inf'), None
+        r = int(reach // self.CELL) + 1
+        cx, cy = int(x // self.CELL), int(y // self.CELL)
+        seen = set()
+        for gx in range(cx - r, cx + r + 1):
+            for gy in range(cy - r, cy + r + 1):
+                for si in self.grid.get((gx, gy), ()):
+                    if si in seen:
+                        continue
+                    seen.add(si)
+                    a, b, p = self.segs[si]
+                    _, d = seg_proj(x, y, a[0], a[1], b[0], b[1])
+                    if d < best:
+                        best, pid = d, p
+        return (best, pid) if best <= reach else (float('inf'), None)
+
+    def centre_km(self, path, km):
+        """Middle (km) of the platform the path [(x, y, km)] runs past nearest to km, or km when there is none."""
+        best = None
+        for a, b in zip(path, path[1:]):
+            if b[2] < km - 0.35 or a[2] > km + 0.35:
+                continue
+            for f in (0.0, 0.5, 1.0):
+                x, y, k = a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f
+                d, pid = self.nearest(x, y, self.FACE)
+                if pid is not None and (best is None or abs(k - km) < best[0]):
+                    best = (abs(k - km), pid)
+        if best is None:
+            return km
+        lo, hi = float('inf'), -float('inf')
+        for x, y in self.polys[best[1]]['xy']:
+            d, k = 1e18, 0.0
+            for a, b in zip(path, path[1:]):
+                if b[2] < km - 0.6 or a[2] > km + 0.6:
+                    continue
+                t, dd = seg_proj(x, y, a[0], a[1], b[0], b[1])
+                if dd < d:
+                    d, k = dd, a[2] + t * (b[2] - a[2])
+            if d < 25:
+                lo, hi = min(lo, k), max(hi, k)
+        if lo > hi or hi - lo > 0.7:
+            return km
+        c = (lo + hi) / 2
+        return c if abs(c - km) < 0.4 else km
 
 
 def project_stops(shape_xy, stops_lonlat, orig_km):
@@ -455,6 +573,13 @@ def suburban(o):
                               for c, k in on_shape(sid, ROUTE_LINE[t['route_id']]))
 
     graph = RailGraph()
+    plat = Platforms(graph)
+    o.platforms = plat
+    o.rails = graph.ways
+    shape_stops = collections.defaultdict(set)                # stations any trip of a shape stops at
+    for t in trips:
+        if t['trip_id'] not in dupes:
+            shape_stops[t['shape_id']].update(r[1] for r in st[t['trip_id']])
     routed_n, use_old, use_new = 0, collections.defaultdict(set), collections.defaultdict(set)
     n_trips = collections.Counter(t['shape_id'] for t in trips if t['trip_id'] not in dupes)
     paths = {}
@@ -464,7 +589,8 @@ def suburban(o):
         if graph.route(shape_pts[sid]) is not None:          # the old rule, only to report how much it shared
             for a, b in zip(graph.last_path, graph.last_path[1:]):
                 use_old[(a, b)].add(group)
-        routed = graph.route(shape_pts[sid], line=line, fast=fast, used=use_new, group=group)
+        sxy = [xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in sorted(shape_stops[sid]) if c in stops]
+        routed = graph.route(shape_pts[sid], line=line, fast=fast, used=use_new, group=group, plat=plat, stops_xy=sxy)
         if routed is not None:
             paths[sid] = (list(graph.last_path), [p[2] for p in routed])
             for a, b in zip(graph.last_path, graph.last_path[1:]):
@@ -523,6 +649,7 @@ def suburban(o):
     o.exceptions += [[e['service_id'], e['date'], int(e['exception_type'])] for e in rd(RAW, 'calendar_dates.txt')]
 
     fast_n = collections.Counter()
+    pf_km, pf_moved = {}, [0, 0]
     for t in trips:
         rows = sorted(st[t['trip_id']])
         if t['trip_id'] in dupes or len(rows) < 2:
@@ -537,6 +664,16 @@ def suburban(o):
         start = rows[0][2]
         kms = project_stops(disp_xy[t['shape_id']], [(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes],
                             [r[3] for r in rows])
+        if o.shapes[shape_idx[t['shape_id']]]['t']:          # on real track: stop at the middle of the platform it runs past
+            key = (t['shape_id'], tuple(codes))
+            if key not in pf_km:
+                adj, prev = [], -1e9
+                for k in kms:
+                    c = max(plat.centre_km(disp_xy[t['shape_id']], k), prev)
+                    adj.append(c); prev = c
+                pf_km[key] = adj
+                pf_moved[0] += sum(1 for a, b in zip(kms, adj) if abs(a - b) > 0.005); pf_moved[1] += len(kms)
+            kms = pf_km[key]
         tpl = o.template(sidx, [r[2] - start for r in rows], kms, shape_idx[t['shape_id']])
         ac = 2 if t['route_id'] in AC_ROUTES else 0
         num = t['trip_short_name']
@@ -544,6 +681,7 @@ def suburban(o):
         pf = ','.join(MI_PF.get((num, c), '') for c in codes)
         o.trips.append([line, o.service(t['service_id']), num, o.headsign(t['trip_headsign']),
                         tpl, start, fast | ac | car15, pf if pf.strip(',') else ''])
+    print(f'suburban: {pf_moved[0]} of {pf_moved[1]} stops (per pattern) moved to the middle of their platform')
     with_pf = sum(1 for t in o.trips if t[7])
     print('suburban: trips', len(o.trips), 'fast/slow', dict(sorted(fast_n.items())), 'with platforms', with_pf)
 
@@ -708,6 +846,46 @@ def vasai_line(o):
     print('Vasai-Diva-Panvel:', len(sts), 'stations,', n, 'MEMU trips from m-Indicator')
 
 
+def encode(pts, f=1e6):
+    """Google polyline encoding of [(lon, lat)] (lat first), at precision f."""
+    out, plat, plon = [], 0, 0
+    for lon, lat in pts:
+        for v, prev in ((round(lat * f), plat), (round(lon * f), plon)):
+            d = v - prev
+            d = ~(d << 1) if d < 0 else d << 1
+            while d >= 0x20:
+                out.append(chr((0x20 | (d & 0x1f)) + 63)); d >>= 5
+            out.append(chr(d + 63))
+        plat, plon = round(lat * f), round(lon * f)
+    return ''.join(out)
+
+
+def write_track_detail(o):
+    """data/platforms.json: platform outlines (areas as drawn in OSM, centre-line platforms widened to 7 m);
+    data/rails.json: every OSM running line and siding the trains are routed on, for drawing rails and sleepers."""
+    rings = []
+    for p in o.platforms.polys:
+        pts = p['pts']
+        if not p['area']:
+            hw, L, R = 3.5, [], []
+            for i, (x, y) in enumerate(p['xy']):
+                a, b = p['xy'][max(0, i - 1)], p['xy'][min(len(pts) - 1, i + 1)]
+                dx, dy = b[0] - a[0], b[1] - a[1]; n = math.hypot(dx, dy) or 1
+                L.append(((x - dy / n * hw) / KX, (y + dx / n * hw) / KY)); R.append(((x + dy / n * hw) / KX, (y - dx / n * hw) / KY))
+            pts = L + R[::-1] + [L[0]]
+        rings.append(encode(simplify([(*xy(*q), q) for q in pts], 0.3) and [q[2] for q in simplify([(*xy(*q), q) for q in pts], 0.3)]))
+    with open(os.path.join(OUT, 'platforms.json'), 'w') as f:
+        json.dump(rings, f, separators=(',', ':'))
+    rails = []
+    for svc, keys in o.rails:
+        s = simplify([(*xy(*k), k) for k in keys], 0.25)
+        rails.append([0 if svc is None else 1, encode([q[2] for q in s])])
+    with open(os.path.join(OUT, 'rails.json'), 'w') as f:
+        json.dump(rails, f, separators=(',', ':'))
+    print('platforms.json', len(rings), 'outlines,', os.path.getsize(os.path.join(OUT, 'platforms.json')) // 1024, 'KB;',
+          'rails.json', len(rails), 'ways,', os.path.getsize(os.path.join(OUT, 'rails.json')) // 1024, 'KB')
+
+
 MI_ROWS, MI_PF, MI_15, MI_CODE = [], {}, set(), None
 
 
@@ -720,6 +898,7 @@ def main():
     print('m-Indicator rows', len(MI_ROWS), 'platform keys', len(MI_PF), '15-car trains', len(MI_15))
     o = Out()
     suburban(o)
+    write_track_detail(o)
     vasai_line(o)
     metro(o)
     order = [l['id'] for l in o.lines]

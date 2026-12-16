@@ -7,9 +7,10 @@
   const MTL = window.MTL;
   if (!MTL) return;
   // palette copied from navi-mumbai-map/app.js (C)
-  // `sand` is the land colour zoomed out: the base tiles hold no built-up area at that scale, so green land there read as
-  // forest all over Mumbai; green stays for what the tiles say is wooded or a park, and takes over as the ground from z13
-  const C = { sand: '#d8d3c4', sea: '#2e91b4', land: '#93bd9b', wood: '#5d9670', grass: '#a3cfa6', urban: '#d3cfe0', building: '#bcb5cf',
+  // Reference: Rockstar's GTA VI map of Leonida: teal sea, relief-shaded green land, a light lavender city with white
+  // streets. OSM tags almost no residential land in Mumbai, so the city is drawn from data/urban.json (scripts/build_urban.py,
+  // built-up area traced from building footprints) in lavender over green ground at every zoom.
+  const C = { sea: '#2e91b4', land: '#93bd9b', wood: '#5d9670', grass: '#a3cfa6', urban: '#d3cfe0', building: '#bcb5cf',
     road: '#ffffff', casing: '#a8a2bf', rail: '#8b85a5', label: '#3b3550' };
   // 24-unit glyphs in the Lucide style (train-front, plane, bus, gamepad-2)
   const GLYPH = {
@@ -38,7 +39,7 @@
   // which paint property of a base-map layer takes which palette colour
   function paintFor(l) {
     const sl = l['source-layer'], id = l.id;
-    if (l.type === 'background') return { 'background-color': ['interpolate', ['linear'], ['zoom'], 10.5, C.sand, 13, C.land] };
+    if (l.type === 'background') return { 'background-color': C.land };
     if (l.source !== 'openmaptiles') return null;
     if (l.type === 'fill' && sl === 'water') return { 'fill-color': C.sea };
     if (l.type === 'line' && sl === 'waterway') return { 'line-color': C.sea };
@@ -66,7 +67,24 @@
       layout: { visibility: 'none', 'icon-image': 'gta-bus', 'icon-size': ['interpolate', ['linear'], ['zoom'], 14, 0.28, 17, 0.5] },
       ...(map.getFilter('bus-stops') ? { filter: map.getFilter('bus-stops') } : {}) }, 'stations');
   }
+  // the built-up area
+  let urbanData = null;
+  function addUrban() {
+    if (map.getLayer('gta-urban')) return;
+    if (!urbanData) urbanData = fetch(MTL.asset('data/urban.json')).then((r) => r.json()).then((polys) => ({ type: 'FeatureCollection',
+      features: polys.map((rings) => ({ type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: rings } })) })).catch(() => null);
+    urbanData.then((d) => {
+      if (!d || map.getLayer('gta-urban')) return;
+      if (!map.getSource('urban')) map.addSource('urban', { type: 'geojson', data: d, tolerance: 0.6 });
+      // right above the ground: parks, woods, water, roads and buildings all draw over it
+      const firstRoad = map.getStyle().layers.find((l) => l.type !== 'background')?.id;
+      map.addLayer({ id: 'gta-urban', type: 'fill', source: 'urban', layout: { visibility: on ? 'visible' : 'none' },
+        paint: { 'fill-color': C.urban, 'fill-antialias': false, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 13, 1, 16, 0.55] } }, firstRoad);
+    });
+  }
   function setLayers() {
+    addUrban();
+    if (map.getLayer('gta-urban')) map.setLayoutProperty('gta-urban', 'visibility', on ? 'visible' : 'none');
     for (const id of ['gta-stations', 'gta-airports', 'gta-bus']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none');
     for (const id of ['stations', 'bus-stops']) if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', on ? 'none' : 'visible');
   }

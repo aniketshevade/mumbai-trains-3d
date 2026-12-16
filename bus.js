@@ -337,13 +337,27 @@
     const mpp = 78271.517 * Math.cos(19.1 * Math.PI / 180) / Math.pow(2, z), k = Math.max(1, BUS_PX * mpp / 12), lod = z >= HI_Z ? 'hi' : 'lo';
     current = new Map(); headings = new Map();
     shown = { live: 0, sched: 0, by: {} };
-    const add = (key, at, brg, agency, num, stale, sched) => {
-      const props = { key, a: agency, c: AG[agency].color, n: num, st: stale ? 1 : 0, s: sched ? 1 : 0, sel: key === sel ? 1 : 0 };
-      pts.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: at } });
-      if (bodiesOn && b.contains(at)) bodies.push({ v: `bus:${agency}:${lod}${stale ? ':old' : ''}`, lon: at[0], lat: at[1],
-        yaw: Math.PI / 2 - (brg || 0) * Math.PI / 180, sx: k, sy: k, sz: k, sh: 0.32, ref: key, hh: 1.6 });
-      shown.by[agency] = (shown.by[agency] || 0) + 1;
-      current.set(key, at); headings.set(key, brg || 0);
+    const list = [];
+    const add = (key, at, brg, agency, num, stale, sched) => list.push({ key, at, brg: brg || 0, agency, num, stale, sched });
+    // Route lines run down the middle of the road, so both directions would share it: each bus keeps LANE metres to the
+    // left of travel (India drives on the left). Close up, a bus that has run into the back of another in its lane is
+    // drawn queued behind it instead of inside it.
+    const emit = () => {
+      const lane = LANE * Math.min(k, 3);
+      for (const x of list) {
+        const r = x.brg * Math.PI / 180;
+        x.at = [x.at[0] - Math.cos(r) * lane / KX, x.at[1] + Math.sin(r) * lane / KY];
+      }
+      if (bodiesOn) queue(list, BUS_LEN * k);
+      for (const x of list) {
+        const { key, at, brg, agency, num, stale, sched } = x;
+        const props = { key, a: agency, c: AG[agency].color, n: num, st: stale ? 1 : 0, s: sched ? 1 : 0, sel: key === sel ? 1 : 0 };
+        pts.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: at } });
+        if (bodiesOn && b.contains(at)) bodies.push({ v: `bus:${agency}:${lod}${stale ? ':old' : ''}`, lon: at[0], lat: at[1],
+          yaw: Math.PI / 2 - brg * Math.PI / 180, sx: k, sy: k, sz: k, sh: 0.32, ref: key, hh: 1.6, k: 0 });
+        shown.by[agency] = (shown.by[agency] || 0) + 1;
+        current.set(key, at); headings.set(key, brg);
+      }
     };
     if (visible.has('BEST')) {
       const nowS = Date.now() / 1000;
@@ -360,16 +374,42 @@
       add(r.key, at, bearing(prev, at), data.routes[r.ri][0], data.routes[r.ri][1], false, true);
       shown.sched++;
     }
+    emit();
     map.getSource('bus').setData({ type: 'FeatureCollection', features: pts });
     if (V) V.put('bus', bodies);
     if (V) V.put('shelter', z >= HI_Z && V.ready && stops ? shelters(map.getBounds()) : []);
+  }
+  // buses in one lane closer than len metres (centre to centre, heading within ~25°): the one behind moves back to len
+  // behind the one ahead, a few rounds so a whole queue settles; the selected bus keeps its place
+  const LANE = 1.8, BUS_LEN = 12.5;
+  function queue(list, len) {
+    const cell = 20;
+    for (let round = 0; round < 3; round++) {
+      const grid = new Map();
+      for (const x of list) { const k = `${Math.floor(x.at[0] * KX / cell)},${Math.floor(x.at[1] * KY / cell)}`; let g = grid.get(k); if (!g) grid.set(k, g = []); g.push(x); }
+      let moved = 0;
+      for (const x of list) {
+        const cx = Math.floor(x.at[0] * KX / cell), cy = Math.floor(x.at[1] * KY / cell), r = x.brg * Math.PI / 180, ux = Math.sin(r), uy = Math.cos(r);
+        for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) for (const o of grid.get(`${i},${j}`) || []) {
+          if (o === x || Math.cos((o.brg - x.brg) * Math.PI / 180) < 0.9) continue;
+          const dx = (o.at[0] - x.at[0]) * KX, dy = (o.at[1] - x.at[1]) * KY, along = dx * ux + dy * uy, across = Math.abs(dx * uy - dy * ux);
+          if (across > 2.6 || Math.abs(along) >= len) continue;
+          const back = along >= 0 ? x : o;                        // the bus whose front is behind
+          if (back.key === sel) continue;
+          const need = len - Math.abs(along) + 0.5, rb = back.brg * Math.PI / 180;
+          back.at = [back.at[0] - Math.sin(rb) * need / KX, back.at[1] - Math.cos(rb) * need / KY];
+          moved++;
+        }
+      }
+      if (!moved) break;
+    }
   }
   // Bus shelters (the user's shelter sheet) at the stops in view from HI_Z, long side along the road of a route that
   // calls there, street side towards it; a stop lying on the line is set 4 m to the left of travel (India drives left).
   const shelterAt = new Map();
   let stopRoute = null;
   function shelters(b) {
-    if (!stopRoute) { stopRoute = new Map(); stops.route_stops.forEach((list, ri) => (list || []).forEach((si) => { if (!stopRoute.has(si)) stopRoute.set(si, ri); })); }
+    if (!stopRoute) { stopRoute = new Map(); stops.route_stops.forEach((list, ri) => (list || []).forEach((si) => { let g = stopRoute.get(si); if (!g) stopRoute.set(si, g = []); g.push(ri); })); }
     const out = [];
     stops.stops.forEach(([, lon, lat], si) => {
       if (out.length > 400 || !b.contains([lon, lat])) return;
@@ -378,19 +418,27 @@
       let s = shelterAt.get(si);
       if (!s) {
         s = { lon, lat, yaw: 0 };
-        const ri = stopRoute.get(si), li = ri != null ? routeLine[ri] : -1, l = li >= 0 ? lines[li] : null;
-        if (l) {
-          const q = project(l, [lon, lat]), a = pointAt(l, q.km - 0.015), c = pointAt(l, q.km + 0.015), r = pointAt(l, q.km);
+        // the road: the nearest line of any route that calls here (the stop point itself is often set back off the road)
+        let l = null, q = null;
+        for (const ri of (stopRoute.get(si) || []).slice(0, 8)) {
+          const li = routeLine[ri]; if (li < 0) continue;
+          const p = project(lines[li], [lon, lat]);
+          if (!q || p.d < q.d) { q = p; l = lines[li]; }
+        }
+        if (l && q.d < 0.06) {
+          const a = pointAt(l, q.km - 0.015), c = pointAt(l, q.km + 0.015), r = pointAt(l, q.km);
           const ex = (c[0] - a[0]) * KX, ny = (c[1] - a[1]) * KY, L = Math.hypot(ex, ny) || 1;
           let sx = (lon - r[0]) * KX, sy = (lat - r[1]) * KY, d = Math.hypot(sx, sy);
-          if (d < 1) { sx = -ny / L; sy = ex / L; d = 1; }              // on the line: to the left of travel
-          const off = Math.max(d, 4);
+          if (d < 1) { sx = -ny / L; sy = ex / L; d = 1; }              // on the line: the kerb left of travel
+          const off = Math.min(Math.max(d, 6), 8);                        // at the kerb: clear of the lane, not inside a building
           s.lon = r[0] + sx / d * off / KX; s.lat = r[1] + sy / d * off / KY;
-          const left = ex * sy - ny * sx > 0;                            // the stop is left of travel: the road is on its right
-          s.yaw = Math.PI / 2 - Math.atan2(ex, ny) + (left ? 0 : Math.PI);
+          // long side along the road, street face (the model's +z) towards it: +z points to (sin yaw, -cos yaw) east/north
+          s.yaw = Math.atan2(-sx, sy);
+          s.road = true;
         }
         shelterAt.set(si, s);
       }
+      if (!s.road) return;                                               // no road found to stand beside: no shelter
       out.push({ v: 'shelter', lon: s.lon, lat: s.lat, yaw: s.yaw, sh: 0.25, hh: 3 });
     });
     return out;
@@ -409,17 +457,33 @@
       properties: { i, n: titleCase(s[0]), a: stops.ids[i].split('_')[0] },
       geometry: { type: 'Point', coordinates: [s[1], s[2]] } })) };
   }
+  // one name label per stop name within 250 m (both directions' stops and each operator's copy share a name), at
+  // their middle; it keeps the agency of the first so the operator toggles still filter it
+  function namesGeoJSON() {
+    const groups = new Map(), out = [];
+    stops.stops.forEach(([n, lon, lat], i) => {
+      const key = n.toLowerCase(), list = groups.get(key) || [];
+      let g = list.find((x) => Math.hypot((x.lon - lon) * KX, (x.lat - lat) * KY) < 250);
+      if (!g) { g = { n, lon, lat, k: 0, sx: 0, sy: 0, i, a: stops.ids[i].split('_')[0] }; list.push(g); groups.set(key, list); out.push(g); }
+      g.k++; g.sx += lon; g.sy += lat;
+    });
+    return { type: 'FeatureCollection', features: out.map((g) => ({ type: 'Feature', properties: { i: g.i, n: titleCase(g.n), a: g.a },
+      geometry: { type: 'Point', coordinates: [g.sx / g.k, g.sy / g.k] } })) };
+  }
   function addStopLayers() {
     if (!map || !stops || map.getLayer('bus-stops')) return;
     map.addSource('bus-stops', { type: 'geojson', data: stopsGeoJSON(), tolerance: 0.5 });
+    map.addSource('bus-stop-names', { type: 'geojson', data: namesGeoJSON(), tolerance: 0.5 });
     map.addLayer({ id: 'bus-stops', type: 'circle', source: 'bus-stops', minzoom: 14,
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 1.6, 16, 2.6, 18, 4],
         'circle-color': '#ffffff', 'circle-stroke-color': '#4b5563',
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 14, 0.8, 18, 1.4] } }, 'stations');
-    map.addLayer({ id: 'bus-stop-labels', type: 'symbol', source: 'bus-stops', minzoom: 16.5,
-      layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Regular'], 'text-size': 10,
-        'text-offset': [0, -1.2], 'text-allow-overlap': false, 'text-optional': true },
-      paint: { 'text-color': '#16191d', 'text-halo-color': '#ffffff', 'text-halo-width': 1.3 } }, 'stations');
+    // stop names from zoom 15, beside the stop's icon on whichever side has room
+    map.addLayer({ id: 'bus-stop-labels', type: 'symbol', source: 'bus-stop-names', minzoom: 15,
+      layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 15, 10.5, 18, 13],
+        'text-variable-anchor': ['top', 'bottom', 'right', 'left'], 'text-radial-offset': ['interpolate', ['linear'], ['zoom'], 15, 0.9, 17, 1.4],
+        'text-justify': 'auto', 'text-max-width': 8, 'text-padding': 2, 'text-allow-overlap': false, 'text-optional': true },
+      paint: { 'text-color': '#16191d', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
     applyFilter();
   }
 
@@ -467,7 +531,7 @@
   function applyFilter() {
     const f = ['in', ['get', 'a'], ['literal', [...visible]]];
     map.setFilter('bus-lines', f);
-    if (map.getLayer('bus-stops')) map.setFilter('bus-stops', f);
+    for (const id of ['bus-stops', 'bus-stop-labels', 'gta-bus']) if (map.getLayer(id)) map.setFilter(id, f);
     lastDraw = 0;
     if (visible.has('BEST') && !live.size) pollLive();
   }
@@ -588,7 +652,8 @@
       }
       const fs = map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-dots'] });
       if (!fs.length) {
-        const ss = map.getLayer('bus-stops') ? map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-stops'] }) : [];
+        const sl = ['bus-stops', 'gta-bus', 'bus-stop-labels'].filter((id) => map.getLayer(id));   // dots, or GTA mode's icons
+        const ss = sl.length ? map.queryRenderedFeatures([[pt.x - 10, pt.y - 10], [pt.x + 10, pt.y + 10]], { layers: sl }) : [];
         return ss.length ? { key: `S${ss[0].properties.i}`, at: ss[0].geometry.coordinates } : null;
       }
       const key = fs[0].properties.key;
@@ -602,6 +667,7 @@
       return `${r[0]} ${r[1]} · ${titleCase(r[2])}`;
     },
     select,
+    selected: (hit) => hit.key === sel,
     // search: bus stops by name, one result per name within 2.5 km (both directions' stops), with the operators there
     search(q, again) {
       if (!stops) { loadStops().then(again); return []; }

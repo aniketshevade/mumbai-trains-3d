@@ -9,11 +9,15 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700;800&family=Doto:wght@800&family=Noto+Sans+Devanagari:wght@600&display=swap">
-<link rel="stylesheet" href="style.css?v=ea4da47">
+<link rel="stylesheet" href="style.css?v=f57320b">
 </head>
 <body>
 <div id="app">
   <div id="map" role="application" aria-label="3D map of Mumbai with moving trains, buses and aircraft"></div>
+  <button id="unfollow" class="unfollow" type="button" hidden>
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+    Stop following
+  </button>
 
   <aside id="panel" aria-live="polite">
     <header class="top">
@@ -64,7 +68,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>
         Follow this train
       </button>
-      <p id="follow-hint" class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · Esc to stop</p>
+      <p id="follow-hint" class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · double-click, Esc or Stop following to leave</p>
       <ol id="t-stops" class="stops"></ol>
     </section>
 
@@ -96,7 +100,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>
         Follow this aircraft
       </button>
-      <p class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · Esc to stop</p>
+      <p class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · double-click, Esc or Stop following to leave</p>
       <dl id="p-facts" class="facts"></dl>
       <p class="small muted">Drawn about 45 seconds behind, moving only between places a receiver heard it. Routes come from adsbdb.com and can be out of date.</p>
     </section>
@@ -115,7 +119,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>
         Follow this bus
       </button>
-      <p class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · Esc to stop</p>
+      <p class="small muted follow-hint" hidden>Drag to circle and tilt · scroll or pinch to zoom · double-click, Esc or Stop following to leave</p>
       <ol id="b-stops" class="stops"></ol>
     </section>
 
@@ -153,12 +157,12 @@
 </div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="vehicles.js?v=ea4da47"></script>
-<script src="air.js?v=ea4da47"></script>
-<script src="bus.js?v=ea4da47"></script>
-<script src="ferry.js?v=ea4da47"></script>
-<script src="bridges.js?v=ea4da47"></script>
-<script src="gta.js?v=ea4da47"></script>
-<script src="app.js?v=ea4da47"></script>
+<script src="vehicles.js?v=f57320b"></script>
+<script src="air.js?v=f57320b"></script>
+<script src="bus.js?v=f57320b"></script>
+<script src="ferry.js?v=f57320b"></script>
+<script src="bridges.js?v=f57320b"></script>
+<script src="gta.js?v=f57320b"></script>
+<script src="app.js?v=f57320b"></script>
 </body>
 </html>

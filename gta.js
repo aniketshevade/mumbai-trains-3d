@@ -1,13 +1,15 @@
 /* GTA mode: the open-world-game look of the Navi Mumbai map (myenv/navi-mumbai-map) on this map. The same base tiles are
    recoloured to its palette (teal sea, green land, lavender built-up areas, white roads), and stations, airports and bus
-   stops become outlined tile icons with Lucide-style glyphs. No other places are added. Toggle with the gamepad
-   button; the choice is kept in localStorage. Registers with app.js via window.MTL. */
+   stops become outlined tile icons with Lucide-style glyphs. No other places are added. On by default; toggle with the gamepad
+   button; a switch-off is kept in localStorage. Registers with app.js via window.MTL. */
 (() => {
   'use strict';
   const MTL = window.MTL;
   if (!MTL) return;
   // palette copied from navi-mumbai-map/app.js (C)
-  const C = { sea: '#2e91b4', land: '#93bd9b', wood: '#5d9670', grass: '#a3cfa6', urban: '#d3cfe0', building: '#bcb5cf',
+  // `sand` is the land colour zoomed out: the base tiles hold no built-up area at that scale, so green land there read as
+  // forest all over Mumbai; green stays for what the tiles say is wooded or a park, and takes over as the ground from z13
+  const C = { sand: '#d8d3c4', sea: '#2e91b4', land: '#93bd9b', wood: '#5d9670', grass: '#a3cfa6', urban: '#d3cfe0', building: '#bcb5cf',
     road: '#ffffff', casing: '#a8a2bf', rail: '#8b85a5', label: '#3b3550' };
   // 24-unit glyphs in the Lucide style (train-front, plane, bus, gamepad-2)
   const GLYPH = {
@@ -22,7 +24,7 @@
     `<rect x="4" y="4" width="52" height="52" rx="13" fill="${color}" stroke="#1d1a26" stroke-width="3.5"/>` +
     `<g transform="translate(14 14) scale(1.333)" fill="none" stroke="#1d1a26" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round">${g}</g></svg>`;
   const KEY = 'mtl-gta';
-  let map = null, on = false, saved = [], btn = null;
+  let map = null, on = false, saved = [], ranges = [], btn = null;
 
   function loadIcons() {
     return Promise.all(Object.keys(TILE).map((k) => new Promise((res) => {
@@ -36,11 +38,13 @@
   // which paint property of a base-map layer takes which palette colour
   function paintFor(l) {
     const sl = l['source-layer'], id = l.id;
-    if (l.type === 'background') return { 'background-color': C.land };
+    if (l.type === 'background') return { 'background-color': ['interpolate', ['linear'], ['zoom'], 10.5, C.sand, 13, C.land] };
     if (l.source !== 'openmaptiles') return null;
     if (l.type === 'fill' && sl === 'water') return { 'fill-color': C.sea };
     if (l.type === 'line' && sl === 'waterway') return { 'line-color': C.sea };
-    if (l.type === 'fill' && sl === 'landcover') return { 'fill-color': /wood|forest/.test(id) ? C.wood : C.grass };
+    if (l.type === 'fill' && sl === 'landcover') return /wood|forest/.test(id)
+      ? { 'fill-color': C.wood, 'fill-opacity': ['interpolate', ['linear'], ['zoom'], 6, 0.75, 10, 1] }    // forests show from far out
+      : { 'fill-color': C.grass };
     if (l.type === 'fill' && sl === 'park') return { 'fill-color': C.grass };
     if (l.type === 'fill' && sl === 'landuse') return { 'fill-color': C.urban };
     if (l.type === 'fill' && sl === 'building') return { 'fill-color': C.building };
@@ -72,14 +76,18 @@
     if (btn) btn.setAttribute('aria-pressed', String(on));
     try { localStorage.setItem(KEY, on ? '1' : '0'); } catch (e) { /* private mode */ }
     if (on) {
-      saved = [];
+      saved = []; ranges = [];
+      for (const l of map.getStyle().layers) if (l.type === 'fill' && l['source-layer'] === 'landcover' && /wood|forest/.test(l.id)) {
+        ranges.push([l.id, l.minzoom ?? 0, l.maxzoom ?? 24]); map.setLayerZoomRange(l.id, 0, l.maxzoom ?? 24);
+      }
       for (const l of map.getStyle().layers) {
         const p = paintFor(l); if (!p) continue;
         for (const [k, v] of Object.entries(p)) { saved.push([l.id, k, map.getPaintProperty(l.id, k)]); map.setPaintProperty(l.id, k, v); }
       }
     } else {
       for (const [id, k, v] of saved) if (map.getLayer(id)) map.setPaintProperty(id, k, v);
-      saved = [];
+      for (const [id, a, b] of ranges) if (map.getLayer(id)) map.setLayerZoomRange(id, a, b);
+      saved = []; ranges = [];
     }
     addIconLayers(); setLayers();
   }
@@ -103,7 +111,7 @@
     }
     map.addControl(new GtaControl(), 'top-right');
     let stored = null; try { stored = localStorage.getItem(KEY); } catch (e) { /* private mode */ }
-    if (stored === '1') apply(true);
+    if (stored !== '0') try { apply(true); } catch (e) { window.__gtaErr = String(e.stack || e); }          // GTA is the default; only an explicit switch-off is remembered
   }
   MTL.layers.push({ id: 'gta', init });
 })();

@@ -97,12 +97,15 @@
   const gCache = new Map();
   const terrainOn = () => !!(map && map.getTerrain && map.getTerrain());
   const centre = () => (terrainOn() && map.transform ? map.transform.elevation || 0 : 0);   // MapLibre 4.7 internals
-  function ground(lon, lat) {                       // ground under a point, in the frame the layer draws in
-    if (!terrainOn()) return 0;
+  // `it`, when given, is a vehicle on the surface: a road or rail bridge under it (bridges.js, MTL.deckH, same heading)
+  // lifts it onto the deck
+  function ground(lon, lat, it) {                   // ground under a point, in the frame the layer draws in
+    const deck = it && !it.abs && !it.y && window.MTL.deckH ? window.MTL.deckH(lon, lat, it.yaw || 0) : 0;
+    if (!terrainOn()) return deck;
     const k = `${Math.round(lon * 2e4)}|${Math.round(lat * 2e4)}`;
     let a = gCache.get(k);
     if (a === undefined) { a = (map.queryTerrainElevation([lon, lat]) || 0) + centre(); if (gCache.size > 60000) gCache.clear(); gCache.set(k, a); }
-    return a - centre();
+    return a - centre() + deck;
   }
 
   /* ---------- instances ---------- */
@@ -171,7 +174,7 @@
     let best = null, bd = radius;
     for (const it of lists[group] || []) {
       if (it.ref == null) continue;
-      const p = project(it.lon, it.lat, (it.y || 0) + (it.abs ? -centre() : ground(it.lon, it.lat)) + (it.hh || 2) * (it.sy || 1));
+      const p = project(it.lon, it.lat, (it.y || 0) + (it.abs ? -centre() : ground(it.lon, it.lat, it)) + (it.hh || 2) * (it.sy || 1));
       if (!p) continue;
       const d = Math.hypot(p.x - pt.x, p.y - pt.y);
       if (d < bd) { bd = d; best = it; }
@@ -235,7 +238,7 @@
         let nd = 0;
         for (const g in lists) for (const it of lists[g]) {
           const b = batches.get(it.v); if (!b || !b.mesh) continue;
-          const gnd = ground(it.lon, it.lat), g = it.abs ? -centre() : gnd;
+          const gnd = ground(it.lon, it.lat, it), g = it.abs ? -centre() : gnd;
           const x = (it.lon - c.lng) * kx, z = -(it.lat - c.lat) * KY, y = (it.y || 0) + g, yaw = it.yaw || 0;
           const sx = it.sx || 1, sy = it.sy || 1, sz = it.sz || 1;
           pos.set(x, y, z); e.set(it.roll || 0, yaw, it.pitch || 0, 'YZX'); q.setFromEuler(e); sc.set(sx, sy, sz);

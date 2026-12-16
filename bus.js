@@ -17,7 +17,7 @@
   // A BEST bus reports a GPS fix only every few minutes (median gap ~4 min). Between fixes it moves along its route
   // line by the feed's own predicted stop times; a new fix or prediction blends in over BLEND seconds, along the line.
   // A bus never moves off its route line: what cannot be placed on it waits, and a big correction jumps.
-  const POLL = 20000, BLEND = 20, STALE = 600, PRE = 60, NEAR_KM = 0.1, FIX_KM = 0.15, VMAX = 45 / 3.6, JUMP = 400, NUDGE = 60;
+  const POLL = 20000, BLEND = 20, STALE = 600, PRE = 60, NEAR_KM = 0.1, FIX_KM = 0.15, ROAD_KM = 0.04, VMAX = 45 / 3.6, JUMP = 400, NUDGE = 60;
   // VMAX m/s; JUMP m: longest correction glided along the line; NUDGE m: longest one glided straight (no line to follow)
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
   const $ = (id) => document.getElementById(id);
@@ -152,6 +152,43 @@
     }
     return { km, d: Math.sqrt(best) / 1000 };
   }
+  // Every route line cut into 0.001° cells, so a live fix can be put on the nearest road any bus line follows.
+  let segGrid = null;
+  function snapAny(p, maxKm) {                     // nearest point on any route line within maxKm of p, or null
+    if (!segGrid) {
+      segGrid = new Map();
+      lines.forEach((l, li) => {
+        for (let i = 0; i < l.c.length - 1; i++) {
+          const a = l.c[i], b = l.c[i + 1];
+          for (let cx = Math.floor(Math.min(a[0], b[0]) * 1000); cx <= Math.floor(Math.max(a[0], b[0]) * 1000); cx++)
+            for (let cy = Math.floor(Math.min(a[1], b[1]) * 1000); cy <= Math.floor(Math.max(a[1], b[1]) * 1000); cy++) {
+              const k = cx * 100000 + cy; let g = segGrid.get(k); if (!g) segGrid.set(k, g = []);
+              g.push(li, i);
+            }
+        }
+      });
+    }
+    const cx = Math.floor(p[0] * 1000), cy = Math.floor(p[1] * 1000);
+    let best = maxKm * 1000, at = null;
+    for (let x = cx - 1; x <= cx + 1; x++) for (let y = cy - 1; y <= cy + 1; y++) {
+      const g = segGrid.get(x * 100000 + y); if (!g) continue;
+      for (let n = 0; n < g.length; n += 2) {
+        const c = lines[g[n]].c, i = g[n + 1];
+        const ax = (c[i][0] - p[0]) * KX, ay = (c[i][1] - p[1]) * KY, dx = (c[i + 1][0] - c[i][0]) * KX, dy = (c[i + 1][1] - c[i][1]) * KY;
+        const L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
+        const d = Math.hypot(ax + dx * t, ay + dy * t);
+        if (d < best) { best = d; at = [c[i][0] + (c[i + 1][0] - c[i][0]) * t, c[i][1] + (c[i + 1][1] - c[i][1]) * t]; }
+      }
+    }
+    return at;
+  }
+  // A live fix is drawn only on a road: on its own route line if within FIX_KM, else on the nearest line of any route
+  // within ROAD_KM (a bus without a line, or on a diversion), else not at all (a depot, a bad GPS fix).
+  function snapFix(v) {
+    const ri = routeById[v.route], li = ri != null ? routeLine[ri] : -1;
+    if (li >= 0) { const q = project(lines[li], v.raw); if (q.d < FIX_KM) return pointAt(lines[li], q.km); }
+    return snapAny(v.raw, ROAD_KM);
+  }
   const stopKm = new Map();                        // `${line}:${stop}` -> projection, shared by every bus on that line
   // The bus's timeline from its last fix through its predicted stops, along its route line. Predicted stops off the
   // line are skipped; the plan ends where progress would turn back or detour far beyond the straight distance (a
@@ -235,7 +272,10 @@
         if (v && x.ts < v.ts) continue;                                 // older than the fix we hold (a stale cached feed)
         if (!v) live.set(x.id, v = { brg: x.brg ?? 0 });
         if (v.ts !== x.ts || v.route !== x.route) v.fixProj = null;
-        Object.assign(v, { at: [x.lon, x.lat], ts: x.ts, trip: x.trip, route: x.route, stop: x.stop, status: x.status, label: x.label || x.id });
+        Object.assign(v, { raw: [x.lon, x.lat], ts: x.ts, trip: x.trip, route: x.route, stop: x.stop, status: x.status, label: x.label || x.id });
+        const on = snapFix(v);
+        v.hide = !on; v.at = on || v.raw;
+        if (v.hide) v.shown = null;
         replan(v, now);
       }
       for (const id of [...live.keys()]) if (!keep.has(id)) live.delete(id);
@@ -308,6 +348,7 @@
     if (visible.has('BEST')) {
       const nowS = Date.now() / 1000;
       for (const [id, v] of live) {
+        if (v.hide) continue;
         const ri = routeById[v.route], num = ri != null ? data.routes[ri][1] : '';
         const at = v.shown = livePos(v, now);
         add(`L${id}`, at, v.brg, 'BEST', num, nowS - v.ts > STALE && !v.plan, false);
@@ -584,5 +625,5 @@
     status: () => ({ liveOk, liveAt }),
   };
   MTL.layers.push(layer);
-  if (new URLSearchParams(location.search).has('debug')) window.__bus = { live, pollLive, get preds() { return preds; } };
+  if (new URLSearchParams(location.search).has('debug')) window.__bus = { live, pollLive, project, get lines() { return lines; }, get routeById() { return routeById; }, get routeLine() { return routeLine; }, get preds() { return preds; } };
 })();

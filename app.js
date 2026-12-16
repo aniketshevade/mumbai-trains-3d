@@ -555,7 +555,6 @@
     $('s-lines').innerHTML = s.lines.map((id) => `${lineDot(lineById[id])}${lineById[id].name}`).join('<span class="sep"></span>');
     show('station');
     renderStation(nowSec());
-    ldReset(si);
     if (fly) moveTo([s.lon, s.lat], 16.3, 58);   // bird's-eye view of the station
   }
 
@@ -643,76 +642,7 @@
     });
   }
 
-  /* ---------- live long-distance trains (RailRadar, with the visitor's own key) ---------- */
-  const RR = 'https://api.railradar.in/v1';
-  const ldCache = new Map();                       // station code -> { at, data }; saves requests for 2 minutes
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const rrKey = () => localStorage.getItem('rrKey') || '';
-  const LIVE = { 'at-station': 'At platform', upcoming: 'Arriving', 'not-started': 'Starts here', departed: 'Departed', cancelled: 'Cancelled', scheduled: 'No live data' };
-
-  async function rr(path) {
-    const r = await fetch(RR + path, { headers: { Authorization: `Bearer ${rrKey()}` } });
-    const left = r.headers.get('X-RateLimit-Remaining-Month');
-    if (left !== null) { localStorage.setItem('rrLeft', left); showQuota(); }
-    const body = await r.json().catch(() => ({}));
-    if (r.status === 401 || r.status === 403) throw new Error('RailRadar did not accept the key. Check it, or forget it and paste it again.');
-    if (r.status === 429) throw new Error('Request limit reached. Try again later.');
-    if (!r.ok || !body.success) throw new Error((body.error && body.error.message) || `RailRadar error ${r.status}.`);
-    return body.data;
-  }
-  function showQuota() {
-    const l = localStorage.getItem('rrLeft');
-    $('ld-quota').textContent = rrKey() && l ? `${l} requests left this month.` : '';
-    $('ld-forget').hidden = !rrKey();
-  }
-  function ldReset(si) {
-    const s = net.stations[si], ok = !s.id.startsWith('m:');
-    $('ld').hidden = !ok; $('ld-list').innerHTML = ''; $('ld-msg').textContent = ''; $('ld-key').hidden = true;
-    map.getSource('ld')?.setData({ type: 'FeatureCollection', features: [] });
-    showQuota();
-    const c = ldCache.get(s.id);
-    if (ok && c && Date.now() - c.at < 120000) renderLd(c.data);
-  }
-  async function checkLd() {
-    if (!rrKey()) { $('ld-key').hidden = false; $('ld-key-input').focus(); return; }
-    const code = net.stations[selStation].id, c = ldCache.get(code);
-    if (c && Date.now() - c.at < 120000) { renderLd(c.data); return; }
-    $('ld-btn').disabled = true; $('ld-msg').textContent = 'Checking…';
-    try { const data = await rr(`/stations/${encodeURIComponent(code)}/live?hours=2`); ldCache.set(code, { at: Date.now(), data }); renderLd(data); }
-    catch (e) { $('ld-msg').textContent = e.message; }
-    finally { $('ld-btn').disabled = false; }
-  }
-  function renderLd(data) {
-    const list = (data.trains || []).filter((x) => !/suburban/i.test(x.train.type || ''));
-    $('ld-msg').textContent = list.length ? `As of ${hhmm(nowSec())}. Tap a train to see where it is.` : 'No long-distance trains here in the next 2 hours.';
-    $('ld-list').innerHTML = list.map((x) => {
-      const L = x.live || {}, st = x.stop || {}, d = L.delayMinutes || 0;
-      const iso = L.expectedDepartureTime || L.expectedArrivalTime;
-      const time = iso ? iso.slice(11, 16) : (st.departure || st.arrival || '');
-      const delay = L.type === 'cancelled' ? '' : d > 0 ? `<span class="${d >= 5 ? 'late' : ''}">${d} min late</span>`
-        : L.type === 'scheduled' ? '' : '<span class="ontime">on time</span>';
-      return `<li><button type="button" data-num="${esc(x.train.number)}"><span class="num">${esc(time)}</span>
-        <span><span class="nm">${esc(x.train.number)} ${esc(x.train.name)}</span>
-        <span class="sub">${esc(x.train.source)} → ${esc(x.train.destination)} · <span class="${L.type === 'cancelled' ? 'late' : ''}">${esc(LIVE[L.type] || L.type || '')}</span>${delay ? ' · ' + delay : ''}</span></span>
-        <span class="pf">${st.platform ? 'PF ' + esc(st.platform) : ''}</span></button></li>`;
-    }).join('');
-  }
-  async function locateLd(num) {
-    $('ld-msg').textContent = `Finding ${num}…`;
-    try {
-      const d = await rr(`/trains/${encodeURIComponent(num)}/live?includeCoordinates=true`);
-      const cl = d.currentLocation || {}, c = cl.coordinates;
-      if (!c) { $('ld-msg').textContent = `${num}: no live position yet (${d.status || 'not running'}).`; return; }
-      const delay = d.delayMinutes > 0 ? `${d.delayMinutes} min late` : 'on time';
-      const where = cl.status === 'at-station' || !cl.distanceFromLastStationKm ? `at ${cl.stationName}` : `${cl.distanceFromLastStationKm} km past ${cl.stationName}`;
-      const inside = c.lng > 72.4 && c.lng < 73.8 && c.lat > 18.55 && c.lat < 19.95;
-      map.getSource('ld').setData({ type: 'FeatureCollection', features: inside ? [{ type: 'Feature',
-        properties: { label: `${num} · ${delay}` }, geometry: { type: 'Point', coordinates: [c.lng, c.lat] } }] : [] });
-      $('ld-msg').textContent = `${num} ${d.trainName || ''} is ${where}, ${delay}. From passengers' GPS, updated ${(d.lastUpdatedAt || '').slice(11, 16)}.`
-        + (inside ? '' : ' That is outside the Mumbai region, so it is not on this map.');
-      if (inside) moveTo([c.lng, c.lat], 15.2, 55);
-    } catch (e) { $('ld-msg').textContent = e.message; }
-  }
 
   /* ---------- map ---------- */
   function trackGeoJSON() {
@@ -776,24 +706,58 @@
         if ((r[i][1] > y) !== (r[j][1] > y) && x < (r[j][0] - r[i][0]) * (y - r[i][1]) / (r[j][1] - r[i][1]) + r[i][0]) c = !c;
       return c;
     };
+    // The sea (data/sea.json, from OSM's coastline) is levelled to 0 m: the SRTM-based tiles put land where the vector
+    // coast has water, and the water fill and shore roads draped over it stood up as spikes in the sea.
+    const sea = fetch(ext.asset('data/sea.json')).then((r) => r.json()).then((polys) => polys.map((rings) => {
+      const rs = rings.map((s) => {
+        const pts = []; let i = 0, la = 0, lo = 0;
+        while (i < s.length) {
+          for (let k = 0; k < 2; k++) {
+            let r = 0, sh = 0, b;
+            do { b = s.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20);
+            const d = r & 1 ? ~(r >> 1) : r >> 1;
+            if (k === 0) la += d; else lo += d;
+          }
+          pts.push([lo / 1e5, la / 1e5]);
+        }
+        return pts;
+      });
+      const all = rs.flat();
+      return { rs, bb: [Math.min(...all.map((p) => p[0])), Math.min(...all.map((p) => p[1])), Math.max(...all.map((p) => p[0])), Math.max(...all.map((p) => p[1]))] };
+    })).catch(() => []);
     maplibregl.addProtocol('flatdem', async (params, abort) => {
       const buf = await (await fetch(params.url.replace('flatdem://', 'https://'), { signal: abort.signal })).arrayBuffer();
       const [z, x, y] = params.url.match(/(\d+)\/(\d+)\/(\d+)\.png$/).slice(1).map(Number), n = 2 ** z;
       const lon = (px) => px / n * 360 - 180, lat = (py) => Math.atan(Math.sinh(Math.PI * (1 - 2 * py / n))) * 180 / Math.PI;
       const tb = [lon(x), lat(y + 1), lon(x + 1), lat(y)];
-      const hit = (await flats).filter((f) => f.bb[0] < tb[2] && f.bb[2] > tb[0] && f.bb[1] < tb[3] && f.bb[3] > tb[1]);
-      if (!hit.length || typeof OffscreenCanvas === 'undefined') return { data: buf };
-      const bmp = await createImageBitmap(new Blob([buf])), cv = new OffscreenCanvas(bmp.width, bmp.height), g = cv.getContext('2d');
+      const meets = (f) => f.bb[0] < tb[2] && f.bb[2] > tb[0] && f.bb[1] < tb[3] && f.bb[3] > tb[1];
+      const hit = (await flats).filter(meets), wet = (await sea).filter(meets);
+      if (!(hit.length || wet.length) || typeof OffscreenCanvas === 'undefined') return { data: buf };
+      const bmp = await createImageBitmap(new Blob([buf])), W = bmp.width, H = bmp.height, cv = new OffscreenCanvas(W, H), g = cv.getContext('2d');
       g.drawImage(bmp, 0, 0);
-      const img = g.getImageData(0, 0, bmp.width, bmp.height), px = img.data, W = bmp.width;
-      for (let j = 0; j < bmp.height; j++) {
-        const la = lat(y + (j + 0.5) / bmp.height);
+      const img = g.getImageData(0, 0, W, H), px = img.data;
+      const put = (k, e) => { const v = e + 32768; px[k] = Math.floor(v / 256); px[k + 1] = Math.floor(v) % 256; px[k + 2] = Math.round((v % 1) * 256); };  // Terrarium: R*256 + G + B/256 - 32768
+      if (wet.length) {                                                 // sea mask: draw the polygons, keep pixels more than half covered
+        const mc = new OffscreenCanvas(W, H), m = mc.getContext('2d');
+        m.fillStyle = '#000';
+        for (const f of wet) {
+          m.beginPath();
+          for (const r of f.rs) r.forEach(([lo, la], i) => {
+            const X = ((lo + 180) / 360 * n - x) * W, Y = ((1 - Math.asinh(Math.tan(la * Math.PI / 180)) / Math.PI) / 2 * n - y) * H;
+            if (i) m.lineTo(X, Y); else m.moveTo(X, Y);
+          });
+          m.fill('evenodd');
+        }
+        const a = m.getImageData(0, 0, W, H).data;
+        for (let k = 0; k < W * H; k++) if (a[k * 4 + 3] >= 128) put(k * 4, 0);
+      }
+      for (let j = 0; j < H && hit.length; j++) {
+        const la = lat(y + (j + 0.5) / H);
         for (let i = 0; i < W; i++) {
           const lo = lon(x + (i + 0.5) / W);
           for (const f of hit) {
             if (lo < f.bb[0] || lo > f.bb[2] || la < f.bb[1] || la > f.bb[3] || !inPoly(lo, la, f.r)) continue;
-            const v = f.e + 32768, k = (j * W + i) * 4;                // Terrarium: height = R*256 + G + B/256 - 32768
-            px[k] = Math.floor(v / 256); px[k + 1] = Math.floor(v) % 256; px[k + 2] = Math.round((v % 1) * 256); break;
+            put((j * W + i) * 4, f.e); break;
           }
         }
       }
@@ -894,12 +858,6 @@
         layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Regular'], 'text-size': 11.5,
           'text-offset': [0, -2.1], 'text-allow-overlap': false, 'text-optional': true },
         paint: { 'text-color': '#16191d', 'text-halo-color': '#ffffff', 'text-halo-width': 1.4 } });
-      map.addSource('ld', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-      map.addLayer({ id: 'ld-dot', type: 'circle', source: 'ld', paint: { 'circle-radius': 9, 'circle-color': '#0b2545',
-        'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2.5, 'circle-pitch-alignment': 'map' } });
-      map.addLayer({ id: 'ld-label', type: 'symbol', source: 'ld', layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'],
-        'text-size': 13, 'text-offset': [0, -1.7], 'text-allow-overlap': true },
-        paint: { 'text-color': '#0b2545', 'text-halo-color': '#ffffff', 'text-halo-width': 1.6 } });
       // station names: plain bold labels when zoomed out, yellow station name boards from zoom 12.8, growing with zoom
       map.addImage('nameboard', boardImage(), { pixelRatio: 2, stretchX: [[10, 38]], stretchY: [[10, 30]], content: [8, 7, 40, 33] });
       map.addLayer({ id: 'station-labels', type: 'symbol', source: 'stations', minzoom: 11,
@@ -980,18 +938,6 @@
     });
     $('follow').addEventListener('click', () => { follow ? stopFollow(true) : startFollow(); });
     $('sheet-toggle').addEventListener('click', () => setSheet($('app').classList.contains('sheet-min')));
-    $('ld-btn').addEventListener('click', checkLd);
-    $('ld-key').addEventListener('submit', (e) => {
-      e.preventDefault();
-      const v = $('ld-key-input').value.trim();
-      if (!/^rg_[A-Za-z0-9]{8,}$/.test(v)) { $('ld-msg').textContent = 'That does not look like a RailRadar key. It starts with rg_.'; return; }
-      localStorage.setItem('rrKey', v); $('ld-key-input').value = ''; $('ld-key').hidden = true; checkLd();
-    });
-    $('ld-forget').addEventListener('click', () => {
-      localStorage.removeItem('rrKey'); localStorage.removeItem('rrLeft'); showQuota();
-      $('ld-msg').textContent = 'Key removed from this browser.';
-    });
-    $('ld-list').addEventListener('click', (e) => { const b = e.target.closest('button[data-num]'); if (b) locateLd(b.dataset.num); });
     $('s-board').addEventListener('click', (e) => { const r = e.target.closest('tr[data-key]'); if (r) selectTrain(r.dataset.key); });
     $('s-board').addEventListener('keydown', (e) => { const r = e.target.closest('tr[data-key]'); if (r && e.key === 'Enter') selectTrain(r.dataset.key); });
   }

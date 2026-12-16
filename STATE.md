@@ -39,8 +39,7 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 ## Dead ends
 - Route pieces (4 km chunks): pieces ended on dead-end/opposite tracks, joins jumped across tracks. Replaced by route_whole.
 - Fill-extrusion bridges cannot slope (steps); used meshes. 'idle' never fires while trains animate.
-- maps.reclaim.city 403; MapLibre 'within' ignores polygons; zsh does not split $var (use eval in loops).
-- Test fps is noisy: 0.2 fps = test window hidden; compare paired runs only.
+- maps.reclaim.city 403; MapLibre 'within' ignores polygons; zsh needs eval to split $var; fps 0.2 = test window hidden.
 
 ## Open questions
 - Source of ferries.csv. Keep DECISIONS.md public? Delete branch railradar-test? Use WDP-4D sheet anywhere?

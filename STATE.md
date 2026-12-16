@@ -20,8 +20,7 @@ Local commits after it: STATE.md notes only, not pushed.
   `gh secret list`, value never seen).
 
 ## Unverified
-- fps with 4x CPU throttle never measured (60 fps desktop only). Panvel WDFC deck overlaps the station name board.
-- One platform label rendered as bare "PF" (empty ref after parse?): seen once, not traced.
+- fps with 4x CPU throttle never measured (60 fps desktop only). Panvel WDFC deck overlaps name board. One bare "PF" label seen.
 
 ## Next
 1. RailRadar bake: write `.github/workflows/railradar.yml` (cron, ~16 calls/day, key from secrets.RAILRADAR_KEY, never
@@ -42,8 +41,7 @@ Local commits after it: STATE.md notes only, not pushed.
 - Test Chrome caches index.html (Network.setCacheDisabled). Overpass: only overpass-api.de works (retry after 502).
 - Rail bridges from z12 tiles were displaced (put WDFC over Panvel station): use OSM rail extract.
 
-## Open questions
-- Source of ferries.csv. Keep DECISIONS.md public?
+## Open questions: source of ferries.csv; keep DECISIONS.md public?
 
 ## Key files
 - app.js: trains, separate(), trackPoint, follow, pick, addTrackDetail (rails/platforms/PF labels), terrain flatdem.

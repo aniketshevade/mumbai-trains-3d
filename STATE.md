@@ -19,16 +19,26 @@ Local commits after it: STATE.md notes only, not pushed.
 - RAILRADAR_KEY repo secret set by user on aniketshevade/mumbai-trains-live (2026-12-16 16:32 IST; name confirmed via
   `gh secret list`, value never seen).
 
+## Done 2026-12-16 evening (local, NOT pushed)
+- Locals keep to OSM one-way tracks (railway:preferred_direction, x25): wrong-way running 492 km -> 62 km; Andheri 70 right
+  / 4 wrong (OSM tags both Harbour tracks northbound). Stops prefer the m-Indicator platform (64% match). Overlap check 0 pairs.
+- RailRadar test: 33 of 480 requests (4 boards + 29 trains), via branch railradar-test workflow artifact (no main commit).
+  raw/railradar/*.json -> scripts/build_ld.py -> data/longdist.json (29 trains, 21 shapes, 395 KB): routed from the terminus
+  platform RailRadar names, halts on named platforms, parked before departure (<=30 min, platform gap), coach order -> kinds.
+  app.js merges it at load as line LD (mode 'ld'); ?debug&t=HH:MM clock for testing. Checked MMCT 17:05, CSMT 17:05/19:10.
+- Long-distance textures from the user's 15 sheets: scripts/make_ld_textures.py -> assets/rakes/ld_*.webp (668 KB).
+- Bridges from z14.4 are three.js meshes (bridges.js meshes(), vehicles.js addStatic): sloped deck, parapets, girder,
+  octagonal columns + caps, within 2.8 km of view; extrusions further out. Dadar 386k verts after thinning.
+- Roads from z15.8 at real width by class: asphalt, pavement, edge lines, dashed centre (app.js addRoadDetail).
+- fps Dadar z16: desktop 60.2; 4x CPU 12.6 (live site 12.4). Phone 390x844 checked.
+
 ## Unverified
 - fps with 4x CPU throttle never measured (60 fps desktop only). Panvel WDFC deck overlaps name board. One bare "PF" label seen.
 
 ## Next
-1. RailRadar bake: write `.github/workflows/railradar.yml` (cron, ~16 calls/day, key from secrets.RAILRADAR_KEY, never
-   logged) + `scripts/fetch_railradar.py` that resumes from a cache committed to the repo (e.g. data/rr_cache/):
-   first `GET /v1/stations/{code}/trains` for CSMT, LTT, MMCT, BDTS, DR, DDR, TNA, KYN, PNVL, BSR, BVI (+ ~1 more),
-   then `GET /v1/trains/{number}` per unique train (~400–460 total, under 480/month). Base https://api.railradar.in/v1,
-   header `Authorization: Bearer <key>`. Then a build step placing trains on mail/express tracks (lane 'express'),
-   no conflicts with suburban; measure head-on km.
+1. RailRadar full bake: 447 requests left this month. Originating trains: CSMT 67, MMCT 27, LTT 86, BDTS 63 (boards in
+   raw/railradar). Move the workflow to main with a cron (~15/day), cache responses as an artifact or in raw (not public
+   data/), then build_ld.py. Arrivals: reuse returnTrain routes reversed to save requests. Encode shapes as polylines.
 2. Parked aircraft, Tiny BLR style: landing heard → taxi to free OSM stand by terminal → parked till heard again
    (relay is stateless: new page sees only landings since open).
 3. Load time: network.json 2.9 MB (encode shape coords as polylines), bus.json 2.0 MB, bus_stops 0.9 MB, urban 315 KB;

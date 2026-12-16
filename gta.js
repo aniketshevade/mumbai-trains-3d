@@ -40,7 +40,7 @@
   function paintFor(l) {
     const sl = l['source-layer'], id = l.id;
     if (l.type === 'background') return { 'background-color': C.land };
-    if (l.source !== 'openmaptiles') return null;
+    if (l.source !== 'openmaptiles' || /^road-(pavement|asphalt|edge|centre)/.test(id)) return null;   // app.js's real-width roads keep their colours
     if (l.type === 'fill' && sl === 'water') return { 'fill-color': C.sea };
     if (l.type === 'line' && sl === 'waterway') return { 'line-color': C.sea };
     if (l.type === 'fill' && sl === 'landcover') return /wood|forest/.test(id)

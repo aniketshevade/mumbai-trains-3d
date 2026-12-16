@@ -20,7 +20,12 @@
   const SUN = [0.26, 0.26];                       // ground shadow shift per metre of height: light from the north-west
   const models = {}, defs = {}, lists = {}, batches = new Map(), shadows = new Map();
   let map = null, renderer = null, scene = null, camera = null, ready = false, lastMatrix = null, failed = !window.THREE;
-  const V = MTL.v3d = { define, put, pick, project, centre: () => centre(), layer: makeLayer, get ready() { return ready; }, get failed() { return failed; } };
+  const V = MTL.v3d = { define, put, pick, project, addStatic, centre: () => centre(), ground: (lon, lat) => ground(lon, lat), layer: makeLayer, get ready() { return ready; }, get failed() { return failed; } };
+  // static scenery (bridges.js): build(anchor, kx, ground) -> THREE.Object3D for the area around the anchor, rebuilt when
+  // the anchor moves, the terrain frame shifts or ground tiles arrive (throttled); visible(zoom) says when to draw it
+  const statics = [];
+  let staticAt = 0, lastStatic = 0;           // ground tiles arriving: rebuild once they settle, at most every 4 s
+  function addStatic(build, visible = () => true) { statics.push({ build, visible, obj: null }); staticAt = 1; if (map) map.triggerRepaint(); }
 
   /* ---------- models: a small reader for the glTF binaries make_models.py writes ---------- */
   function parseGlb(buf) {
@@ -69,7 +74,11 @@
   function texture(url, u) {                       // u: [offset, repeat] along the texture's width
     const key = `${url}|${u || ''}`;
     if (texCache.has(key)) return texCache.get(key);
-    const t = new THREE.TextureLoader().load(asset(url), () => map && map.triggerRepaint());   // the browser caches the file
+    const t = new THREE.TextureLoader().load(asset(url), () => {   // the browser caches the file
+      for (const m of t.userData.mats || []) { m.map = t; m.color.set('#ffffff'); m.visible = true; m.needsUpdate = true; }   // grey until the drawing arrives
+      t.userData.ready = true;
+      if (map) map.triggerRepaint();
+    });
     t.colorSpace = THREE.SRGBColorSpace;
     t.anisotropy = renderer ? renderer.capabilities.getMaxAnisotropy() : 1;
     if (u) { t.offset.x = u[0]; t.repeat.x = u[1]; }
@@ -80,12 +89,14 @@
     const s = typeof spec === 'string' ? { color: spec } : spec;
     const key = JSON.stringify(s);
     if (matCache.has(key)) return matCache.get(key);
-    const o = { color: new THREE.Color(s.map ? '#ffffff' : s.color || '#b0b4b9') };
-    if (s.map) o.map = texture(s.map, s.u);
-    if (s.alpha) o.alphaTest = 0.5;                  // cut-out views (boats, bus shelters): only the drawing shows
+    const tex = s.map ? texture(s.map, s.u) : null;
+    const o = { color: new THREE.Color(tex ? (tex.userData.ready ? '#ffffff' : '#b9bcc2') : s.color || '#b0b4b9') };
+    if (tex && tex.userData.ready) o.map = tex;
+    if (s.alpha) { o.alphaTest = 0.5; if (tex && !tex.userData.ready) o.visible = false; }   // cut-out views (boats, shelters): only the drawing shows
     if (s.opacity != null && s.opacity < 1) Object.assign(o, { transparent: true, opacity: s.opacity, depthWrite: false });
     if (s.xray) o.depthTest = false;                 // underground: seen through the terrain surface above it
     const m = new THREE.MeshLambertMaterial(o);
+    if (tex && !tex.userData.ready) (tex.userData.mats = tex.userData.mats || []).push(m);
     matCache.set(key, m);
     return m;
   }
@@ -189,7 +200,7 @@
     return {
       id: 'vehicles-3d', type: 'custom', renderingMode: '3d',
       onAdd(m, gl) {
-        m.on('sourcedata', (e) => { if (e.sourceId === 'dem' && e.tile) { gCache.clear(); dirty = true; } });
+        m.on('sourcedata', (e) => { if (e.sourceId === 'dem' && e.tile) { gCache.clear(); dirty = true; if (statics.length) staticAt = Math.max(performance.now() + 1500, lastStatic + 4000); } });
         map = m;
         camera = new THREE.Camera();
         scene = new THREE.Scene();
@@ -208,10 +219,21 @@
         if (!ready) return;
         lastMatrix = matrix.slice ? matrix.slice() : Array.from(matrix);
         const mc = map.getCenter();
-        if (!anchor || Math.abs(mc.lng - anchor.lng) > 0.03 || Math.abs(mc.lat - anchor.lat) > 0.03) { anchor = { lng: mc.lng, lat: mc.lat }; dirty = true; }
+        if (!anchor || Math.abs(mc.lng - anchor.lng) > 0.03 || Math.abs(mc.lat - anchor.lat) > 0.03) { anchor = { lng: mc.lng, lat: mc.lat }; dirty = true; staticAt = 1; }
         const c = anchor, origin = maplibregl.MercatorCoordinate.fromLngLat(c, 0), s = origin.meterInMercatorCoordinateUnits();
-        const ce = centre(); if (Math.abs(ce - lastCentre) > 0.5) { lastCentre = ce; dirty = true; }   // terrain frame moved
+        const ce = centre(); if (Math.abs(ce - lastCentre) > 0.5) { lastCentre = ce; dirty = true; staticAt = 1; }   // terrain frame moved
         if (dirty) { dirty = false; rebuild(c); }
+        const z = map.getZoom();
+        if (staticAt && performance.now() >= staticAt) {
+          staticAt = 0; lastStatic = performance.now();
+          const kx = 111320 * Math.cos(c.lat * Math.PI / 180);
+          for (const st of statics) {
+            if (st.obj) { scene.remove(st.obj); st.obj.traverse((o) => o.geometry && o.geometry.dispose()); st.obj = null; }
+            try { st.obj = st.build(c, kx, (lon, lat) => ground(lon, lat)); } catch (err) { console.warn('static scenery:', err); }
+            if (st.obj) scene.add(st.obj);
+          }
+        } else if (staticAt) map.triggerRepaint();
+        for (const st of statics) if (st.obj) st.obj.visible = st.visible(z);
         const model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, origin.z)
           .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
         camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(model);

@@ -6,7 +6,7 @@
   const PRE = 120, POST = 45;       // seconds a train sits at its origin before departure / at its terminus after arrival
   const DWELL = 20;                 // seconds stopped at each intermediate station
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
-  const CAR_M = { rail: 20.5, metro: 22 };
+  const CAR_M = { rail: 20.5, metro: 22, ld: 23.6 };   // ld: LHB coach over buffers
   const CARS = { VD: 8, WR: 12, CR: 12, HB: 12, TH: 12, PT: 12, M1: 4, M2A: 6, M2B: 6, M3: 8, M7: 6, NM1: 3 };
   const UNDERGROUND = new Set(['M3']);
   // Rake liveries, colours from the reference sheets. The timetable does not say which rake works a service,
@@ -24,13 +24,13 @@
   // 3D cars (vehicles.js, models from scripts/make_models.py) wear the rake sheets (assets/rakes, make_rake_textures.py)
   const V = window.MTL && window.MTL.v3d;
   const SOLID_Z = 12.3, HI_Z = 16;                              // cars replace dots from SOLID_Z; detailed models from HI_Z
-  const CAR_DIM = { rail: [20.7, 3.66, 4.15], metro: [22, 3.2, 3.9] };   // model length, width, height in metres
+  const CAR_DIM = { rail: [20.7, 3.66, 4.15], metro: [22, 3.2, 3.9], ld: [20.7, 3.66, 4.15] };   // model length, width, height in metres
   // metro decks on viaducts and Line 3 in its tunnel, in metres above the street (one height per line: depots and
   // ramps at the ends are not modelled)
   // lines with track but no trains, and why: Monorail suspended since 20 Sep 2025, no restart before 2027 (MMRDA, Nov 2026)
   const NOT_RUNNING = { MONO: 'suspended' };
   const ELEV = { M1: 13, M2A: 13, M2B: 13, M7: 13, NM1: 11, MONO: 10, M3: -14 };
-  const NOSE = { siemens_cr: ['raked', 0.027], siemens_wr: ['raked', 0.017], bombardier: ['raked', 0.017], ac: ['flat', 0.006], medha: ['flat', 0.009] };
+  const NOSE = { ld_wap5: ['flat', 0.004], ld_wap7: ['flat', 0.004], ld_wdp4d: ['flat', 0.004], ld_vb: ['raked', 0.03], siemens_cr: ['raked', 0.027], siemens_wr: ['raked', 0.017], bombardier: ['raked', 0.017], ac: ['flat', 0.006], medha: ['flat', 0.009] };
   const ROOF = { medha: '#9AA0A6', ac: '#B0B5BB' };
   function rakeTypeOf(tr) {
     const id = tr[0];
@@ -70,7 +70,10 @@
 
   /* ---------- time ---------- */
   const istDate = (offsetDays = 0) => new Date(Date.now() + IST * 1000 + offsetDays * 864e5);
-  const nowSec = () => ((Date.now() / 1000 + IST) % 86400 + 86400) % 86400;
+  // ?debug&t=HH:MM runs the clock from that time today (testing only)
+  const qs = new URLSearchParams(location.search), tq = qs.has('debug') && /^(\d\d):(\d\d)$/.exec(qs.get('t') || '');
+  const SHIFT = tq ? (+tq[1] * 3600 + +tq[2] * 60) - ((Date.now() / 1000 + IST) % 86400) : 0;
+  const nowSec = () => ((Date.now() / 1000 + IST + SHIFT) % 86400 + 86400) % 86400;
   const pad = (n) => String(n).padStart(2, '0');
   const hhmm = (s) => { s = ((Math.round(s) % 86400) + 86400) % 86400; return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s % 3600 / 60))}`; };
   const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -131,13 +134,16 @@
     if (t <= 0) return { km: km[0], i: 0, phase: 'wait' };
     if (t >= rel[n - 1]) return { km: km[n - 1], i: n - 1, phase: 'end' };
     let i = 0; while (i < n - 2 && rel[i + 1] <= t) i++;
-    const gap = rel[i + 1] - rel[i], dwell = Math.min(DWELL, gap * 0.25), arr = rel[i + 1] - dwell;
+    const gap = rel[i + 1] - rel[i], dwell = tp[4] ? Math.min(tp[4][i + 1], gap * 0.6) : Math.min(DWELL, gap * 0.25), arr = rel[i + 1] - dwell;
     if (t >= arr) return { km: km[i + 1], i: i + 1, phase: 'dwell' };
     const f = (t - rel[i]) / Math.max(1, arr - rel[i]);
     return { km: km[i] + (km[i + 1] - km[i]) * profile(f), i, phase: 'run' };
   }
 
-  const carsOf = (tr) => (tr[6] & 4 ? 15 : CARS[tr[0]] || 6);
+  // long-distance trips (data/longdist.json, RailRadar) carry their coach kinds, front first: tr[9] 'wap7,lhb_eog,...'
+  const ldKinds = new Map();
+  const kindsOf = (tr) => { let k = ldKinds.get(tr); if (!k) ldKinds.set(tr, k = tr[9].split(',')); return k; };
+  const carsOf = (tr) => (tr[0] === 'LD' ? kindsOf(tr).length : tr[6] & 4 ? 15 : CARS[tr[0]] || 6);
   // The timetable puts a train's head at the station point, the middle of the platform. A real rake stops with its cab
   // at the far end so it fills the platform: move the head forward by half the rake's length, never past the track's end.
   // The shift is the same everywhere along the run, so trains still move smoothly.
@@ -156,7 +162,7 @@
         const tr = trips[ti];
         if (!svc.has(tr[1]) || !visible.has(tr[0])) continue;
         const s = tripStart[ti] + off, e = tripEnd[ti] + off;
-        if (t < s - PRE || t > e + POST) continue;
+        if (t < s - (tr[8] || PRE) || t > e + POST) continue;   // tr[8]: a long-distance train parked before departure
         out.push({ key: `${ti}:${off}`, ti, off, loc: headAtPlatformEnd(tr, tpls[tr[4]], locate(tpls[tr[4]], t - s)) });
       }
     }
@@ -262,12 +268,18 @@
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
         const pf = trackPoint(sh, k1, dir, side), pb = trackPoint(sh, k0, dir, side);
         const dE = (pf[0] - pb[0]) * KX, dN = (pf[1] - pb[1]) * KY, L = Math.hypot(dE, dN) || 1;
-        const rear = c === units - 1 && c !== 0;
-        const it = { v: `${type}:${c === 0 || rear ? 'cab' : 'mid'}:${lod}${under ? ':u' : ''}`, lon: (pf[0] + pb[0]) / 2, lat: (pf[1] + pb[1]) / 2,
+        let rear = c === units - 1 && c !== 0, v = `${type}:${c === 0 || rear ? 'cab' : 'mid'}:${lod}${under ? ':u' : ''}`;
+        if (tr[0] === 'LD') {                            // each car its own kind; only locomotives and Vande Bharat ends have a cab
+          const kd = kindsOf(tr)[units === cars ? c : Math.min(cars - 1, Math.round(c * cars / units))];
+          const cab = kd === 'vb' || kd.startsWith('wap') || kd === 'wdp4d';
+          rear = rear && cab;
+          v = `ld_${kd}:${cab && (c === 0 || rear) ? 'cab' : 'mid'}:${lod}`;
+        }
+        const it = { v, lon: (pf[0] + pb[0]) / 2, lat: (pf[1] + pb[1]) / 2,
           y, yaw: Math.atan2(dN, dE) + (rear ? Math.PI : 0), sx: L / modelLen, sy: k, sz: k, sh: under ? 0 : 0.3, ref: key, k: 1 };
         cars3d.push(it);
-        if (parts && c % 3 === 1) cars3d.push({ ...it, v: metro ? 'part:panto_metro' : 'part:panto', sh: 0, ref: null });
-        if (parts && (metro || type === 'ac')) cars3d.push({ ...it, v: metro ? 'part:roof_ac_metro' : 'part:roof_ac', sh: 0, ref: null });
+        if (parts && (tr[0] === 'LD' ? c === 0 && v.includes('_wap') : c % 3 === 1)) cars3d.push({ ...it, v: metro ? 'part:panto_metro' : 'part:panto', sh: 0, ref: null });
+        if (parts && tr[0] !== 'LD' && (metro || type === 'ac')) cars3d.push({ ...it, v: metro ? 'part:roof_ac_metro' : 'part:roof_ac', sh: 0, ref: null });
       }
     }
     if (V) V.put('train', cars3d);
@@ -279,7 +291,9 @@
       const roof = metro ? '#CFD6DA' : ROOF[type] || '#C0C3C7', R = (f) => `assets/rakes/${f}`;
       // drawings have the cab on the left: the +Z side shows the cab drawing mirrored so the cab stays at the front;
       // intermediate cars show their drawing the right way round on both sides
-      const cab = { sideL: { map: R(p.cab), u: [u0, 1 - u0] }, sideR: { map: R(p.cab), u: [u0, 1 - u0] }, end_front: { map: R(p.front) }, end_rear: { map: R(p.back) }, roof };
+      // a locomotive has a cab at each end: its sides read the right way round like a coach, lettering and all
+      const loco = /^ld_(wap|wdp)/.test(type);
+      const cab = { sideL: { map: R(p.cab), u: loco ? undefined : [u0, 1 - u0] }, sideR: { map: R(p.cab), u: loco ? [1, -1] : [u0, 1 - u0] }, end_front: { map: R(p.front) }, end_rear: { map: R(p.back) }, roof };
       const mid = { sideL: { map: R(p.mid) }, sideR: { map: R(p.mid), u: [1, -1] }, end_front: { map: R(p.back) }, end_rear: { map: R(p.back) }, roof };
       const cm = metro ? 'metro_cab' : `emu_cab_${nose}`, mm = metro ? 'metro_mid' : 'emu_mid';
       for (const [lod, sfx] of [['hi', ''], ['lo', '_lo']]) {
@@ -300,10 +314,12 @@
   }
   function labelOf(tr) {
     const line = lineById[tr[0]];
+    if (tr[0] === 'LD') return `${tr[2]} ${tr[10]}`;
     const kind = tr[0] === 'VD' ? ' MEMU' : line.mode === 'rail' ? (tr[6] & 1 ? ' fast' : ' slow') : '';
     return `${net.headsigns[tr[3]]}${kind}`;
   }
   function typeBadge(tr) {
+    if (tr[0] === 'LD') return `<span class="fs m" title="${esc(tr[11])}">${esc(tr[2])}</span>`;
     if (lineById[tr[0]].mode !== 'rail') return '<span class="fs m" title="Metro">M</span>';
     if (tr[0] === 'VD') return '<span class="fs m" title="MEMU">MEMU</span>';
     const f = tr[6] & 1;
@@ -312,6 +328,7 @@
   }
   function typeOf(tr) {
     const line = lineById[tr[0]];
+    if (tr[0] === 'LD') return tr[11];
     if (line.mode !== 'rail') return 'Metro';
     return (tr[6] & 1 ? 'Fast' : 'Slow') + (tr[6] & 2 ? ' · AC' : '');
   }
@@ -499,7 +516,7 @@
     for (const L of ext.layers) if (L.tick) try { L.tick(); } catch (err) { console.warn(`${L.id} tick:`, err); }
     $('summary').textContent = [`${WEEKDAY[d.getUTCDay()]} · ${moving.length} trains moving`,
       ...ext.layers.map((L) => L.summary && L.summary()).filter(Boolean)].join(' · ');
-    for (const mode of ['rail', 'metro']) {
+    for (const mode of ['rail', 'ld', 'metro']) {
       const el = document.querySelector(`[data-gcount="${mode}"]`);
       if (el) el.textContent = net.lines.filter((l) => l.mode === mode && visible.has(l.id)).reduce((n, l) => n + (counts[l.id] || 0), 0);
     }
@@ -535,7 +552,7 @@
   function lineDot(l) { return `<span class="dot" style="--c:${l.color}"></span>`; }
 
   function buildLineList() {
-    const groups = [['rail', 'Suburban rail'], ['metro', 'Metro and monorail']];
+    const groups = [['rail', 'Suburban rail'], ['ld', 'Long distance'], ['metro', 'Metro and monorail']].filter(([m]) => net.lines.some((l) => l.mode === m));
     $('lines').innerHTML = groups.map(([mode, title]) => `
       <li class="group"><button type="button" class="group-toggle" aria-expanded="${!isPhone()}" data-mode="${mode}">
         <span class="label">${title}</span><span class="gcount" data-gcount="${mode}"></span>
@@ -729,7 +746,7 @@
   /* ---------- map ---------- */
   function trackGeoJSON() {
     return { type: 'FeatureCollection', features: net.shapes.map((sh, i) => {
-      const l = lineById[net.shape_line[i]]; if (!l) return null;
+      const l = lineById[net.shape_line[i]]; if (!l || l.mode === 'ld') return null;
       return { type: 'Feature', properties: { line: l.id, color: l.color, running: l.running, metro: l.mode === 'metro',
         elev: (ELEV[l.id] || 0) > 0, under: (ELEV[l.id] || 0) < 0 },
         geometry: { type: 'LineString', coordinates: sh.c } };
@@ -789,7 +806,34 @@
     }
     return pts;
   }
+  // Close up, roads at their real width the same way: asphalt by road class (OSM via the base tiles), a pavement each side,
+  // white edge lines and a dashed centre line on two-way roads. Bridges and tunnels are left out: bridges.js draws decks.
+  const ROAD_Z = 15.8;
+  function addRoadDetail(before) {
+    if (!map.getSource('openmaptiles')) return;
+    const W = ['*', ['match', ['get', 'class'], 'motorway', 11, 'trunk', 10.5, 'primary', 9.5, 'secondary', 8, 'tertiary', 7,
+      'minor', 5.5, 'service', 3.6, 5], ['case', ['==', ['get', 'oneway'], 1], 0.8, 1]];
+    const m = (e) => ['interpolate', ['exponential', 2], ['zoom'], 13, ['*', e, 0.1108], 22, ['*', e, 56.72]];
+    const filt = ['all', ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'], true, false],
+      ['!', ['match', ['get', 'brunnel'], ['bridge', 'tunnel'], true, false]]];
+    const fade = ['interpolate', ['linear'], ['zoom'], ROAD_Z, 0, ROAD_Z + 0.6, 1];
+    const base = { type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: ROAD_Z, filter: filt };
+    map.addLayer({ ...base, id: 'road-pavement', layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#d4d0dc', 'line-width': m(['+', W, 3.4]), 'line-opacity': fade } }, before);
+    map.addLayer({ ...base, id: 'road-asphalt', layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#7c7f88', 'line-width': m(W), 'line-opacity': fade } }, before);
+    for (const sd of [1, -1]) map.addLayer({ ...base, id: `road-edge-${sd > 0 ? 'r' : 'l'}`, minzoom: 16.5, filter: ['all', filt, ['!=', ['get', 'class'], 'service']],
+      layout: { 'line-join': 'round' },
+      paint: { 'line-color': '#f4f4f6', 'line-width': metres(0.15, 0.5), 'line-offset': m(['*', sd, ['-', ['/', W, 2], 0.45]]),
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 16.5, 0, 17, 0.9] } }, before);
+    map.addLayer({ ...base, id: 'road-centre', minzoom: 16.5,
+      filter: ['all', filt, ['!=', ['get', 'oneway'], 1], ['match', ['get', 'class'], ['minor', 'service'], false, true]],
+      layout: { 'line-join': 'round' },
+      paint: { 'line-color': '#f4f4f6', 'line-width': metres(0.15, 0.5), 'line-dasharray': [20, 30],
+        'line-opacity': ['interpolate', ['linear'], ['zoom'], 16.5, 0, 17, 0.9] } }, before);
+  }
   function addTrackDetail(before) {
+    addRoadDetail(before);
     const empty = { type: 'FeatureCollection', features: [] }, RZ = 15;
     map.addSource('rails', { type: 'geojson', data: empty, tolerance: 0.2 });
     map.addSource('platforms', { type: 'geojson', data: empty, tolerance: 0.2 });
@@ -1084,8 +1128,29 @@
     setupOrbit();
   }
 
+  /* ---------- long-distance trains (data/longdist.json, built by scripts/build_ld.py from RailRadar) ---------- */
+  // appended to the suburban timetable: its stations join the nearest suburban station within 350 m, else are added
+  async function mergeLongDistance(pending) {
+    const ld = await pending;
+    if (!ld) return;
+    const s0 = net.shapes.length, v0 = net.services.length, h0 = net.headsigns.length, t0 = tpls.length;
+    const stIx = ld.stations.map((st) => {
+      let best = -1, bd = 350;
+      net.stations.forEach((o, i) => { const d = Math.hypot((o.lon - st.lon) * KX, (o.lat - st.lat) * KY); if (d < bd) { bd = d; best = i; } });
+      if (best < 0) { net.stations.push({ id: st.id, name: st.name, lon: st.lon, lat: st.lat, lines: ['LD'] }); return net.stations.length - 1; }
+      if (!net.stations[best].lines.includes('LD')) net.stations[best].lines.push('LD');
+      return best;
+    });
+    net.lines.push(ld.line);
+    ld.shapes.forEach((sh) => { net.shapes.push(sh); net.shape_line.push('LD'); });
+    net.services.push(...ld.services); Object.assign(net.calendar, ld.calendar); net.headsigns.push(...ld.headsigns);
+    for (const tp of ld.tpl) tpls.push([tp[0].map((i) => stIx[i]), tp[1], tp[2], tp[3] + s0, tp[4]]);
+    for (const tr of ld.trips) trips.push([tr[0], tr[1] + v0, tr[2], tr[3] + h0, tr[4] + t0, ...tr.slice(5)]);
+  }
+
   /* ---------- boot ---------- */
   async function boot() {
+    const ldPending = fetch(ext.asset('data/longdist.json')).then((r) => (r.ok ? r.json() : null)).catch(() => null);   // alongside the timetable
     try {
       const [n, t] = await Promise.all(['data/network.json', 'data/trips.json'].map((u) => fetch(ext.asset(u)).then((r) => {
         if (!r.ok) throw new Error(u); return r.json(); })));
@@ -1094,6 +1159,7 @@
       $('summary').textContent = 'Could not load the timetable. Reload the page to try again.';
       return;
     }
+    await mergeLongDistance(ldPending);
     net.lines.forEach((l) => { lineById[l.id] = l; visible.add(l.id); });
     tripStart = trips.map((tr) => tr[5]);
     tripEnd = trips.map((tr) => { const r = tpls[tr[4]][1]; return tr[5] + r[r.length - 1]; });

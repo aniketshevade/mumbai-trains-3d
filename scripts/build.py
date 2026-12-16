@@ -172,6 +172,8 @@ class RailGraph:
                 continue
             tags = w.get('tags', {})
             svc = tags.get('service')
+            pdir = tags.get('railway:preferred_direction')
+            dirv = 1 if pdir == 'forward' else -1 if pdir == 'backward' else 0   # one-way track (OSM), else 0
             mult = 1.0 if not svc else 1.6 if svc == 'crossover' else 8.0
             if tags.get('usage') in ('industrial', 'freight') or 'Freight Corridor' in tags.get('name', ''):
                 mult = max(mult, 8.0)
@@ -186,7 +188,7 @@ class RailGraph:
                     continue
                 e = len(self.edges)
                 ax, ay = self.xy[a]; bx, by = self.xy[b]
-                self.edges.append((a, b, math.hypot(bx - ax, by - ay), mult, svc is None, *track_label(tags.get('name'))))
+                self.edges.append((a, b, math.hypot(bx - ax, by - ay), mult, svc is None, *track_label(tags.get('name')), dirv))
                 self.adj[a].append(e); self.adj[b].append(e)
                 for cx in range(int(min(ax, bx) // self.CELL), int(max(ax, bx) // self.CELL) + 1):
                     for cy in range(int(min(ay, by) // self.CELL), int(max(ay, by) // self.CELL) + 1):
@@ -202,7 +204,7 @@ class RailGraph:
                         return True
         return False
 
-    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None, plat=None, stops_xy=()):
+    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None, plat=None, stops_xy=(), want=()):
         if line:
             corridor = 90.0                                 # wide enough to see every track of a 10-track approach
         """Path over real tracks that follows a shape [(lon, lat, km)], preferring tracks on the left of the
@@ -260,9 +262,14 @@ class RailGraph:
                 mx = (self.xy[a][0] + self.xy[b][0]) / 2; my = (self.xy[a][1] + self.xy[b][1]) / 2
                 if (int(mx // self.CELL), int(my // self.CELL)) in stop_cells:
                     if e not in self.pf_cache:
-                        self.pf_cache[e] = plat.nearest(mx, my, plat.BESIDE)[0]
-                    pd = self.pf_cache[e]
+                        self.pf_cache[e] = plat.nearest(mx, my, plat.BESIDE)
+                    pd, pid = self.pf_cache[e]
                     mult *= 0.6 if pd <= plat.FACE else 2.2 if pd <= plat.BESIDE else 1.0
+                    # the timetable's platform number (m-Indicator) for the stop this platform belongs to
+                    if PFW and pd <= plat.FACE and pid is not None and want:
+                        wx, wy, nums = min(want, key=lambda w: (w[0] - mx) ** 2 + (w[1] - my) ** 2)
+                        if nums and (wx - mx) ** 2 + (wy - my) ** 2 < 450 ** 2:
+                            mult *= PFG if nums & plat.nums(pid) else PFB
             cost[e] = L * mult * (1.0 + (0.8 if rel < -0.8 else 0.0)) + L * 0.004 * d
 
         nodes = {n for e in cand for n in self.edges[e][:2]}
@@ -290,6 +297,9 @@ class RailGraph:
                     continue
                 v = self.edges[e][1] if self.edges[e][0] == u else self.edges[e][0]
                 w = cost[e]
+                dv = self.edges[e][7]
+                if DIRW and dv and (dv == 1) != (u == self.edges[e][0]):
+                    w *= DIRW                               # against a one-way track's direction (OSM)
                 if used is not None:
                     if (v, u) in used:
                         w *= 10.0                           # a track already used the other way: head-on, avoid
@@ -374,6 +384,9 @@ class Platforms:
         if '-' in src and len(nums) == 2 and re.search(r'\d\s*-\s*\d', src):
             pass                                            # '16-17': two faces of one island
         return ' · '.join(dict.fromkeys(nums))[:16]
+
+    def nums(self, pid):
+        return set(self.polys[pid]['ref'].split(' · ')) - {''}
 
     def nearest(self, x, y, reach):
         """(metres, platform id) of the platform edge nearest (x, y) within reach, else (inf, None)."""
@@ -591,9 +604,14 @@ def suburban(o):
     o.platforms = plat
     o.rails = graph.ways
     shape_stops = collections.defaultdict(set)                # stations any trip of a shape stops at
+    shape_pf = collections.defaultdict(lambda: collections.defaultdict(collections.Counter))   # its platform numbers
     for t in trips:
         if t['trip_id'] not in dupes:
             shape_stops[t['shape_id']].update(r[1] for r in st[t['trip_id']])
+            for r in st[t['trip_id']]:
+                n = MI_PF.get((t['trip_short_name'], r[1]))
+                if n:
+                    shape_pf[t['shape_id']][r[1]][n] += 1
     routed_n, use_old, use_new = 0, collections.defaultdict(set), collections.defaultdict(set)
     n_trips = collections.Counter(t['shape_id'] for t in trips if t['trip_id'] not in dupes)
     paths = {}
@@ -603,8 +621,10 @@ def suburban(o):
         if graph.route(shape_pts[sid]) is not None:          # the old rule, only to report how much it shared
             for a, b in zip(graph.last_path, graph.last_path[1:]):
                 use_old[(a, b)].add(group)
-        sxy = [xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in sorted(shape_stops[sid]) if c in stops]
-        routed = graph.route(shape_pts[sid], line=line, fast=fast, used=use_new, group=group, plat=plat, stops_xy=sxy)
+        codes_s = [c for c in sorted(shape_stops[sid]) if c in stops]
+        sxy = [xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes_s]
+        want = [(x, y, {shape_pf[sid][c].most_common(1)[0][0]} if shape_pf[sid][c] else set()) for (x, y), c in zip(sxy, codes_s)]
+        routed = graph.route(shape_pts[sid], line=line, fast=fast, used=use_new, group=group, plat=plat, stops_xy=sxy, want=want)
         if routed is not None:
             paths[sid] = (list(graph.last_path), [p[2] for p in routed])
             for a, b in zip(graph.last_path, graph.last_path[1:]):
@@ -612,6 +632,30 @@ def suburban(o):
         routed_n += routed is not None
         shape_idx[sid], disp_xy[sid] = o.shape(line, routed or shape_pts[sid], on_track=routed is not None)
     print(f'suburban: {routed_n}/{len(raw_shapes)} shapes put on real OSM tracks')
+    eix = {}
+    for e, ed in enumerate(graph.edges):
+        eix[(ed[0], ed[1])] = e; eix[(ed[1], ed[0])] = e
+    wrong = sum(graph.edges[eix[(a, b)]][2] for nodes, _ in paths.values() for a, b in zip(nodes, nodes[1:])
+                if graph.edges[eix[(a, b)]][7] and (graph.edges[eix[(a, b)]][7] == 1) != (a == graph.edges[eix[(a, b)]][0])) / 1000
+    print(f'suburban: {wrong:.1f} km of patterns run against a one-way track')
+    pf_ok = [0, 0]
+    for sid, (nodes, _) in paths.items():
+        for c in shape_stops[sid]:
+            if c not in stops or not shape_pf[sid][c]:
+                continue
+            n = shape_pf[sid][c].most_common(1)[0][0]
+            sx, sy = xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat']))
+            got = None
+            for a, b in zip(nodes, nodes[1:]):
+                mx, my = (graph.xy[a][0] + graph.xy[b][0]) / 2, (graph.xy[a][1] + graph.xy[b][1]) / 2
+                if (mx - sx) ** 2 + (my - sy) ** 2 < 400 ** 2:
+                    d, pid = plat.nearest(mx, my, plat.FACE)
+                    if pid is not None and plat.nums(pid):
+                        got = got or set()
+                        got |= plat.nums(pid)
+            if got:
+                pf_ok[1] += 1; pf_ok[0] += n in got
+    print(f'suburban: {pf_ok[0]} of {pf_ok[1]} pattern stops (with OSM platform numbers) use the timetable platform')
     # stretches still shared head-on: the map draws trains there offset to their left, so they pass side by side
     for sid, (nodes, kms) in paths.items():
         ranges = []
@@ -902,6 +946,9 @@ def write_track_detail(o):
 
 
 MI_ROWS, MI_PF, MI_15, MI_CODE = [], {}, set(), None
+DIRW = 25.0             # cost x for running against an OSM one-way track (railway:preferred_direction)
+PFG, PFB = 0.7, 1.45    # cost x at a stop for the platform the timetable names / another platform
+PFW = True
 
 
 def main():

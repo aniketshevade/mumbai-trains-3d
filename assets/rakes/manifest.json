@@ -52,5 +52,107 @@
   "mid": "metro_nm1_mid.png",
   "front": "metro_nm1_front.png",
   "back": "metro_nm1_back.png"
+ },
+ "ld_wap5": {
+  "cab": "ld_wap5_side.webp",
+  "mid": "ld_wap5_side.webp",
+  "front": "ld_wap5_front.webp",
+  "back": "ld_wap5_back.webp"
+ },
+ "ld_wap7": {
+  "cab": "ld_wap7_side.webp",
+  "mid": "ld_wap7_side.webp",
+  "front": "ld_wap7_front.webp",
+  "back": "ld_wap7_back.webp"
+ },
+ "ld_wdp4d": {
+  "cab": "ld_wdp4d_side.webp",
+  "mid": "ld_wdp4d_side.webp",
+  "front": "ld_wdp4d_front.webp",
+  "back": "ld_wdp4d_back.webp"
+ },
+ "ld_lhb_sl": {
+  "cab": "ld_lhb_sl_side.webp",
+  "mid": "ld_lhb_sl_side.webp",
+  "front": "ld_lhb_sl_front.webp",
+  "back": "ld_lhb_sl_back.webp"
+ },
+ "ld_lhb_3a": {
+  "cab": "ld_lhb_3a_side.webp",
+  "mid": "ld_lhb_3a_side.webp",
+  "front": "ld_lhb_3a_front.webp",
+  "back": "ld_lhb_3a_back.webp"
+ },
+ "ld_lhb_2a": {
+  "cab": "ld_lhb_2a_side.webp",
+  "mid": "ld_lhb_2a_side.webp",
+  "front": "ld_lhb_2a_front.webp",
+  "back": "ld_lhb_2a_back.webp"
+ },
+ "ld_lhb_gs": {
+  "cab": "ld_lhb_gs_side.webp",
+  "mid": "ld_lhb_gs_side.webp",
+  "front": "ld_lhb_gs_front.webp",
+  "back": "ld_lhb_gs_back.webp"
+ },
+ "ld_lhb_eog": {
+  "cab": "ld_lhb_eog_side.webp",
+  "mid": "ld_lhb_eog_side.webp",
+  "front": "ld_lhb_eog_front.webp",
+  "back": "ld_lhb_eog_back.webp"
+ },
+ "ld_rajdhani": {
+  "cab": "ld_rajdhani_side.webp",
+  "mid": "ld_rajdhani_side.webp",
+  "front": "ld_rajdhani_front.webp",
+  "back": "ld_rajdhani_back.webp"
+ },
+ "ld_duronto": {
+  "cab": "ld_duronto_side.webp",
+  "mid": "ld_duronto_side.webp",
+  "front": "ld_duronto_front.webp",
+  "back": "ld_duronto_back.webp"
+ },
+ "ld_shatabdi": {
+  "cab": "ld_shatabdi_side.webp",
+  "mid": "ld_shatabdi_side.webp",
+  "front": "ld_shatabdi_front.webp",
+  "back": "ld_shatabdi_back.webp"
+ },
+ "ld_humsafar": {
+  "cab": "ld_humsafar_side.webp",
+  "mid": "ld_humsafar_side.webp",
+  "front": "ld_humsafar_front.webp",
+  "back": "ld_humsafar_back.webp"
+ },
+ "ld_antyodaya": {
+  "cab": "ld_antyodaya_side.webp",
+  "mid": "ld_antyodaya_side.webp",
+  "front": "ld_antyodaya_front.webp",
+  "back": "ld_antyodaya_front.webp"
+ },
+ "ld_icf_sl": {
+  "cab": "ld_icf_sl_side.webp",
+  "mid": "ld_icf_sl_side.webp",
+  "front": "ld_icf_sl_front.webp",
+  "back": "ld_icf_sl_back.webp"
+ },
+ "ld_tejas": {
+  "cab": "ld_tejas_side.webp",
+  "mid": "ld_tejas_side.webp",
+  "front": "ld_tejas_front.webp",
+  "back": "ld_tejas_back.webp"
+ },
+ "ld_vb": {
+  "cab": "ld_vb_side.webp",
+  "mid": "ld_vb_side.webp",
+  "front": "ld_vb_front.webp",
+  "back": "ld_vb_back.webp"
+ },
+ "ld_vb_mid": {
+  "cab": "ld_vb_mid_side.webp",
+  "mid": "ld_vb_mid_side.webp",
+  "front": "ld_vb_mid_front.webp",
+  "back": "ld_vb_mid_back.webp"
  }
 }

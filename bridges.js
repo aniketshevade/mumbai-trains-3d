@@ -6,7 +6,9 @@
   'use strict';
   const MTL = window.MTL = window.MTL || { layers: [] };
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
-  const GRADE = 0.05, STEP = 12, PIER = 36, MINZ = 12.5;
+  const GRADE = 0.05, STEP = 6, PIER = 36, MINZ = 12.5;
+  // over a railway a road deck's underside clears an electrified line (6.2 m) and slopes away at 8% from the crossing
+  const CLEAR = 6.2, CLEAR_GRADE = 0.08;
   const DECK = ['#e6e4ec', '#a29fae'], SLAB = [1.4, 2.0], PIER_C = '#bcbec3';    // road, rail
   let grid = null, segs = [];
 
@@ -23,8 +25,10 @@
     }
     return pts;
   }
-  // the polyline resampled every STEP metres, with the deck height at each point
-  function resample(pts, peak) {
+  // the polyline resampled every STEP metres, with the deck height at each point: an S-curve up from each end to the
+  // peak (no kink where the ramp meets the level), raised where it crosses a railway
+  const ease = (t) => t * t * (3 - 2 * t);
+  function resample(pts, peak, cross = [], slab = 1.4) {
     const out = [], len = [0];
     for (let i = 1; i < pts.length; i++) len.push(len[i - 1] + Math.hypot((pts[i][0] - pts[i - 1][0]) * KX, (pts[i][1] - pts[i - 1][1]) * KY));
     const L = len[len.length - 1], n = Math.max(1, Math.round(L / STEP)), ramp = Math.max(1, peak / GRADE);
@@ -32,25 +36,33 @@
       const s = L * k / n;
       while (j < pts.length - 2 && len[j + 1] < s) j++;
       const f = (s - len[j]) / ((len[j + 1] - len[j]) || 1);
-      out.push({ at: [pts[j][0] + (pts[j + 1][0] - pts[j][0]) * f, pts[j][1] + (pts[j + 1][1] - pts[j][1]) * f],
-        h: peak * Math.min(1, Math.min(s, L - s) / ramp), s });
+      let h = peak * ease(Math.min(1, Math.min(s, L - s) / ramp));
+      for (const c of cross) h = Math.max(h, CLEAR + slab - CLEAR_GRADE * Math.abs(s - c));
+      out.push({ at: [pts[j][0] + (pts[j + 1][0] - pts[j][0]) * f, pts[j][1] + (pts[j + 1][1] - pts[j][1]) * f], h, s });
     }
     return { pts: out, L };
   }
   function build(list) {
     const feats = [];
     grid = new Map(); segs = [];
-    list.forEach(([kind, w, peak, enc]) => {
-      const { pts, L } = resample(decode(enc), peak), hw = w / 2;
+    list.forEach(([kind, w, peak, enc, cross]) => {
+      const { pts, L } = resample(decode(enc), peak, cross || [], SLAB[kind]), hw = w / 2;
+      // consecutive 6 m pieces at (nearly) one height become one curved slab: smooth ramps, few polygons on the level
+      let run = null;
+      const flush = () => {
+        if (run) feats.push({ type: 'Feature', properties: { c: DECK[kind], b: Math.max(0, run.top - SLAB[kind]), h: run.top },
+          geometry: { type: 'Polygon', coordinates: [[...run.L, ...run.R.reverse(), run.L[0]]] } });
+        run = null;
+      };
       for (let i = 0; i < pts.length - 1; i++) {
         const a = pts[i], b = pts[i + 1];
         const dx = (b.at[0] - a.at[0]) * KX, dy = (b.at[1] - a.at[1]) * KY, d = Math.hypot(dx, dy) || 1, ux = dx / d, uy = dy / d;
         const nx = -uy * hw, ny = ux * hw, ex = ux * 0.3, ey = uy * 0.3;             // sideways half-width, small overlap along
         const P = (p, sx, sy) => [(p.at[0] * KX + sx) / KX, (p.at[1] * KY + sy) / KY];
         const top = (a.h + b.h) / 2;
-        if (top < 0.25) continue;
-        feats.push({ type: 'Feature', properties: { c: DECK[kind], b: Math.max(0, top - SLAB[kind]), h: top },
-          geometry: { type: 'Polygon', coordinates: [[P(a, nx - ex, ny - ey), P(b, nx + ex, ny + ey), P(b, -nx + ex, -ny + ey), P(a, -nx - ex, -ny - ey), P(a, nx - ex, ny - ey)]] } });
+        if (top < 0.25) { flush(); continue; }
+        if (run && Math.abs(top - run.top) < 0.12) { run.L.push(P(b, nx + ex, ny + ey)); run.R.push(P(b, -nx + ex, -ny + ey)); run.n++; run.top += (top - run.top) / run.n; }
+        else { flush(); run = { top, n: 1, L: [P(a, nx - ex, ny - ey), P(b, nx + ex, ny + ey)], R: [P(a, -nx - ex, -ny - ey), P(b, -nx + ex, -ny + ey)] }; }
         segs.push({ a: a.at, b: b.at, ha: a.h, hb: b.h, hw: hw + 1, brg: Math.atan2(dx, dy), kind });
         const si = segs.length - 1;
         for (let cx = Math.floor(Math.min(a.at[0], b.at[0]) * 2000); cx <= Math.floor(Math.max(a.at[0], b.at[0]) * 2000); cx++)
@@ -64,6 +76,7 @@
             geometry: { type: 'Polygon', coordinates: [[P(mid, qx - ux * pl, qy - uy * pl), P(mid, qx + ux * pl, qy + uy * pl), P(mid, -qx + ux * pl, -qy + uy * pl), P(mid, -qx - ux * pl, -qy - uy * pl), P(mid, qx - ux * pl, qy - uy * pl)]] } });
         }
       }
+      flush();
     });
     return { type: 'FeatureCollection', features: feats };
   }

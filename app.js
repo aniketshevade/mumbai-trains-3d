@@ -807,12 +807,17 @@
         'fill-extrusion-opacity': ['interpolate', ['linear'], ['zoom'], 14, 0, 14.8, 1] } }, before);
     map.addLayer({ id: 'platform-edge', type: 'line', source: 'platforms', minzoom: 15.5, layout: { 'line-join': 'round' },
       paint: { 'line-color': '#ffd100', 'line-width': metres(0.6, 0.8) } }, before);
+    // platform numbers as OSM records them (302 of 387 platforms), painted on the platform like a station's PF board
+    map.addLayer({ id: 'platform-numbers', type: 'symbol', source: 'platforms', minzoom: 16.3, filter: ['!=', ['get', 'ref'], ''],
+      layout: { 'text-field': ['concat', 'PF ', ['get', 'ref']], 'text-font': ['Noto Sans Bold'],
+        'text-size': ['interpolate', ['linear'], ['zoom'], 16.3, 11, 19, 15], 'text-padding': 1, 'text-optional': true },
+      paint: { 'text-color': '#111214', 'text-halo-color': '#ffd100', 'text-halo-width': 2.2 } });
     // the base map's own rail lines would show under ours, slightly off: keep them only while ours are not drawn
     for (const id of ['railway', 'railway_dashline', 'railway_service', 'railway_service_dashline']) if (map.getLayer(id)) map.setLayerZoomRange(id, map.getLayer(id).minzoom || 0, RZ + 0.6);
     Promise.all(['data/rails.json', 'data/platforms.json'].map((u) => fetch(ext.asset(u)).then((r) => r.json()))).then(([rails, plats]) => {
       map.getSource('rails').setData({ type: 'FeatureCollection', features: rails.map(([s, enc]) => ({ type: 'Feature', properties: { s },
         geometry: { type: 'LineString', coordinates: decodeP(enc, 1e6) } })) });
-      map.getSource('platforms').setData({ type: 'FeatureCollection', features: plats.map((enc) => ({ type: 'Feature', properties: {},
+      map.getSource('platforms').setData({ type: 'FeatureCollection', features: plats.map(([enc, ref]) => ({ type: 'Feature', properties: { ref },
         geometry: { type: 'Polygon', coordinates: [decodeP(enc, 1e6)] } })) });
     }).catch((err) => console.warn('track detail unavailable:', err));
   }

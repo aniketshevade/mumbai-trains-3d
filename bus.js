@@ -506,11 +506,6 @@
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 3, 15, 4.5], 'circle-color': ['get', 'c'],
         'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 13, 1.2],
         'circle-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1], 'circle-stroke-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1] } }, 'stations');
-    // NMMT's white livery all but vanishes on the pale map once buses are 3D: a dark disc in its colour lies under each
-    // one (the sheet itself stays as drawn)
-    map.addLayer({ id: 'bus-plate', type: 'circle', source: 'bus', minzoom: BODY_Z, filter: ['==', ['get', 'a'], 'NMMT'],
-      paint: { 'circle-radius': ['interpolate', ['exponential', 2], ['zoom'], BODY_Z, 9, 16.5, 11, 18, 26, 20, 100],
-        'circle-color': AG.NMMT.color, 'circle-opacity': 0.55, 'circle-blur': 0.15, 'circle-pitch-alignment': 'map' } }, 'stations');
     map.addLayer({ id: 'bus-sel', type: 'circle', source: 'bus', filter: ['==', ['get', 'sel'], 1],
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 9, 16, 18], 'circle-color': 'rgba(0,0,0,0)',
         'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } }, 'stations');

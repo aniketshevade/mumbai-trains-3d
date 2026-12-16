@@ -16,11 +16,16 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 - Terrain knee + median. GTA VI look: green ground, lavender urban (scripts/build_urban.py → data/urban.json).
 - Checked: Kurla, Nerul, Dadar z16–17.8, zoomed-out z10.2, phone 390x844; 60 fps at Dadar z16 desktop.
 
-## Not done (user asked, still open)
-1. Long-distance Indian Railways trains from timetable (no source chosen yet; datameet 2016 is stale; needs user OK on source).
-2. Airport schedules → parked aircraft at stands (BOM/NMI; Adani sites or AeroDataBox key; needs source decision).
-3. Load-time audit: data sizes network.json 2.9 MB, bus.json 2.0 MB, bus_stops 0.9 MB, urban 315 KB, rails 177 KB.
-4. Not looked at: Marine Lines close-up after bridge fix, 4x-CPU fps, terrain spikes area the user saw (unknown spot).
+## Done after dbb4eca (local, NOT pushed)
+- NMMT disc removed; rail bridges from OSM extract; road-over-rail clearance; smooth decks (checked Marine Lines, Panvel).
+- Platform numbers (PF n) from z16.3. prompts/long-distance-sheets.md: image prompts for Mumbai long-distance trains.
+
+## Next (user asked)
+1. RailRadar bake: user adds key as repo secret (`gh secret set RAILRADAR_KEY -R aniketshevade/mumbai-trains-live`);
+   GitHub Action cron ~16 calls/day → raw/railradar cache → build step → timetable trains on express/mail-line tracks.
+2. Parked aircraft, Tiny BLR style: landing heard → taxi to free stand by terminal (OSM stands) → parked till heard again.
+3. Load time: network.json 2.9 MB (shape coords as JSON arrays: encode polylines), bus.json 2.0 MB, bus_stops 0.9 MB,
+   urban 315 KB; lazy-load buses/stops after first paint; check pick()/draw cost with 4x CPU.
 
 ## Limits (known, told to user)
 - Bridge heights estimated from length (no OSM clearance); chained flyovers look tall; non-bridge approach ramps stay

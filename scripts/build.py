@@ -352,7 +352,7 @@ class Platforms:
                     continue                                # a metro, monorail or bus platform: not on suburban track
                 area = len(pts) > 3 and pts[0] == pts[-1]
                 pid = len(self.polys)
-                self.polys.append({'pts': pts, 'area': area, 'xy': pxy})
+                self.polys.append({'pts': pts, 'area': area, 'xy': pxy, 'ref': self.ref(tags)})
                 for a, b in zip(pxy, pxy[1:]):
                     si = len(self.segs)
                     self.segs.append((a, b, pid))
@@ -360,6 +360,20 @@ class Platforms:
                         for cy in range(int(min(a[1], b[1]) // self.CELL), int(max(a[1], b[1]) // self.CELL) + 1):
                             self.grid[(cx, cy)].append(si)
         print(f'platforms: {len(self.polys)} OSM platforms beside suburban tracks')
+
+    @staticmethod
+    def ref(tags):
+        """Platform numbers as OSM gives them (ref, else the numbers in a name like 'Platform 2,3'), e.g. '2 · 3', or ''."""
+        import re
+        src = tags.get('ref') or tags.get('local_ref') or ''
+        if not src:
+            n = tags.get('name') or ''
+            if re.search(r'platform|pf|^[0-9]', n, re.I):
+                src = n
+        nums = re.findall(r'\d+[A-Z]?', src)
+        if '-' in src and len(nums) == 2 and re.search(r'\d\s*-\s*\d', src):
+            pass                                            # '16-17': two faces of one island
+        return ' · '.join(dict.fromkeys(nums))[:16]
 
     def nearest(self, x, y, reach):
         """(metres, platform id) of the platform edge nearest (x, y) within reach, else (inf, None)."""
@@ -863,7 +877,7 @@ def encode(pts, f=1e6):
 def write_track_detail(o):
     """data/platforms.json: platform outlines (areas as drawn in OSM, centre-line platforms widened to 7 m);
     data/rails.json: every OSM running line and siding the trains are routed on, for drawing rails and sleepers."""
-    rings = []
+    rings, labelled = [], 0
     for p in o.platforms.polys:
         pts = p['pts']
         if not p['area']:
@@ -873,7 +887,8 @@ def write_track_detail(o):
                 dx, dy = b[0] - a[0], b[1] - a[1]; n = math.hypot(dx, dy) or 1
                 L.append(((x - dy / n * hw) / KX, (y + dx / n * hw) / KY)); R.append(((x + dy / n * hw) / KX, (y - dx / n * hw) / KY))
             pts = L + R[::-1] + [L[0]]
-        rings.append(encode(simplify([(*xy(*q), q) for q in pts], 0.3) and [q[2] for q in simplify([(*xy(*q), q) for q in pts], 0.3)]))
+        rings.append([encode([q[2] for q in simplify([(*xy(*q), q) for q in pts], 0.3)]), p['ref']])
+        labelled += bool(p['ref'])
     with open(os.path.join(OUT, 'platforms.json'), 'w') as f:
         json.dump(rings, f, separators=(',', ':'))
     rails = []
@@ -882,7 +897,7 @@ def write_track_detail(o):
         rails.append([0 if svc is None else 1, encode([q[2] for q in s])])
     with open(os.path.join(OUT, 'rails.json'), 'w') as f:
         json.dump(rails, f, separators=(',', ':'))
-    print('platforms.json', len(rings), 'outlines,', os.path.getsize(os.path.join(OUT, 'platforms.json')) // 1024, 'KB;',
+    print('platforms.json', len(rings), 'outlines,', labelled, 'with numbers,', os.path.getsize(os.path.join(OUT, 'platforms.json')) // 1024, 'KB;',
           'rails.json', len(rails), 'ways,', os.path.getsize(os.path.join(OUT, 'rails.json')) // 1024, 'KB')
 
 

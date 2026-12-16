@@ -859,11 +859,49 @@
     // the base map's own rail lines would show under ours, slightly off: keep them only while ours are not drawn
     for (const id of ['railway', 'railway_dashline', 'railway_service', 'railway_service_dashline']) if (map.getLayer(id)) map.setLayerZoomRange(id, map.getLayer(id).minzoom || 0, RZ + 0.6);
     Promise.all(['data/rails.json', 'data/platforms.json'].map((u) => fetch(ext.asset(u)).then((r) => r.json()))).then(([rails, plats]) => {
-      map.getSource('rails').setData({ type: 'FeatureCollection', features: rails.map(([s, enc]) => ({ type: 'Feature', properties: { s },
-        geometry: { type: 'LineString', coordinates: decodeP(enc, 1e6) } })) });
+      const lines = rails.map(([s, enc]) => [s, decodeP(enc, 1e6)]);
+      map.getSource('rails').setData({ type: 'FeatureCollection', features: lines.map(([s, c]) => ({ type: 'Feature', properties: { s },
+        geometry: { type: 'LineString', coordinates: c } })) });
+      indexRails(lines);
       map.getSource('platforms').setData({ type: 'FeatureCollection', features: plats.map(([enc, ref]) => ({ type: 'Feature', properties: { ref },
         geometry: { type: 'Polygon', coordinates: [decodeP(enc, 1e6)] } })) });
     }).catch((err) => console.warn('track detail unavailable:', err));
+  }
+
+  // Station sheds: OSM building outlines over the tracks (CSMT's platform roofs) would hide the rails while the trains draw
+  // over them. A 3D building with a running rail inside its outline is drawn flat. Rails are sampled every 8 m into a grid;
+  // buildings in view are tested after each move (feature-state 'shed').
+  const railGrid = new Map(), RG = 0.0004;
+  function indexRails(lines) {
+    for (const [, c] of lines) for (let i = 0; i < c.length - 1; i++) {
+      const a = c[i], b = c[i + 1], n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) / 8));
+      for (let k = 0; k < n; k++) {
+        const p = [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n], key = `${Math.floor(p[0] / RG)},${Math.floor(p[1] / RG)}`;
+        let g = railGrid.get(key); if (!g) railGrid.set(key, g = []); g.push(p);
+      }
+    }
+    flattenSheds();
+  }
+  const shedChecked = new Set(), shedIds = new Set();
+  const inside = (p, ring) => { let o = false; for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j]; if ((yi > p[1]) !== (yj > p[1]) && p[0] < (xj - xi) * (p[1] - yi) / (yj - yi) + xi) o = !o; } return o; };
+  function flattenSheds() {
+    if (!railGrid.size || !map.getLayer('buildings-3d') || map.getZoom() < 14) return;
+    for (const f of map.queryRenderedFeatures(undefined, { layers: ['buildings-3d'] })) {
+      if (f.id == null || shedIds.has(f.id)) continue;
+      const rings = f.geometry.type === 'Polygon' ? [f.geometry.coordinates[0]] : f.geometry.coordinates.map((p) => p[0]);
+      const pk = `${f.id}|${rings[0][0]}`;                  // one building comes in a piece per tile: test each piece
+      if (shedChecked.has(pk)) continue;
+      shedChecked.add(pk);
+      let hit = 0;
+      for (const ring of rings) {
+        let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+        for (const [x, y] of ring) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+        for (let gx = Math.floor(x0 / RG); gx <= Math.floor(x1 / RG); gx++) for (let gy = Math.floor(y0 / RG); gy <= Math.floor(y1 / RG); gy++)
+          for (const p of railGrid.get(`${gx},${gy}`) || []) if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1 && inside(p, ring)) hit++;
+      }
+      if (hit >= 3) { shedIds.add(f.id); map.setFeatureState({ source: 'openmaptiles', sourceLayer: 'building', id: f.id }, { shed: true }); }
+    }
   }
 
   function setupMap() {
@@ -1002,8 +1040,15 @@
           paint: { 'fill-extrusion-color': '#e6e7ea', 'fill-extrusion-opacity': 0.55,
             // OSM has typo heights (an apartment of 4 floors tagged 900 m, one of 7 tagged 1,000 m); nothing in Mumbai
             // tops ~320 m, so a taller value is ignored and the building drawn at the default height
-            'fill-extrusion-height': ['let', 'h', ['coalesce', ['get', 'render_height'], 8], ['case', ['>', ['var', 'h'], 340], 8, ['var', 'h']]],
-            'fill-extrusion-base': ['let', 'b', ['coalesce', ['get', 'render_min_height'], 0], ['case', ['>', ['var', 'b'], 340], 0, ['var', 'b']]] } }, firstSymbol);
+            'fill-extrusion-height': ['case', ['boolean', ['feature-state', 'shed'], false], -1,     // a shed sinks under the ground
+              ['let', 'h', ['coalesce', ['get', 'render_height'], 8], ['case', ['>', ['var', 'h'], 340], 8, ['var', 'h']]]],
+            'fill-extrusion-base': ['case', ['boolean', ['feature-state', 'shed'], false], -2,
+              ['let', 'b', ['coalesce', ['get', 'render_min_height'], 0], ['case', ['>', ['var', 'b'], 340], 0, ['var', 'b']]]] } }, firstSymbol);
+        // after a move and as building tiles arrive ('idle' never comes while trains animate)
+        let shedTimer = 0;
+        const sheds = () => { clearTimeout(shedTimer); shedTimer = setTimeout(flattenSheds, 300); };
+        map.on('moveend', sheds);
+        map.on('sourcedata', (e) => { if (e.sourceId === 'openmaptiles' && e.tile) sheds(); });
       }
       if (map.getSource('openmaptiles')) {
         // the station's own footprint: railway land tinted

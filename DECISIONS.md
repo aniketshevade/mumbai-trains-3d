@@ -68,3 +68,4 @@
 - 2026-12-16: Bridges near the view drawn as three.js meshes from z14.4 (smooth slopes, parapets, girders, round piers); map extrusions only further out. Why: user asked for higher-quality bridges; extrusions cannot slope.
 - 2026-12-16: Roads from z15.8 drawn at real width (asphalt, pavement, lane lines), kept out of GTA recolouring. Why: user: "make roads realistic too like the tracks".
 - 2026-12-16: Every suburban shape must be on OSM track; a shape the normal router rejects is retried wider (route_whole) and never falls back to the smoothed GTFS line. Route lines ship within 0.3 m, polyline-encoded. Why: user: CSMT glitch, "check the tracks for unnatural changes".
+- 2026-12-16: 3D buildings that cover running rails (station sheds) are sunk below ground so tracks, platforms and trains show. Why: user's CSMT screenshots; the trains looked off-track because the roofs hid the rails.

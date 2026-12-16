@@ -39,6 +39,11 @@ Local commits after it: STATE.md notes only, not pushed.
 - On-track shapes kept within 0.3 m of OSM (was 1.2 m): rakes sit on their rails in curves. Shapes ship polyline-encoded
   ('e', decoded in app.js boot): network.json 2.9 MB -> 1.76 MB.
 
+- CSMT still looked broken after 88a678f: OSM train-shed buildings (platform roofs) drawn as 3D blocks hid the rails while
+  trains drew over the roofs. app.js now sinks any 3D building with >=3 rail samples (every 8 m) inside its outline
+  (feature-state 'shed', checked on moveend + building tile load; 'idle' never fires while trains animate). OSM does have
+  the CSMT platform tracks (checked: rails under PF 1-7). Checked top-down and pitched at CSMT, local only.
+
 ## Unverified
 - fps with 4x CPU throttle never measured (60 fps desktop only). Panvel WDFC deck overlaps name board. One bare "PF" label seen.
 

@@ -1,87 +1,60 @@
 # Mumbai Trains Live: state
-Updated 2026-12-16 (evening)
+Updated 2026-12-16 (night)
 
 ## Goal
 Live 3D map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus, ferry, BOM/NMI aircraft and long-distance train,
 placed from timetables and live feeds, on real tracks, roads, water and bridges, wearing the user's sheets, smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: dcb9b12.
-Local commits after it: STATE.md notes only, not pushed.
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 2bbda31 (live checked).
 
 ## Done (verified)
-- dbb4eca: clicks fixed in GTA mode, follow Stop button/double-click/switch (CDP real mouse events, scratchpad inter2.mjs);
-  platform-aware routing, stops on OSM platforms, separate() overlaps 3–12 → 0–1 pairs; rails/ballast/sleepers + 3D
-  platforms; bus lanes, queueing, kerb shelters, stop names z15; terrain knee + median; GTA VI look (data/urban.json).
-- d34ba7d + stamp dcb9b12 (live, checked at Panvel 2026-12-16 16:22 IST): NMMT disc gone; rail bridges from OSM extract;
-  6.2 m clearance under road bridges at rail crossings; smooth curved decks; PF labels from z16.3 (302/387 platforms);
-  3673 rails, 387 platforms load; ~235 trains moving.
-- prompts/long-distance-sheets.md: image prompts for WAP-7/WAP-5/WDP-4D, LHB/ICF coaches, Rajdhani/Duronto/Tejas/
-  Shatabdi/Humsafar/Vande Bharat, train→sheet map per Mumbai terminal (liveries from memory; user to attach photos).
-- RAILRADAR_KEY repo secret set by user on aniketshevade/mumbai-trains-live (2026-12-16 16:32 IST; name confirmed via
-  `gh secret list`, value never seen).
-
-## Done 2026-12-16 evening (local, NOT pushed)
-- Locals keep to OSM one-way tracks (railway:preferred_direction, x25): wrong-way running 492 km -> 62 km; Andheri 70 right
-  / 4 wrong (OSM tags both Harbour tracks northbound). Stops prefer the m-Indicator platform (64% match). Overlap check 0 pairs.
-- RailRadar test: 33 of 480 requests (4 boards + 29 trains), via branch railradar-test workflow artifact (no main commit).
-  raw/railradar/*.json -> scripts/build_ld.py -> data/longdist.json (29 trains, 21 shapes, 395 KB): routed from the terminus
-  platform RailRadar names, halts on named platforms, parked before departure (<=30 min, platform gap), coach order -> kinds.
-  app.js merges it at load as line LD (mode 'ld'); ?debug&t=HH:MM clock for testing. Checked MMCT 17:05, CSMT 17:05/19:10.
-- Long-distance textures from the user's 15 sheets: scripts/make_ld_textures.py -> assets/rakes/ld_*.webp (668 KB).
-- Bridges from z14.4 are three.js meshes (bridges.js meshes(), vehicles.js addStatic): sloped deck, parapets, girder,
-  octagonal columns + caps, within 2.8 km of view; extrusions further out. Dadar 386k verts after thinning.
-- Roads from z15.8 at real width by class: asphalt, pavement, edge lines, dashed centre (app.js addRoadDetail).
-- fps Dadar z16: desktop 60.2; 4x CPU 12.6 (live site 12.4). Phone 390x844 checked.
-
-## Done 2026-12-16 night (local, NOT pushed)
-- CSMT glitch: 6 shapes (4 Parel-bound CR, 2 Trans-Harbour) never got on track and drew smoothed GTFS lines across the
-  CSMT/Byculla/Thane throats. Now: OSM gaps <4 m joined; failed shapes retried with a 220 m corridor, multi-start and
-  any-track end (route_whole). 367/367 on track, 0 routes >3 m from a rail, 0 stretches >25 m off-parallel (gap.py check).
-- On-track shapes kept within 0.3 m of OSM (was 1.2 m): rakes sit on their rails in curves. Shapes ship polyline-encoded
-  ('e', decoded in app.js boot): network.json 2.9 MB -> 1.76 MB.
-
-- CSMT still looked broken after 88a678f: OSM train-shed buildings (platform roofs) drawn as 3D blocks hid the rails while
-  trains drew over the roofs. app.js now sinks any 3D building with >=3 rail samples (every 8 m) inside its outline
-  (feature-state 'shed', checked on moveend + building tile load; 'idle' never fires while trains animate). OSM does have
-  the CSMT platform tracks (checked: rails under PF 1-7). Checked top-down and pitched at CSMT, local only.
-
-- V-shaped back-and-forth at switches: the route search let a path run past a crossover and reverse (2,606 reversals
-  >60 deg in 348 shapes, 71 in long-distance). Search is now over (node, came-from) with no turn >60 deg (RailGraph.turn_ok;
-  Vasai line and build_ld too). Now 0 except the 2 Harbour Goregaon-Panvel shapes, where OSM's Bandra/Wadala junctions
-  join only by a reversal (allowed as a last try). Cost: wrong-way 61.7 -> 133 km, head-on 160 -> 252 km (those were
-  bought by reversals); overlap check still 0-2 pairs. LD: 28/29 (22538 cannot reach Thane without reversing).
+- Routing (scripts/build.py RailGraph): one-way OSM tracks (railway:preferred_direction, x25); m-Indicator platform
+  preference at stops; OSM gaps <4 m joined; failed shapes retried wider (route_whole, 220 m corridor, any-track ends);
+  search over (node, came-from) with no turn >60 deg = no V reversals at switches (2,606 -> 0 except 2 shapes below).
+  367/367 shapes on track, 0 routes >3 m from a rail (gap.py), overlap check 0-2 pairs at 7 times of day.
+- Shapes within 0.3 m of OSM, polyline-encoded ('e', decoded at boot): network.json 1.73 MB (was 2.9).
+- RailRadar test: 33 of 480 requests used (4 boards + 29 trains) via branch railradar-test (workflow artifact, no main
+  commit). raw/railradar -> scripts/build_ld.py -> data/longdist.json (28 trains, 351 KB), line LD merged at load:
+  terminus platform from RailRadar, halts on named platforms, parked <=30 min before departure, coach order -> textures.
+- Long-distance textures from the user's 15 sheets: scripts/make_ld_textures.py -> assets/rakes/ld_*.webp (668 KB);
+  grey placeholder until a texture loads; loco lettering reads right on both sides.
+- Bridges from z14.4: three.js meshes (bridges.js meshes() via vehicles.js addStatic): sloped deck, parapets, girder,
+  octagonal columns + caps, within 2.8 km, thinned (Dadar 386k verts); extrusions further out.
+- Roads from z15.8 at real width (app.js addRoadDetail): asphalt, pavement, edge + dashed centre lines, not GTA-recoloured.
+- Station sheds: 3D buildings with >=3 rail samples inside sunk below ground (feature-state 'shed', on moveend/tile load).
+- fps Dadar z16: desktop ~60; 4x CPU 12.6 (live baseline 12.4). Phone 390x844 checked.
 
 ## Unverified
-- fps with 4x CPU throttle never measured (60 fps desktop only). Panvel WDFC deck overlaps name board. One bare "PF" label seen.
+- Live CSMT throat not re-shot after 2bbda31 (checked locally). Shed sinking checked only at CSMT.
+- 2 Harbour Goregaon<->Panvel shapes keep a reversal at Bandra/Wadala (OSM junction joins only that way).
+- Cost of no-reversal rule: wrong-way 61.7 -> 133 km, head-on 160 -> 252 km (drawn offset left); not inspected visually.
+- One WR opposite-direction overlap pair at 21:00 in the overlap check.
 
 ## Next
-1. RailRadar full bake: 447 requests left this month. Originating trains: CSMT 67, MMCT 27, LTT 86, BDTS 63 (boards in
-   raw/railradar). Move the workflow to main with a cron (~15/day), cache responses as an artifact or in raw (not public
-   data/), then build_ld.py. Arrivals: reuse returnTrain routes reversed to save requests. Encode shapes as polylines.
-2. Parked aircraft, Tiny BLR style: landing heard → taxi to free OSM stand by terminal → parked till heard again
-   (relay is stateless: new page sees only landings since open).
-3. Load time: network.json 2.9 MB (encode shape coords as polylines), bus.json 2.0 MB, bus_stops 0.9 MB, urban 315 KB;
-   lazy-load buses/stops after first paint; profile pick()/draw at 4x CPU. Optional: hide/lower WDFC viaducts.
+1. RailRadar full bake: ~447 requests left this month. Originating trains: CSMT 67, MMCT 27, LTT 86, BDTS 63 (boards in
+   raw/railradar). Put the workflow on main with a cron (~15/day), keep responses out of public data/, then build_ld.py.
+   Arrivals: reverse returnTrain routes to save requests. Encode LD shapes as polylines.
+2. 22538 LTT->Thane: no path without reversing (left out).
+3. Parked aircraft, Tiny BLR style. 4. Load: bus.json 2.0 MB, bus_stops 0.9 MB; lazy-load buses after first paint.
 
 ## Dead ends
-- maps.reclaim.city → 403. CDP synthetic touch misses background windows. MapLibre 'within' ignores polygons.
-- queryTerrainElevation is relative to screen-centre height.
-- road_graph.lonlat assumes z14: z12 bakes use build_sea.lonlat. KDMT feeds: only early-morning trips. Monorail suspended.
-- Test Chrome caches index.html (Network.setCacheDisabled). Overpass: only overpass-api.de works (retry after 502).
-- Rail bridges from z12 tiles were displaced (put WDFC over Panvel station): use OSM rail extract.
+- Route pieces (4 km chunks): pieces ended on dead-end/opposite tracks, joins jumped across tracks. Replaced by route_whole.
+- Fill-extrusion bridges cannot slope (steps); used meshes. 'idle' never fires while trains animate.
+- maps.reclaim.city 403; MapLibre 'within' ignores polygons; zsh does not split $var (use eval in loops).
+- Test fps is noisy: 0.2 fps = test window hidden; compare paired runs only.
 
-## Open questions: source of ferries.csv; keep DECISIONS.md public?
+## Open questions
+- Source of ferries.csv. Keep DECISIONS.md public? Delete branch railradar-test? Use WDP-4D sheet anywhere?
 
 ## Key files
-- app.js: trains, separate(), trackPoint, follow, pick, addTrackDetail (rails/platforms/PF labels), terrain flatdem.
-- vehicles.js: three.js layer, ground() + bridge lift by kind. bridges.js: MTL.deckH, curved decks.
-- bus.js, gta.js (urban layer, GTA VI palette), air.js, ferry.js. scripts/build.py (Platforms, RailGraph, rails.json/platforms.json), build_bridges.py, build_urban.py, stamp.py.
-- raw/ (git-ignored): feeds, OSM extracts, tiles, trackside/platforms_overpass.json.gz, vehicle sheets.
+- app.js: trains, separate(), locate (tp[4] dwell), mergeLongDistance, addRoadDetail, addTrackDetail, sheds, ?debug&t=HH:MM.
+- vehicles.js (addStatic, texture placeholder), bridges.js (meshes, deckH), gta.js, bus.js, air.js, ferry.js.
+- scripts/build.py, build_ld.py, make_ld_textures.py, fetch_railradar.py, build_bridges.py, stamp.py.
+- .github/workflows/railradar.yml exists only on branch railradar-test.
 
 ## Commands
-- Dev: `python3 -m http.server 8820 --directory .` → http://localhost:8820/index.html?debug (__map/__app/__air/__bus).
-- Data: `python3 scripts/build.py`; build_bus.py then build_nmmt.py; build_airports.py [--fetch]; build_ferries.py;
-  build_sea.py then build_bridges.py; build_urban.py.
-- Test: own Chrome `--remote-debugging-port=9333 --user-data-dir=<scratch>/chrome`; `node cdp.mjs <url|-> <script.js> [png]`.
-- Deploy: `python3 scripts/stamp.py` → commit (no Claude co-author) →
-  `grep -rEn "rg_[0-9a-f]{20,}" . --exclude-dir=raw --exclude-dir=.git` (empty) → `git push` →
+- Dev: `python3 -m http.server 8820 --directory .` -> http://localhost:8820/index.html?debug (add &t=17:05 for a time).
+- Data: `python3 scripts/build.py` then `python3 scripts/build_ld.py`; textures `../bin/python3 scripts/make_ld_textures.py`.
+- Test: own Chrome `--remote-debugging-port=9333`; scratchpad cdp.mjs / cdpt.mjs (CPU=4), gap.py, vturn.py, overlap3.js.
+- Deploy: `python3 scripts/stamp.py` -> commit (no Claude co-author) ->
+  `grep -rEn "rg_[0-9a-f]{20,}" . --exclude-dir=raw --exclude-dir=.git` (empty) -> `git push` ->
   `gh api repos/aniketshevade/mumbai-trains-live/pages/builds/latest`. Ask before pushing unless told to deploy.

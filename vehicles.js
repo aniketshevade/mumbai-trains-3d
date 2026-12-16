@@ -17,14 +17,26 @@
     body: '#f4f5f7', wing: '#d9dde2', tail: '#f4f5f7', engine: '#c3c8ce', intake: '#2a2e33', gear: '#7a8088', tyre: '#1d1f22',
     prop: { color: '#2a2e33', opacity: 0.22 }, blade: '#2b2f35',
   };
-  const SUN = [0.26, 0.26];                       // ground shadow shift per metre of height: light from the north-west
+  const SUN = [0.26, 0.26];                       // ground shadow shift per metre of height (east, south): light from the north-west
+  let hemi = null, sunLight = null, sunSet = null;  // sun.js may move the light (setSun)
+  MTL.sunShadow = SUN;                              // air.js casts its flat aircraft shadows the same way
   const models = {}, defs = {}, lists = {}, batches = new Map(), shadows = new Map();
   let map = null, renderer = null, scene = null, camera = null, ready = false, lastMatrix = null, failed = !window.THREE;
-  const V = MTL.v3d = { define, put, pick, project, addStatic, centre: () => centre(), ground: (lon, lat) => ground(lon, lat), layer: makeLayer, get ready() { return ready; }, get failed() { return failed; } };
+  const V = MTL.v3d = { define, put, pick, project, addStatic, setSun, centre: () => centre(), ground: (lon, lat) => ground(lon, lat), layer: makeLayer, get ready() { return ready; }, get failed() { return failed; } };
   // static scenery (bridges.js): build(anchor, kx, ground) -> THREE.Object3D for the area around the anchor, rebuilt when
   // the anchor moves, the terrain frame shifts or ground tiles arrive (throttled); visible(zoom) says when to draw it
   const statics = [];
   let staticAt = 0, lastStatic = 0;           // ground tiles arriving: rebuild once they settle, at most every 4 s
+  // light from sun.js: { dir: [east, up, south] towards the sun, shadow: [east, south] per metre, sun: [rgb, intensity],
+  // sky: [rgb, ground rgb, intensity] }; null puts back the fixed north-west light
+  function setSun(o) {
+    sunSet = o || { dir: [-0.5, 1, -0.45], shadow: [0.26, 0.26], sun: [0xffffff, 1.9], sky: [0xffffff, 0x8c8a84, 2.1] };
+    SUN[0] = sunSet.shadow[0]; SUN[1] = sunSet.shadow[1];
+    if (!sunLight) return;
+    sunLight.position.set(...sunSet.dir); sunLight.color.setHex(sunSet.sun[0]); sunLight.intensity = sunSet.sun[1];
+    hemi.color.setHex(sunSet.sky[0]); hemi.groundColor.setHex(sunSet.sky[1]); hemi.intensity = sunSet.sky[2];
+    dirty = true; if (map) map.triggerRepaint();
+  }
   function addStatic(build, visible = () => true) { statics.push({ build, visible, obj: null }); staticAt = 1; if (map) map.triggerRepaint(); }
 
   /* ---------- models: a small reader for the glTF binaries make_models.py writes ---------- */
@@ -204,8 +216,9 @@
         map = m;
         camera = new THREE.Camera();
         scene = new THREE.Scene();
-        scene.add(new THREE.HemisphereLight(0xffffff, 0x8c8a84, 2.1));
-        const sun = new THREE.DirectionalLight(0xffffff, 1.9); sun.position.set(-0.5, 1, -0.45); scene.add(sun);
+        hemi = new THREE.HemisphereLight(0xffffff, 0x8c8a84, 2.1); scene.add(hemi);
+        sunLight = new THREE.DirectionalLight(0xffffff, 1.9); sunLight.position.set(-0.5, 1, -0.45); scene.add(sunLight);
+        if (sunSet) setSun(sunSet);
         renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
         renderer.autoClear = false;
         quad = plane();

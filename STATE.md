@@ -1,10 +1,10 @@
 # Mumbai Trains Live: state
-Updated 2026-12-16 (late night)
+Updated 2026-12-16 (late night, round 3)
 
 ## Goal
 Live 3D map of every Mumbai local, metro, BEST/TMT/KDMT/VVMT/NMMT bus, ferry, BOM/NMI aircraft and long-distance train,
 placed from timetables and live feeds, on real tracks, roads, water and bridges, wearing the user's sheets, smooth on phones.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: 2bbda31 (live checked). Local changes since: uncommitted (app.js, bridges.js, build_bridges.py, data/bridges.json, DECISIONS.md).
+Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy). Pushed HEAD: b37adee (live, round 2 bridges). Local changes since: uncommitted air.js, vehicles.js, sun.js (new), index.html, style.css, DECISIONS.md.
 
 ## Done (verified)
 - Routing (scripts/build.py RailGraph): one-way OSM tracks (railway:preferred_direction, x25); m-Indicator platform
@@ -20,17 +20,22 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 - Bridges from z14.4: three.js meshes (bridges.js meshes() via vehicles.js addStatic): sloped deck, parapets, girder,
   octagonal columns + caps, within 2.8 km, thinned (Dadar 386k verts); extrusions further out.
 - Roads from z15.8 at real width (app.js addRoadDetail): asphalt, pavement, edge + dashed centre lines, not GTA-recoloured.
-- Station sheds (uncommitted): merged OpenFreeMap features holding a shed filtered out of 'buildings-3d' by id, their other
+- Station sheds (deployed f9b430d): merged OpenFreeMap features holding a shed filtered out of 'buildings-3d' by id, their other
   outlines redrawn from 'bld-keep' (one per tile holding its centre). CSMT rails visible; Masjid 18 -> 421 buildings.
-- Bridges (uncommitted): road bridges from z14 tiles (raw/roads +948 tiles), deck = asphalt width + 1.7 m pavements, painted
+- Bridges (deployed f9b430d): road bridges from z14 tiles (raw/roads +948 tiles), deck = asphalt width + 1.7 m pavements, painted
   asphalt/edge lines; rail decks ballast + rails; base road lines filtered off bridges from z13; ground rails cut along rail
   bridges (offDecks). Tilak bridge checked. Cars true width from z15.6.
-- Turnarounds (uncommitted): linkTurnarounds() joins 1,827 of 4,704 arrivals to the next departure from the same platform
+- Turnarounds (deployed f9b430d): linkTurnarounds() joins 1,827 of 4,704 arrivals to the next departure from the same platform
   (no other stop in between, <=30 min); follow hands over. ?debug MTL.dbgOverlap(sec) -> trains hidden 0-4 at any time.
 - fps Dadar z16: desktop ~60; 4x CPU 12.6 (live baseline 12.4). Phone 390x844 checked.
 
 ## Unverified
-- Uncommitted round 2 (bridges.js, build_bridges.py, data/bridges.json): joined bridge pieces (Vashi level, side view checked),
+- Uncommitted round 3: estimated NMI/BOM take-offs and landings (air.js estDeparture/estArrival/taxiRoute, checked with injected
+  test planes via ?debug __air.ingest: runway 08/26 picked, glide 1,200-2,000 fpm, air turns <=10 deg/s, taxi to stands G14/22/23
+  along S6 etc.; one ~60 deg twitch where a stand lead-in doubles back). Not yet seen with a real NMI flight. Sunlight mode
+  (sun.js) checked at 12:30, 17:45, 18:15, 20:30, phone 375x812, off restores default light.
+- Relay: OpenSky times out from Vercel (5 s), works from the Mac; adsb.lol/adsb.fi hear NMI flights only above ~2,000 m.
+- Round 2, deployed 85f45f7 (bridges.js, build_bridges.py, data/bridges.json): joined bridge pieces (Vashi level, side view checked),
   merged multi-track rail decks (82), Sea Link towers/stays + Worli bowstring arches (checked in pane). Coastal Road beyond
   the arches (twin tunnels, promenade, sea wall) not modelled. Frame-rate cost of ~2,000 stay prisms not measured.
 - Frame rate after this round: pane rAF throttled (2.7 fps even at z12); synchronous _render+gl.finish 5-6.5 ms at Dadar z16.
@@ -58,7 +63,7 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ (push to main = deploy
 
 ## Key files
 - app.js: trains, separate(), locate (tp[4] dwell), mergeLongDistance, addRoadDetail, addTrackDetail, sheds, ?debug&t=HH:MM.
-- vehicles.js (addStatic, texture placeholder), bridges.js (meshes, deckH), gta.js, bus.js, air.js, ferry.js.
+- vehicles.js (addStatic, setSun, texture placeholder), bridges.js (meshes, deckH), gta.js, sun.js, bus.js, air.js (estimated paths), ferry.js.
 - scripts/build.py, build_ld.py, make_ld_textures.py, fetch_railradar.py, build_bridges.py, stamp.py.
 - .github/workflows/railradar.yml exists only on branch railradar-test.
 

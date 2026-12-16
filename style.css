@@ -240,3 +240,7 @@ button.line .lname .muted { font-weight: 500; }
 /* GTA mode toggle (gta.js): pressed state */
 .gta-toggle[aria-pressed="true"] { background: #5b3a66; color: #ffffff; }
 .gta-toggle[aria-pressed="true"]:hover { background: #4a2f54; }
+
+/* Sunlight mode toggle (sun.js): pressed state */
+.sun-toggle[aria-pressed="true"] { background: #f5b301; color: #16191d; }
+.sun-toggle[aria-pressed="true"]:hover { background: #e0a300; }

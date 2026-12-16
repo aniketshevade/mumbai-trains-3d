@@ -33,15 +33,13 @@ Local commits after it: STATE.md notes only, not pushed.
 2. Parked aircraft, Tiny BLR style: landing heard → taxi to free OSM stand by terminal → parked till heard again
    (relay is stateless: new page sees only landings since open).
 3. Load time: network.json 2.9 MB (encode shape coords as polylines), bus.json 2.0 MB, bus_stops 0.9 MB, urban 315 KB;
-   lazy-load buses/stops after first paint; profile pick()/draw at 4x CPU.
-4. Optional: hide or lower freight (WDFC) viaducts if user wants.
+   lazy-load buses/stops after first paint; profile pick()/draw at 4x CPU. Optional: hide/lower WDFC viaducts.
 
 ## Dead ends
-- urllib to maps.reclaim.city → 403. CDP synthetic touch does not reach a background window.
-- MapLibre 4.7 'within' does not filter polygons. queryTerrainElevation is relative to screen-centre height.
+- maps.reclaim.city → 403. CDP synthetic touch misses background windows. MapLibre 'within' ignores polygons.
+- queryTerrainElevation is relative to screen-centre height.
 - road_graph.lonlat assumes z14: z12 bakes use build_sea.lonlat. KDMT feeds: only early-morning trips. Monorail suspended.
-- Test Chrome caches index.html: disable cache over CDP (Network.setCacheDisabled).
-- Overpass mirrors kumi/private.coffee failed; overpass-api.de works on retry after 502.
+- Test Chrome caches index.html (Network.setCacheDisabled). Overpass: only overpass-api.de works (retry after 502).
 - Rail bridges from z12 tiles were displaced (put WDFC over Panvel station): use OSM rail extract.
 
 ## Open questions
@@ -50,8 +48,7 @@ Local commits after it: STATE.md notes only, not pushed.
 ## Key files
 - app.js: trains, separate(), trackPoint, follow, pick, addTrackDetail (rails/platforms/PF labels), terrain flatdem.
 - vehicles.js: three.js layer, ground() + bridge lift by kind. bridges.js: MTL.deckH, curved decks.
-- bus.js, gta.js (urban layer, GTA VI palette), air.js, ferry.js.
-- scripts/build.py (Platforms, RailGraph, rails.json/platforms.json), build_bridges.py, build_urban.py, stamp.py.
+- bus.js, gta.js (urban layer, GTA VI palette), air.js, ferry.js. scripts/build.py (Platforms, RailGraph, rails.json/platforms.json), build_bridges.py, build_urban.py, stamp.py.
 - raw/ (git-ignored): feeds, OSM extracts, tiles, trackside/platforms_overpass.json.gz, vehicle sheets.
 
 ## Commands

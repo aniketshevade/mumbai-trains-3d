@@ -96,15 +96,15 @@ def main():
         for pat in sorted(patterns.get(ri, ()), key=len, reverse=True):
             if len(pat) < 2:
                 continue
-            pts, at = roads.route_stops([(s, stops[s][1], stops[s][2]) for s in pat], cache, stats)
+            pts, at, gaps = roads.route_stops([(s, stops[s][1], stops[s][2]) for s in pat], cache, stats)
             pts = [(round(lon * 1e5) / 1e5, round(lat * 1e5) / 1e5) for lon, lat in pts]
             simp, at = simplify_keep(pts, at, SIMPLIFY_M)
             dkm = cumulative_km(simp)
             line_of[(ri, pat)] = (len(lines), [round(dkm[at[k]], 3) for k in range(len(pat))])
-            lines.append([[ri], encode(simp)])
+            lines.append([[ri], encode(simp), [at[i] for i in gaps]])
     sm = sorted(stats['snap_m'])
     print(f'  lines: {len(lines)}, stop-to-road median {statistics.median(sm):.0f} m, '
-          f'{stats["fallback"]:,} straight hops ({len(stats["fallback_pairs"])} stop pairs, {stats["fallback_m"] / 1000:.1f} km), {stats["contra"]:,} against one-ways')
+          f'{stats["fallback"]:,} gaps ({len(stats["fallback_pairs"])} stop pairs, {stats["fallback_m"] / 1000:.1f} km), {stats["contra"]:,} against one-ways')
 
     # Dedicated stop indexes; ids already carry an NMMT_ prefix and cannot collide with the existing feed.
     stop_ids, stop_index = [], {}
@@ -139,7 +139,7 @@ def main():
     if 'NMMT' not in bus['scheduled']:
         bus['scheduled'].append('NMMT')
     bus['routes'].extend(routes)
-    bus['lines'].extend([[sorted(ri + br for ri in rs), enc] for rs, enc in lines])
+    bus['lines'].extend([[sorted(ri + br for ri in rs), enc, gaps] for rs, enc, gaps in lines])
     bus['tpl'].extend([[li + bl, km, rel, [s + bs for s in stops_at]] for li, km, rel, stops_at in tpls])
     bus['trips'].extend([[ti + bt, ri + br, t0] for ti, ri, t0 in sched])
     detail['stops'].extend([[stop_name, lon, lat] for stop_name, lon, lat in (stops[s] for s in stop_ids)])

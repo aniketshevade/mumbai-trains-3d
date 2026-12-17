@@ -17,8 +17,8 @@
   // A BEST bus reports a GPS fix only every few minutes (median gap ~4 min). Between fixes it moves along its route
   // line by the feed's own predicted stop times; a new fix or prediction blends in over BLEND seconds, along the line.
   // A bus never moves off its route line: what cannot be placed on it waits, and a big correction jumps.
-  const POLL = 20000, BLEND = 20, STALE = 600, PRE = 60, NEAR_KM = 0.1, FIX_KM = 0.15, ROAD_KM = 0.04, VMAX = 45 / 3.6, JUMP = 400, NUDGE = 60;
-  // VMAX m/s; JUMP m: longest correction glided along the line; NUDGE m: longest one glided straight (no line to follow)
+  const POLL = 20000, BLEND = 20, STALE = 600, PRE = 60, NEAR_KM = 0.1, FIX_KM = 0.15, ROAD_KM = 0.04, VMAX = 45 / 3.6, JUMP = 400;
+  // VMAX m/s; JUMP m: longest correction glided along the line
   const KX = 111320 * Math.cos(19.1 * Math.PI / 180), KY = 110540;
   const $ = (id) => document.getElementById(id);
   const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -32,7 +32,7 @@
   const loaded = fetch(MTL.asset('data/bus.json')).then((r) => r.json()).then((d) => {
     data = d;
     d.routes.forEach((r, i) => { routeById[r[3]] = i; });
-    lines = d.lines.map(([rs, enc]) => { const c = decode(enc); return { rs, c, d: cumKm(c) }; });
+    lines = d.lines.map(([rs, enc, gaps]) => { const c = decode(enc); return { rs, c, d: cumKm(c), gaps: new Set(gaps) }; });
     routeLine = d.routes.map(() => -1);
     lines.forEach((l, li) => l.rs.forEach((ri) => { routeLine[ri] = li; }));
   }).catch(() => { data = null; });
@@ -55,6 +55,16 @@
     const d = [0];
     for (let i = 1; i < c.length; i++) d.push(d[i - 1] + Math.hypot((c[i][0] - c[i - 1][0]) * KX, (c[i][1] - c[i - 1][1]) * KY) / 1000);
     return d;
+  }
+  // Keep the timetable distance across missing links, but never draw, snap or drive across them.
+  function crossesGap(l, a, b) {
+    for (const i of l.gaps) {
+      if (Math.min(a, b) < l.d[i + 1] && Math.max(a, b) > l.d[i]) return true;
+      // A terminal or stop between two gaps has no adjacent road to stand on.
+      if (a === b && ((a <= 0 && i === 0) || (a >= l.d.at(-1) && i === l.c.length - 2)
+        || (a === l.d[i] && l.gaps.has(i - 1)))) return true;
+    }
+    return false;
   }
   function pointAt(l, km) {
     const d = l.d, c = l.c;
@@ -145,6 +155,7 @@
     const c = l.c, d = l.d;
     let best = Infinity, km = 0;
     for (let i = 0; i < c.length - 1; i++) {
+      if (l.gaps.has(i)) continue;
       const ax = (c[i][0] - p[0]) * KX, ay = (c[i][1] - p[1]) * KY, dx = (c[i + 1][0] - c[i][0]) * KX, dy = (c[i + 1][1] - c[i][1]) * KY;
       const L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0;
       const ex = ax + dx * t, ey = ay + dy * t, e2 = ex * ex + ey * ey;
@@ -159,6 +170,7 @@
       segGrid = new Map();
       lines.forEach((l, li) => {
         for (let i = 0; i < l.c.length - 1; i++) {
+          if (l.gaps.has(i)) continue;
           const a = l.c[i], b = l.c[i + 1];
           for (let cx = Math.floor(Math.min(a[0], b[0]) * 1000); cx <= Math.floor(Math.max(a[0], b[0]) * 1000); cx++)
             for (let cy = Math.floor(Math.min(a[1], b[1]) * 1000); cy <= Math.floor(Math.max(a[1], b[1]) * 1000); cy++) {
@@ -214,7 +226,7 @@
       if (pr[k].d >= NEAR_KM) continue;
       if (!dir && Math.abs(step) > 0.03) dir = Math.sign(step);
       const straight = Math.hypot((pts[k][1][0] - pts[j][1][0]) * KX, (pts[k][1][1] - pts[j][1][1]) * KY);
-      if ((dir && step * dir < -0.03) || Math.abs(step) * 1000 > 2.5 * straight + 300) break;
+      if (crossesGap(l, pr[j].km, pr[k].km) || (dir && step * dir < -0.03) || Math.abs(step) * 1000 > 2.5 * straight + 300) break;
       keep.push(k);
     }
     if (keep.length < 2 || !dir) return null;
@@ -243,20 +255,17 @@
     let out = at, outKm = km;
     if (k < 1) {
       const e = 1 - (1 - k) * (1 - k);
-      if (b.km != null) { outKm = b.km + (km - b.km) * e; out = pointAt(l, outKm); }
-      else out = [b.from[0] + (at[0] - b.from[0]) * e, b.from[1] + (at[1] - b.from[1]) * e];
+      outKm = b.km + (km - b.km) * e; out = pointAt(l, outKm);
     } else v.blend = null;
     v.shownKm = outKm; v.shownL = l;
     return out;
   }
   function replan(v, now) {
     v.plan = plan(v);
-    const [to, , km] = target(v, Date.now() / 1000), l = v.plan ? v.plan.l : null;
-    // a correction glides along the line when both ends lie on it, straight only when tiny; anything else jumps
-    if (v.shown && l && v.shownL === l && v.shownKm != null && km != null && Math.abs(km - v.shownKm) * 1000 < JUMP)
+    const [, , km] = target(v, Date.now() / 1000), l = v.plan ? v.plan.l : null;
+    // Correct along a connected road only. Even a short straight blend can cross a block.
+    if (v.shown && l && v.shownL === l && v.shownKm != null && Math.abs(km - v.shownKm) * 1000 < JUMP && !crossesGap(l, v.shownKm, km))
       v.blend = { km: v.shownKm, t0: now };
-    else if (v.shown && Math.hypot((to[0] - v.shown[0]) * KX, (to[1] - v.shown[1]) * KY) < NUDGE)
-      v.blend = { from: v.shown, km: null, t0: now };
     else v.blend = null;
   }
   async function pollLive() {
@@ -290,7 +299,11 @@
     if (t <= 0) return { km: km[0], i: 0, phase: 'wait' };
     let i = 0; while (i < n - 2 && rel[i + 1] <= t) i++;
     const f = Math.min(1, (t - rel[i]) / Math.max(1, rel[i + 1] - rel[i]));
-    return { km: km[i] + (km[i + 1] - km[i]) * f, i, phase: 'run' };
+    // Ease away from the stop and brake before the next one. Keep the stop times fixed.
+    const ramp = Math.min(0.18, 5 / Math.max(1, rel[i + 1] - rel[i]));
+    const edge = Math.min(f, 1 - f);
+    const dist = (edge < ramp ? edge * edge / (2 * ramp) : edge - ramp / 2) / (1 - ramp);
+    return { km: km[i] + (km[i + 1] - km[i]) * (f > 0.5 ? 1 - dist : dist), i, phase: 'run' };
   }
   function schedRunning(t) {
     const out = [];
@@ -309,8 +322,8 @@
 
   /* ---------- drawing ---------- */
   // From BODY_Z buses are 3D models (vehicles.js): BEST, TMT and NMMT wear their reference sheets, KDMT and VVMT a plain
-  // body in their colour. Zoomed out they keep a readable length of BUS_PX pixels.
-  const V = MTL.v3d, BODY_Z = 14.5, HI_Z = 16.5, BUS_PX = 13;
+  // body in their colour. Below BODY_Z they are shown as dots.
+  const V = MTL.v3d, BODY_Z = 14.5, HI_Z = 16.5;
   const SHEET = { BEST: 'bus_best', TMT: 'bus_tmt', NMMT: 'bus_nmmt' };
   function defineBuses() {
     const sheet = (n) => ({ sideL: { map: `assets/vehicles/${n}_l.jpg` }, sideR: { map: `assets/vehicles/${n}_r.jpg` },
@@ -334,28 +347,28 @@
     lastDraw = now;
     const pts = [], bodies = [], bodiesOn = z >= BODY_Z && V && V.ready;
     const b = bodiesOn ? map.getBounds() : null;
-    const mpp = 78271.517 * Math.cos(19.1 * Math.PI / 180) / Math.pow(2, z), k = Math.max(1, BUS_PX * mpp / 12), lod = z >= HI_Z ? 'hi' : 'lo';
+    const lod = z >= HI_Z ? 'hi' : 'lo';
+    if (b) b.extend([b.getWest() - 0.001, b.getSouth() - 0.001]).extend([b.getEast() + 0.001, b.getNorth() + 0.001]);
     current = new Map(); headings = new Map();
     shown = { live: 0, sched: 0, by: {} };
     const list = [];
-    const add = (key, at, brg, agency, num, stale, sched) => list.push({ key, at, brg: brg || 0, agency, num, stale, sched });
-    // Route lines run down the middle of the road, so both directions would share it: each bus keeps LANE metres to the
-    // left of travel (India drives on the left). Close up, a bus that has run into the back of another in its lane is
-    // drawn queued behind it instead of inside it.
+    const add = (key, at, brg, agency, num, stale, sched, l, km, dir) => {
+      shown.by[agency] = (shown.by[agency] || 0) + 1;
+      if (b && key !== sel && !b.contains(at || pointAt(l, km))) return;
+      const x = { key, at, brg: brg || 0, agency, num, stale, sched, l, km, dir };
+      if (l) place(x, km);
+      list.push(x);
+    };
     const emit = () => {
-      const lane = LANE * Math.min(k, 3);
-      for (const x of list) {
-        const r = x.brg * Math.PI / 180;
-        x.at = [x.at[0] - Math.cos(r) * lane / KX, x.at[1] + Math.sin(r) * lane / KY];
-      }
-      if (bodiesOn) queue(list, BUS_LEN * k);
+      if (bodiesOn) queue(list, BUS_LEN);
       for (const x of list) {
         const { key, at, brg, agency, num, stale, sched } = x;
         const props = { key, a: agency, c: AG[agency].color, n: num, st: stale ? 1 : 0, s: sched ? 1 : 0, sel: key === sel ? 1 : 0 };
+        const yaw = Math.PI / 2 - brg * Math.PI / 180;
+        if (bodiesOn && MTL.inTunnel?.(at[0], at[1], yaw, 0)) props.tunnel = true;
         pts.push({ type: 'Feature', properties: props, geometry: { type: 'Point', coordinates: at } });
-        if (bodiesOn && b.contains(at)) bodies.push({ v: `bus:${agency}:${lod}${stale ? ':old' : ''}`, lon: at[0], lat: at[1],
-          yaw: Math.PI / 2 - brg * Math.PI / 180, sx: k, sy: k, sz: k, sh: 0.32, ref: key, hh: 1.6, k: 0 });
-        shown.by[agency] = (shown.by[agency] || 0) + 1;
+        if (bodiesOn && !props.tunnel && b.contains(at)) bodies.push({ v: `bus:${agency}:${lod}${stale ? ':old' : ''}`, lon: at[0], lat: at[1],
+          yaw, span: 12, sh: 0.32, ref: key, hh: 1.6, k: 0 });
         current.set(key, at); headings.set(key, brg);
       }
     };
@@ -365,13 +378,14 @@
         if (v.hide) continue;
         const ri = routeById[v.route], num = ri != null ? data.routes[ri][1] : '';
         const at = v.shown = livePos(v, now);
-        add(`L${id}`, at, v.brg, 'BEST', num, nowS - v.ts > STALE && !v.plan, false);
+        add(`L${id}`, at, v.brg, 'BEST', num, nowS - v.ts > STALE && !v.plan, false, v.shownL, v.shownKm, v.plan?.dir);
         shown.live++;
       }
     }
     for (const r of schedRunning(nowSec())) {
-      const l = lines[r.tp[0]], at = pointAt(l, r.loc.km), prev = pointAt(l, Math.max(0, r.loc.km - 0.03));
-      add(r.key, at, bearing(prev, at), data.routes[r.ri][0], data.routes[r.ri][1], false, true);
+      const l = lines[r.tp[0]], km = r.loc.km;
+      if (l.c.length < 2 || crossesGap(l, km, km)) continue;
+      add(r.key, null, null, data.routes[r.ri][0], data.routes[r.ri][1], false, true, l, km, 1);
       shown.sched++;
     }
     emit();
@@ -381,7 +395,16 @@
   }
   // buses in one lane closer than len metres (centre to centre, heading within ~25°): the one behind moves back to len
   // behind the one ahead, a few rounds so a whole queue settles; the selected bus keeps its place
-  const LANE = 1.8, BUS_LEN = 12.5;
+  const LANE = 1.35, BUS_LEN = 12.5;
+  function place(x, km) {
+    const { l, dir } = x, p = pointAt(l, km);
+    const end = (d) => crossesGap(l, km, km + d) ? p : pointAt(l, km + d);
+    x.km = km;
+    x.brg = bearing(end(-dir * 0.006), end(dir * 0.006));
+    // Physical lane offset stays constant at every zoom.
+    const r = x.brg * Math.PI / 180;
+    x.at = [p[0] - Math.cos(r) * LANE / KX, p[1] + Math.sin(r) * LANE / KY];
+  }
   function queue(list, len) {
     const cell = 20;
     for (let round = 0; round < 3; round++) {
@@ -395,9 +418,10 @@
           const dx = (o.at[0] - x.at[0]) * KX, dy = (o.at[1] - x.at[1]) * KY, along = dx * ux + dy * uy, across = Math.abs(dx * uy - dy * ux);
           if (across > 2.6 || Math.abs(along) >= len) continue;
           const back = along >= 0 ? x : o;                        // the bus whose front is behind
-          if (back.key === sel) continue;
-          const need = len - Math.abs(along) + 0.5, rb = back.brg * Math.PI / 180;
-          back.at = [back.at[0] - Math.sin(rb) * need / KX, back.at[1] - Math.cos(rb) * need / KY];
+          if (back.key === sel || !back.l) continue;
+          const km = back.km - back.dir * (len - Math.abs(along) + 0.5) / 1000;
+          if (km < 0 || km > back.l.d.at(-1) || crossesGap(back.l, back.km, km)) continue;
+          place(back, km);
           moved++;
         }
       }
@@ -445,8 +469,16 @@
   }
 
   function linesGeoJSON() {
-    return { type: 'FeatureCollection', features: lines.map((l) => ({ type: 'Feature',
-      properties: { a: data.routes[l.rs[0]][0], r: `|${l.rs.join('|')}|` }, geometry: { type: 'LineString', coordinates: l.c } })) };
+    return { type: 'FeatureCollection', features: lines.map((l) => {
+      let start = 0;
+      const coordinates = [];
+      for (const i of [...l.gaps, l.c.length - 1]) {
+        if (i > start) coordinates.push(l.c.slice(start, i + 1));
+        start = i + 1;
+      }
+      return { type: 'Feature', properties: { a: data.routes[l.rs[0]][0], r: `|${l.rs.join('|')}|` },
+        geometry: { type: 'MultiLineString', coordinates } };
+    }) };
   }
   const colorExpr = ['match', ['get', 'a'], ...Object.entries(AG).flatMap(([k, v]) => [k, v.color]), '#777'];
 
@@ -506,6 +538,9 @@
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 1.6, 12, 3, 15, 4.5], 'circle-color': ['get', 'c'],
         'circle-stroke-color': '#ffffff', 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 0.5, 13, 1.2],
         'circle-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1], 'circle-stroke-opacity': ['case', ['==', ['get', 'st'], 1], 0.4, 1] } }, 'stations');
+    map.addLayer({ id: 'bus-tunnel', type: 'circle', source: 'bus', minzoom: BODY_Z,
+      filter: ['==', ['get', 'tunnel'], true],
+      paint: { 'circle-radius': 4, 'circle-color': ['get', 'c'], 'circle-opacity': 0.6 } }, 'stations');
     map.addLayer({ id: 'bus-sel', type: 'circle', source: 'bus', filter: ['==', ['get', 'sel'], 1],
       paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 9, 16, 18], 'circle-color': 'rgba(0,0,0,0)',
         'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } }, 'stations');
@@ -645,7 +680,7 @@
         const it = V.pick(pt, 'bus', 18);
         if (it) return { key: it.ref, at: current.get(it.ref) || [it.lon, it.lat] };
       }
-      const fs = map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-dots'] });
+      const fs = map.queryRenderedFeatures([[pt.x - 8, pt.y - 8], [pt.x + 8, pt.y + 8]], { layers: ['bus-dots', 'bus-tunnel'] });
       if (!fs.length) {
         const sl = ['bus-stops', 'gta-bus', 'bus-stop-labels'].filter((id) => map.getLayer(id));   // dots, or GTA mode's icons
         const ss = sl.length ? map.queryRenderedFeatures([[pt.x - 10, pt.y - 10], [pt.x + 10, pt.y + 10]], { layers: sl }) : [];

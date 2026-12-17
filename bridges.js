@@ -51,10 +51,28 @@
     }
     return { pts: out, L };
   }
-  function build(list) {
+  // Include lateral clearance so the lane and parallel tracks can fall in a neighbouring cell.
+  function indexSegment(a, b, ha, hb, hw, kind) {
+    const dx = (b[0] - a[0]) * KX, dy = (b[1] - a[1]) * KY;
+    if (!dx && !dy) return;
+    const si = segs.push({ a, dx, dy, ha, hb, hw, brg: Math.atan2(dx, dy), kind }) - 1;
+    for (let x = Math.floor((Math.min(a[0], b[0]) - hw / KX) * 2000); x <= Math.floor((Math.max(a[0], b[0]) + hw / KX) * 2000); x++)
+      for (let y = Math.floor((Math.min(a[1], b[1]) - hw / KY) * 2000); y <= Math.floor((Math.max(a[1], b[1]) + hw / KY) * 2000); y++) {
+        const key = x * 100000 + y;
+        let g = grid.get(key); if (!g) grid.set(key, g = []);
+        g.push(si);
+      }
+  }
+  function build(list, tunnels = []) {
     const feats = [];
     grid = new Map(); segs = [];
     meshList = [];
+    // Tunnel entries occupy separate slots in the spatial index. Limit their
+    // reach to the centreline plus one lane so parallel surface roads remain visible.
+    for (const [kind, enc] of tunnels) {
+      const line = decode(enc);
+      for (let i = 1; i < line.length; i++) indexSegment(line[i - 1], line[i], 1, 1, kind ? 1.7 : 2.6, kind + 2);
+    }
     list.forEach(([kind, w, peak, enc, cross, tracks, joined]) => {
       const line = decode(enc), { pts, L } = resample(line, peak, cross || [], SLAB[kind], STEP, joined), sl = !kind && onSeaLink(line);
       const hw = sl ? SEALINK.deckHW : kind ? w / 2 : w / 2 + PAVE, aw = sl ? SEALINK.asphaltHW : w / 2;   // the Sea Link's decks are 20 m
@@ -87,15 +105,10 @@
         const nx = -uy * hw, ny = ux * hw, ex = ux * 0.3, ey = uy * 0.3;             // sideways half-width, small overlap along
         const P = (p, sx, sy) => [(p.at[0] * KX + sx) / KX, (p.at[1] * KY + sy) / KY];
         const top = (a.h + b.h) / 2;
+        indexSegment(a.at, b.at, a.h, b.h, hw + 1, kind);
         if (top < 0.25) { flush(); continue; }
         if (run && Math.abs(top - run.top) < 0.12) { run.L.push(P(b, nx + ex, ny + ey)); run.R.push(P(b, -nx + ex, -ny + ey)); run.n++; run.top += (top - run.top) / run.n; }
         else { flush(); run = { top, n: 1, L: [P(a, nx - ex, ny - ey), P(b, nx + ex, ny + ey)], R: [P(a, -nx - ex, -ny - ey), P(b, -nx + ex, -ny + ey)] }; }
-        segs.push({ a: a.at, b: b.at, ha: a.h, hb: b.h, hw: hw + 1, brg: Math.atan2(dx, dy), kind });
-        const si = segs.length - 1;
-        for (let cx = Math.floor(Math.min(a.at[0], b.at[0]) * 2000); cx <= Math.floor(Math.max(a.at[0], b.at[0]) * 2000); cx++)
-          for (let cy = Math.floor(Math.min(a.at[1], b.at[1]) * 2000); cy <= Math.floor(Math.max(a.at[1], b.at[1]) * 2000); cy++) {
-            const key = cx * 100000 + cy; let g = grid.get(key); if (!g) grid.set(key, g = []); g.push(si);
-          }
         // a pier every PIER metres under the slab, where the deck stands clear of the ground
         if (top > 2.6 && Math.floor(a.s / PIER) !== Math.floor(b.s / PIER)) {
           const mid = { at: [(a.at[0] + b.at[0]) / 2, (a.at[1] + b.at[1]) / 2] }, pw = Math.min(hw * 0.7, 4), pl = 1.2, qx = -uy * pw, qy = ux * pw;
@@ -126,7 +139,7 @@
   }
   function landmarks(quad, c, kx, gnd, rgb) {
     const col = {}; for (const [k, v] of Object.entries(LCOL)) col[k] = new THREE.Color(v).toArray();
-    const S = (lon, lat, y) => [(lon - c.lng) * kx, y, -(lat - c.lat) * KY];
+    const S = (lon, lat, y) => [(lon - c.lng) * kx, y, c.z(lat)];
     // a square prism from a to b (scene points), half-width r: legs, beams, stays, arch ribs
     const prism = (a, b, r, cl) => {
       const d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], L = Math.hypot(...d) || 1, w = d.map((v) => v / L);
@@ -220,7 +233,7 @@
       // per point: scene x/z, sideways unit normal (averaged at joints so curves stay smooth), deck top height
       const X = [], Z = [], NX = [], NZ = [], T = [], G = [];
       for (let i = 0; i < n; i++) {
-        X.push((P[i].at[0] - c.lng) * kx); Z.push(-(P[i].at[1] - c.lat) * KY);
+        X.push((P[i].at[0] - c.lng) * kx); Z.push(c.z(P[i].at[1]));
         const g = gnd(P[i].at[0], P[i].at[1]); G.push(g); T.push(g + P[i].h);
       }
       for (let i = 0; i < n; i++) {
@@ -231,7 +244,6 @@
       const wall = WALL[k], up = [0, 1, 0], down = [0, -1, 0];
       for (let i = 0; i < n - 1; i++) {
         const j = i + 1, ha = P[i].h, hb = P[j].h;
-        if (ha < 0.2 && hb < 0.2) continue;
         const ta = T[i], tb = T[j];
         // deck surface in strips across, inner ones a little higher so they never flicker against the slab
         const strip = (o1, o2, e, cl) => quad(at(i, o1, ta + e), at(j, o1, tb + e), at(j, o2, tb + e), at(i, o2, ta + e), up, cl);
@@ -282,18 +294,18 @@
       }
       // tracks on a multi-track deck: ballast bed and two rails along each track's own line, at the deck's height there
       if (br.tracks) {
-        const L = P[n - 1].s || 1, topAt = (f) => { let i = 0; while (i < n - 2 && P[i + 1].s < f * L) i++; const u = Math.min(1, Math.max(0, (f * L - P[i].s) / ((P[i + 1].s - P[i].s) || 1))); return [P[i].h + (P[i + 1].h - P[i].h) * u, i]; };
-        for (const tr of br.tracks) {
-          const m = tr.length, tx = [], tz = [], ty = [], th = [], cum = [0];
-          for (let q = 1; q < m; q++) cum.push(cum[q - 1] + Math.hypot((tr[q][0] - tr[q - 1][0]) * kx, (tr[q][1] - tr[q - 1][1]) * KY));
-          // tracks can be drawn the other way round from the deck: measure along whichever direction its start matches
-          const rev = Math.hypot((tr[0][0] - P[0].at[0]) * kx, (tr[0][1] - P[0].at[1]) * KY) > Math.hypot((tr[m - 1][0] - P[0].at[0]) * kx, (tr[m - 1][1] - P[0].at[1]) * KY);
+        for (const track of br.tracks) {
+          // Long straight tracks may have only two vertices, both at ground level.
+          // Sample the same ramp as the vehicles instead of stretching a chord between them.
+          const tr = resample(track, 0, [], 0, MSTEP).pts.map((p) => p.at);
+          const m = tr.length, tx = [], tz = [], ty = [];
           for (let q = 0; q < m; q++) {
-            const f = cum[q] / (cum[m - 1] || 1), [h] = topAt(rev ? 1 - f : f);
-            tx.push((tr[q][0] - c.lng) * kx); tz.push(-(tr[q][1] - c.lat) * KY); th.push(h); ty.push(gnd(tr[q][0], tr[q][1]) + h);
+            const a = tr[Math.max(0, q - 1)], b = tr[Math.min(m - 1, q + 1)];
+            const yaw = Math.atan2((b[1] - a[1]) * KY, (b[0] - a[0]) * kx);
+            const [lon, lat] = tr[q], h = MTL.deckH(lon, lat, yaw, 1);
+            tx.push((lon - c.lng) * kx); tz.push(c.z(lat)); ty.push(gnd(lon, lat) + h);
           }
           for (let q = 0; q < m - 1; q++) {
-            if (th[q] < 0.2 && th[q + 1] < 0.2) continue;
             const dx = tx[q + 1] - tx[q], dz = tz[q + 1] - tz[q], d = Math.hypot(dx, dz) || 1, nx = -dz / d, nz = dx / d;
             const pt = (qq, o, e) => [tx[qq] + nx * o, ty[qq] + e, tz[qq] + nz * o];
             const band = (o1, o2, e, cl) => quad(pt(q, o1, e), pt(q + 1, o1, e), pt(q + 1, o2, e), pt(q, o2, e), up, cl);
@@ -318,27 +330,32 @@
 
   // deck height under a point for a vehicle with yaw (three.js: angle from east, counter-clockwise) on a bridge of its own
   // kind (0 road, 1 rail), or 0. A train never rides a road flyover crossing its tracks at a slant, nor a bus a rail bridge.
-  MTL.deckH = (lon, lat, yaw, kind) => {
+  MTL.deckH = (lon, lat, yaw, kind) => lookup(lon, lat, yaw, kind);
+  MTL.inTunnel = (lon, lat, yaw, kind) => lookup(lon, lat, yaw, kind + 2) > 0;
+  function lookup(lon, lat, yaw, kind) {
     if (!grid) return 0;
     const g = grid.get(Math.floor(lon * 2000) * 100000 + Math.floor(lat * 2000));
     if (!g) return 0;
     const brg = Math.PI / 2 - yaw;
     let best = 0, bd = 1e9;
     for (const si of g) {
-      const s = segs[si], ax = (s.a[0] - lon) * KX, ay = (s.a[1] - lat) * KY, dx = (s.b[0] - s.a[0]) * KX, dy = (s.b[1] - s.a[1]) * KY;
+      const s = segs[si];
+      if (s.kind !== kind) continue;
+      const ax = (s.a[0] - lon) * KX, ay = (s.a[1] - lat) * KY, { dx, dy } = s;
       const L2 = dx * dx + dy * dy, t = L2 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / L2)) : 0, d = Math.hypot(ax + dx * t, ay + dy * t);
-      if (d > s.hw || d >= bd || s.kind !== kind) continue;
+      if (d > s.hw || d >= bd) continue;
       if (Math.abs(Math.sin(brg - s.brg)) > 0.26) continue;                 // not heading along this bridge (within 15°): underneath, crossing
       bd = d; best = s.ha + (s.hb - s.ha) * t;
     }
     return best;
-  };
+  }
   let ready; MTL.bridgesReady = new Promise((r) => { ready = r; });   // app.js waits for it to cut rails under decks
   async function init(map) {
-    let list;
-    try { list = await fetch(MTL.asset ? MTL.asset('data/bridges.json') : 'data/bridges.json').then((r) => r.json()); } catch (e) { ready(); return; }
-    const data = build(list);
+    const read = (name) => fetch(MTL.asset('data/' + name + '.json')).then((r) => r.json()).catch(() => []);
+    const [list, tunnels] = await Promise.all([read('bridges'), read('tunnels')]);
+    const data = build(list, tunnels);
     ready();
+    if (!list.length) return;
     map.addSource('bridges', { type: 'geojson', data });
     const meshOn = !!(MTL.v3d && !MTL.v3d.failed && window.THREE);
     if (meshOn) MTL.v3d.addStatic(meshes, (z) => z >= MESH_Z);

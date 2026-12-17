@@ -11,7 +11,7 @@ TMT, KDMT and VVMT have no live feed: their buses are placed from this timetable
 
 The GTFS shapes run nearly straight from stop to stop, through blocks. Each route line is rebuilt instead on the OSM road
 network (road_graph.py: OpenFreeMap z14 tiles, cached in raw/roads/): every stop snaps to the road beside it and every
-stop-to-stop hop follows the roads, one-ways respected. A hop with no sane road path keeps its straight segment.
+stop-to-stop hop follows the roads, one-ways respected. A hop with no sane road path is marked as a gap.
 """
 import csv, json, math, os, statistics, sys, time
 from collections import defaultdict
@@ -23,7 +23,7 @@ RAW = os.path.join(ROOT, 'raw', 'bus')
 OUT = os.path.join(ROOT, 'data')
 SCHEDULED = {'TMT', 'KDMT', 'VVMT'}        # no live feed: place by timetable
 KX = 111320 * math.cos(math.radians(19.1)); KY = 110540
-SIMPLIFY_M = 3.0          # road lines: Douglas-Peucker tolerance, small enough to stay on the carriageway
+SIMPLIFY_M = 0.35          # road lines: Douglas-Peucker tolerance, small enough to stay on the carriageway
 
 
 def rows(name):
@@ -154,17 +154,17 @@ def main():
     shapes, shape_km, lines, npts, road_km, straight_km = [], [], [], 0, 0.0, 0.0
     for sid in shape_ids:
         seq = seqs[sid]
-        pts, at = roads.route_stops([(s, stops[s][1], stops[s][2]) for s in seq], cache, stats)
+        pts, at, gaps = roads.route_stops([(s, stops[s][1], stops[s][2]) for s in seq], cache, stats)
         pts = [(round(lon * 1e5) / 1e5, round(lat * 1e5) / 1e5) for lon, lat in pts]   # as the page decodes them
         simp, at = simplify_keep(pts, at, SIMPLIFY_M)
         dkm = cumulative_km(simp)
         shapes.append(simp); shape_km.append([round(dkm[k], 3) for k in at]); npts += len(simp)
         road_km += dkm[-1]; straight_km += cumulative_km([stops[s][1:] for s in seq])[-1]
-        lines.append([sorted(shape_routes[sid]), encode(simp)])
+        lines.append([sorted(shape_routes[sid]), encode(simp), [at[i] for i in gaps]])
     sm = sorted(stats['snap_m'])
     print(f'route lines: {len(lines)} lines, {npts:,} points, {road_km:,.0f} km on roads vs {straight_km:,.0f} km stop to stop '
           f'({time.time() - t0:.0f} s)')
-    print(f'  hops: {stats["road"]:,} on roads, {stats["fallback"]:,} kept straight ({len(stats["fallback_pairs"]):,} distinct stop '
+    print(f'  hops: {stats["road"]:,} on roads, {stats["fallback"]:,} gaps ({len(stats["fallback_pairs"]):,} distinct stop '
           f'pairs, {stats["fallback_m"] / 1000:.1f} km), {stats["same"]:,} repeated stops, {stats["spikes"]:,} spikes at stops cut')
     print(f'  {stats["contra"]:,} hops run against a one-way for {stats["contra_m"] / 1000:.1f} km in all ({stats["contra_last"]:,} '
           f'with no legal sane path); stop to road median {statistics.median(sm):.0f} m, p90 {sm[int(len(sm) * 0.9)]:.0f} m; '

@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700;800&family=Doto:wght@800&family=Noto+Sans+Devanagari:wght@600&display=swap">
-<link rel="stylesheet" href="style.css?v=7b3a85d">
+<link rel="stylesheet" href="style.css?v=p0-1217b">
 </head>
 <body>
 <div id="app">
@@ -140,30 +140,30 @@
     </section>
 
     <footer class="foot">
-      <p class="small muted">Trains, and TMT, KDMT, VVMT and NMMT buses, are placed from published timetables at the current time in India: not GPS, so no delays, cancellations or blocks. BEST buses and aircraft are live positions from open feeds.</p>
+      <p class="small muted">Trains, and TMT, KDMT, VVMT and NMMT buses, are placed from published timetables at the current time in India: not GPS, so no delays, cancellations or blocks. BEST and aircraft use live reports. Positions between reports are estimates. Dots at close zoom indicate tunnels or trains without a clear stretch of track.</p>
       <details class="small">
         <summary>About the data</summary>
         <ul id="sources" class="sources"></ul>
         <p class="muted">Suburban timetable: <a href="https://github.com/TracksideTransport/Mumbai-Suburban-Rail-GTFS" target="_blank" rel="noopener">community GTFS feed</a> (unofficial, built from Central and Western Railway public time tables; ODbL). 112 Western-line rows that repeated Harbour trains were removed. Fast means the train skips at least one station of its line. Rake liveries (Siemens, Bombardier, Medha, AC, metro) follow the real rake types, but timetables do not say which rake works which train, so each non-AC local gets one picked from its train number. Close up, each car is a 3D model wearing the side, front and end drawings from the rake asset sheets; Metro 2A/7, Line 3 and Navi Mumbai cars use the Line 1 drawing recoloured, as the sheets have no side view of them.</p>
         <p class="muted">Platform numbers, 15-car marks and the Vasai Road – Diva – Panvel MEMU times: data published on <a href="https://m-indicator.online/" target="_blank" rel="noopener">m-indicator.online</a> (copied 14 Dec 2026), which says it draws on Mobond's m-Indicator. Its times match the railway time tables at 99% of stops.</p>
         <p class="muted">Metro timetable: <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener">India Metro feed by reclaim.city</a> (unofficial; ODbL). Lines marked ≈ publish headways only, so trains are spaced evenly at the stated frequency.</p>
-        <p class="muted"> Track and stations © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors. Map tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
-        <p class="muted">Buses: routes, stops and the TMT, KDMT and VVMT timetables from the <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener">Mumbai region bus feed by reclaim.city</a> (built from <a href="https://github.com/croyla/mumbai-gtfs" target="_blank" rel="noopener">croyla/mumbai-gtfs</a>, MIT-0). NMMT routes, stops and timetables come straight from croyla/mumbai-gtfs, as reclaim.city's feed has none. BEST buses come from reclaim.city's live GPS feed (GTFS-Realtime), checked every 20 seconds. Each bus reports a fix only every few minutes, so between fixes it moves along its route by the feed's predicted stop times; a bus with no prediction waits where it was last heard, and a faded bus has not reported for over ten minutes. Unofficial; not affiliated with BEST, TMT, KDMT, VVMT or NMMT.</p>
+        <p class="muted"> Track, metro alignments and stations © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors. Map tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
+        <p class="muted">Buses: routes, stops and the TMT, KDMT and VVMT timetables from the <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener">Mumbai region bus feed by reclaim.city</a> (built from <a href="https://github.com/croyla/mumbai-gtfs" target="_blank" rel="noopener">croyla/mumbai-gtfs</a>, MIT-0). NMMT routes, stops and timetables come straight from croyla/mumbai-gtfs, as reclaim.city's feed has none. BEST buses come from reclaim.city's live GPS feed (GTFS-Realtime), checked every 20 seconds. Each bus reports a fix only every few minutes, so between fixes it moves along its route by the feed's predicted stop times; a bus with no prediction waits where it was last heard, and a faded bus has not reported for over ten minutes. Missing road links are left blank. Unofficial; not affiliated with BEST, TMT, KDMT, VVMT or NMMT.</p>
         <p class="muted">Ferries: first and last sailings, frequency and fares from a compiled list of Mumbai-region ferry routes; boats are spaced evenly at the stated frequency, not tracked. Jetties and ferry paths © OpenStreetMap contributors; where OSM has no path the crossing is drawn straight. Routes whose sailings depend on passengers are not shown. Monorail: suspended since 20 September 2025, so its track is shown without trains.</p>
-        <p class="muted">Aircraft: transponder positions picked up by volunteers' receivers on <a href="https://opensky-network.org" target="_blank" rel="noopener">OpenSky Network</a>, <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL) and <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, fetched every 30 seconds through a small relay and drawn about 45 seconds behind. Receivers often miss aircraft on the ground; a parked aircraft stays where it was last heard for 20 minutes. Routes by callsign from <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb.com</a>, shown only when they start or end at the airport the aircraft is at. Weather: METAR reports from <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a>. Runway in use is worked out from aircraft lined up with a runway; when none has been seen, the page says which runway the wind favours. Runways, taxiways with their letters, stands, gates, terminals and airport buildings © OpenStreetMap contributors.</p>
+        <p class="muted">Aircraft: transponder positions picked up by volunteers' receivers on <a href="https://opensky-network.org" target="_blank" rel="noopener">OpenSky Network</a>, <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL) and <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, fetched every 30 seconds through a small relay and drawn about 45 seconds behind. ≈ marks estimates between sparse taxi reports, projected flight positions and simulated runway movements. Estimated stands are unconfirmed. Receivers often miss aircraft on the ground; a parked aircraft stays where it was last heard for 20 minutes. Routes by callsign from <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb.com</a>, shown only when they start or end at the airport the aircraft is at. Weather: METAR reports from <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a>. Runway in use is worked out from aircraft lined up with a runway; when none has been seen, the page says which runway the wind favours. Runways, taxiways with their letters, stands, gates, terminals and airport buildings © OpenStreetMap contributors.</p>
       </details>
     </footer>
   </aside>
 </div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="vehicles.js?v=7b3a85d"></script>
-<script src="air.js?v=7b3a85d"></script>
-<script src="bus.js?v=7b3a85d"></script>
-<script src="ferry.js?v=7b3a85d"></script>
-<script src="bridges.js?v=7b3a85d"></script>
-<script src="gta.js?v=7b3a85d"></script>
-<script src="sun.js?v=7b3a85d"></script>
-<script src="app.js?v=7b3a85d"></script>
+<script src="vehicles.js?v=p0-1217b"></script>
+<script src="air.js?v=p0-1217b"></script>
+<script src="bus.js?v=p0-1217b"></script>
+<script src="ferry.js?v=p0-1217b"></script>
+<script src="bridges.js?v=p0-1217b"></script>
+<script src="gta.js?v=p0-1217b"></script>
+<script src="sun.js?v=p0-1217b"></script>
+<script src="app.js?v=p0-1217b"></script>
 </body>
 </html>

@@ -19,7 +19,7 @@ KX = 111320 * math.cos(math.radians(19.1)); KY = 110540
 CLASS_COST = {'motorway': 1.0, 'trunk': 1.0, 'primary': 1.0, 'secondary': 1.0, 'busway': 1.0,
               'tertiary': 1.1, 'minor': 1.35, 'service': 2.5}
 ACCESS_NO = 2.0       # private roads (a campus, a depot) cost this much more: used only where a stop sits on one
-CONTRA = 8.0          # driving against a one-way costs this many times its length: only when the legal way is absurd
+CONTRA = 40.0          # driving against a one-way costs this many times its length: only when the legal way is absurd
 CONTRA_LAST = 1.25    # ... and when no legal path is sane at all, this much (tagging gaps, bus-only exemptions)
 JOIN_M = 2.5          # a road end this close to another road is put back on it (tile seams, simplified junctions)
 SNAP_W = 2.0          # cost per metre between a stop and the road point it snaps to
@@ -431,13 +431,13 @@ class Roads:
 
     # ---------- a bus route through its stops ----------
 
-    def route_stops(self, stops, cache, stats):
+    def route_stops(self, stops, cache, stats, wide=False):
         """Road path through a sequence of stops [(stop id, lon, lat)].
 
         Each stop snaps to a few nearby road points (both carriageways of a divided road, say); the chain of snaps
-        with the cheapest road paths wins (Viterbi). A hop with no sane road path keeps the straight segment between
-        its snaps. A stop far off the way between its neighbours (a misplaced GTFS position) is passed by: it gets the
-        point halfway between them. Returns ([(lon, lat)], [index of each stop's point in that list]).
+        with the cheapest road paths wins (Viterbi). Mark disconnected hops as gaps so they never become roads on the map.
+        A stop far off the way between its neighbours (a misplaced GTFS position) is passed by: it gets the
+        point halfway between them. Returns points, stop indexes and the stop numbers before gaps.
         """
         use = self._plausible(stops)
         stats['misplaced'] |= {stops[i][0] for i in set(range(len(stops))) - set(use)}
@@ -445,7 +445,7 @@ class Roads:
         cands = []
         for sid, lon, lat in sub:
             if sid not in cache['snap']:
-                cache['snap'][sid] = self.snap(lon, lat) or [(0.0, None, 0.0, (lon, lat))]
+                cache['snap'][sid] = (self.snap(lon, lat, radius=90, slack=70, most=8) if wide else self.snap(lon, lat)) or [(0.0, None, 0.0, (lon, lat))]
             cands.append(cache['snap'][sid])
         score = [SNAP_W * c[0] for c in cands[0]]
         back = []
@@ -470,11 +470,17 @@ class Roads:
             p, hop = back[i][q]
             chain.append((p, q, hop)); q = p
         chain.reverse()
+        # A service road or disconnected carriageway can consume all four snaps.
+        # Retry only affected patterns, without relaxing the distance limit on a hop.
+        if not wide and any(hop[2] is None for _, _, hop in chain):
+            return self.route_stops(stops, cache.setdefault('wide', {'snap': {}, 'hop': {}}), stats, True)
         pts, at = [cands[0][chain[0][0]][3] if chain else cands[0][0][3]], [0]
+        gaps = []
         for i, (p, q, hop) in enumerate(chain):
             if sub[i][0] == sub[i + 1][0]:
                 stats['same'] += 1
             elif hop[2] is None:
+                gaps.append(use[i])
                 stats['fallback'] += 1; stats['fallback_m'] += hop[1]; stats['fallback_pairs'].add((sub[i][0], sub[i + 1][0]))
             else:
                 stats['road'] += 1
@@ -488,7 +494,7 @@ class Roads:
             stats['snap_m'].append(cands[i + 1][q][0])
         self._fold_spikes(pts, at, stats)
         if len(use) == len(stops):
-            return pts, at
+            return pts, at, gaps
         cum = [0.0]
         for a, b in zip(pts, pts[1:]):
             cum.append(cum[-1] + math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY))
@@ -500,7 +506,7 @@ class Roads:
                 want = cum[a] + (cum[b] - cum[a]) * r / run
                 full.append(min(range(a, b + 1), key=lambda t: abs(cum[t] - want)))
         full.append(at[-1])
-        return pts, full
+        return pts, full, gaps
 
     @staticmethod
     def _fold_spikes(pts, at, stats):

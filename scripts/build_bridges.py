@@ -40,10 +40,10 @@ def metres(a, b):
 
 
 def rail_lines():
-    """(bridges [(layer, [(lon, lat)])], ground-level rail segments in a grid) from the OSM rail extract."""
+    """Bridge ways, a ground-level segment grid and tunnels from the OSM rail extract."""
     import gzip, collections
     d = json.load(gzip.open(os.path.join(ROOT, 'raw', 'trackside', 'rail_overpass.json.gz')))
-    bridges, grid = [], collections.defaultdict(list)
+    bridges, tunnels, grid = [], [], collections.defaultdict(list)
     for w in d['elements']:
         g, t = w.get('geometry'), w.get('tags', {})
         if not g:
@@ -51,12 +51,14 @@ def rail_lines():
         pts = [(p['lon'], p['lat']) for p in g]
         if t.get('bridge') not in (None, 'no'):
             bridges.append((int(t.get('layer') or 1), pts))
+        elif t.get('tunnel') == 'yes':
+            tunnels.append([1, encode(pts)])
         elif t.get('tunnel') in (None, 'no'):
             for a, b in zip(pts, pts[1:]):
                 for cx in range(int(min(a[0], b[0]) * 500), int(max(a[0], b[0]) * 500) + 1):
                     for cy in range(int(min(a[1], b[1]) * 500), int(max(a[1], b[1]) * 500) + 1):
                         grid[(cx, cy)].append((a, b))
-    return bridges, grid
+    return bridges, grid, tunnels
 
 
 def near(p, line):
@@ -93,7 +95,8 @@ def merge_tracks(rail_bridges):
     for i, (_, a) in enumerate(rail_bridges):
         for j in range(i + 1, len(rail_bridges)):
             b = rail_bridges[j][1]
-            if abs(a[0][0] - b[0][0]) > 0.01 or abs(a[0][1] - b[0][1]) > 0.01 or min(lens[i], lens[j]) < 0.7 * max(lens[i], lens[j]):
+            # Long parallel tracks can start at opposite banks (Vashi).
+            if min(metres(a[0], b[0]), metres(a[0], b[-1])) > 1000 or min(lens[i], lens[j]) < 0.7 * max(lens[i], lens[j]):
                 continue
             short, long_ = (a, b) if lens[i] <= lens[j] else (b, a)
             if all(near(p, long_)[0] < 7 for p in resample(short, 25)):
@@ -169,13 +172,13 @@ def crossings(pts, grid):
     return sorted(set(out))
 
 
-def bridge_parts(tiles, to_lonlat):
+def bridge_parts(tiles, to_lonlat, structure='bridge'):
     """(class, layer, asphalt width m, [(lon, lat)]) for each road bridge line clipped to its tile."""
     parts = []
     for (tx, ty), data in tiles:
         for props, extent, lines in rg.decode_lines(data, 'transportation'):
             cls = props.get('class')
-            if props.get('brunnel') != 'bridge' or cls not in WIDTH or cls == 'rail':
+            if props.get('brunnel') != structure or cls not in WIDTH or cls == 'rail':
                 continue
             w = ROAD_W.get(cls, 5) * (0.8 if props.get('oneway') == 1 else 1)
             for line in lines:
@@ -185,7 +188,7 @@ def bridge_parts(tiles, to_lonlat):
 
 
 def main():
-    rail_bridges, rail_grid = rail_lines()
+    rail_bridges, rail_grid, tunnels = rail_lines()
     # z12 tiles find where the road bridges are; their z14 tiles (the ones the page draws roads from, not generalised)
     # give the geometry, so a deck lies exactly on its road
     z12 = []
@@ -197,6 +200,13 @@ def main():
     print(len(rough), 'z12 bridge pieces ->', len(need), 'z14 tiles')
     z14 = rg.fetch_tiles(need)
     parts = bridge_parts(sorted(z14.items()), rg.lonlat)
+    # Include road tiles used for buses even when no bridge is nearby.
+    tiles = ((tuple(map(int, os.path.basename(path)[:-4].split('_')[1:])), open(path, 'rb').read())
+             for path in sorted(glob.glob(os.path.join(rg.CACHE, '14_*.pbf'))))
+    tunnels.extend([0, encode(pts)] for _, _, _, pts in bridge_parts(tiles, rg.lonlat, 'tunnel'))
+    with open(os.path.join(os.path.dirname(OUT), 'tunnels.json'), 'w') as f:
+        json.dump(tunnels, f, separators=(',', ':'))
+    print(len(tunnels), 'tunnel pieces')
     # stitch pieces that meet end to end at a tile edge (exactly two ends at the point, same class)
     # ends closer than 1.5 m are one point: each tile quantises its own copy of a line, so the two halves of a bridge
     # cut at a z14 tile edge end a few centimetres apart (unjoined, each half ramped down to the ground: dips and gaps)

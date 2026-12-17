@@ -9,7 +9,6 @@
   const ver = me ? new URL(me).searchParams.get('v') : null;
   const asset = (p) => (ver ? `${p}?v=${ver}` : p);
   MTL.asset = asset;                                 // data files too: a deploy must not be read from a stale cache
-  const KY = 110540;
   // material slots the models name; a variant overrides any of them
   const DEFAULT = {
     under: '#2a2d31', wheel: '#3a3d42', gangway: '#33373d', metal: '#4a4f56', insulator: '#8a5a32', unit: '#c9ced3',
@@ -122,13 +121,33 @@
   const centre = () => (terrainOn() && map.transform ? map.transform.elevation || 0 : 0);   // MapLibre 4.7 internals
   // `it`, when given, is a vehicle on the surface with k (0 road, 1 rail): a bridge of that kind under it heading the
   // same way (bridges.js, MTL.deckH) lifts it onto the deck
+  // Interpolate samples at fixed grid points. Caching the first moving vehicle's
+  // height for the whole cell made adjacent cars jump at each cell boundary.
+  function terrainSample(x, y) {
+    const k = x * 1000000 + y;
+    let a = gCache.get(k);
+    if (a === undefined) {
+      a = (map.queryTerrainElevation([x / 2e4, y / 2e4]) || 0) + centre();
+      if (gCache.size > 100000) gCache.clear();
+      gCache.set(k, a);
+    }
+    return a;
+  }
   function ground(lon, lat, it) {                   // ground under a point, in the frame the layer draws in
     const deck = it && it.k != null && !it.abs && !it.y && window.MTL.deckH ? window.MTL.deckH(lon, lat, it.yaw || 0, it.k) : 0;
     if (!terrainOn()) return deck;
-    const k = `${Math.round(lon * 2e4)}|${Math.round(lat * 2e4)}`;
-    let a = gCache.get(k);
-    if (a === undefined) { a = (map.queryTerrainElevation([lon, lat]) || 0) + centre(); if (gCache.size > 60000) gCache.clear(); gCache.set(k, a); }
-    return a - centre() + deck;
+    const x = lon * 2e4, y = lat * 2e4, i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
+    const row = (j) => terrainSample(i, j) * (1 - fx) + terrainSample(i + 1, j) * fx;
+    return row(j) * (1 - fy) + row(j + 1) * fy - centre() + deck;
+  }
+  // Two wheel contact points per coach or bus. Reverse-facing cabs inherit
+  // the opposite pitch. Ignore discontinuities where a different deck crosses.
+  function grade(it, kx) {
+    const dx = Math.cos(it.yaw) * it.span * 0.36 / kx;
+    const dy = Math.sin(it.yaw) * it.span * 0.36 / 111195;
+    const rise = ground(it.lon + dx, it.lat + dy, it) - ground(it.lon - dx, it.lat - dy, it);
+    const slope = rise / (it.span * 0.72);
+    return Math.abs(slope) <= 0.15 ? Math.atan(slope) : 0;
   }
 
   /* ---------- instances ---------- */
@@ -212,6 +231,7 @@
     return {
       id: 'vehicles-3d', type: 'custom', renderingMode: '3d',
       onAdd(m, gl) {
+        m.on('terrain', () => { gCache.clear(); dirty = true; staticAt = 1; });
         m.on('sourcedata', (e) => { if (e.sourceId === 'dem' && e.tile) { gCache.clear(); dirty = true; if (statics.length) staticAt = Math.max(performance.now() + 1500, lastStatic + 4000); } });
         map = m;
         camera = new THREE.Camera();
@@ -232,20 +252,27 @@
         if (!ready) return;
         lastMatrix = matrix.slice ? matrix.slice() : Array.from(matrix);
         const mc = map.getCenter();
-        if (!anchor || Math.abs(mc.lng - anchor.lng) > 0.03 || Math.abs(mc.lat - anchor.lat) > 0.03) { anchor = { lng: mc.lng, lat: mc.lat }; dirty = true; staticAt = 1; }
+        if (!anchor || Math.abs(mc.lng - anchor.lng) > 0.009 || Math.abs(mc.lat - anchor.lat) > 0.009) { anchor = { lng: mc.lng, lat: mc.lat }; dirty = true; staticAt = 1; }
         const c = anchor, origin = maplibregl.MercatorCoordinate.fromLngLat(c, 0), s = origin.meterInMercatorCoordinateUnits();
+        // Use the map's projection for both the moving vehicles and static bridge meshes.
+        // A fixed metres-per-degree approximation drifts several metres when panning.
+        if (!c.z) {
+          c.kx = 1 / (360 * s);
+          c.z = (lat) => (maplibregl.MercatorCoordinate.fromLngLat([c.lng, lat]).y - origin.y) / s;
+        }
         const ce = centre(); if (Math.abs(ce - lastCentre) > 0.5) { lastCentre = ce; dirty = true; staticAt = 1; }   // terrain frame moved
         if (dirty) { dirty = false; rebuild(c); }
         const z = map.getZoom();
-        if (staticAt && performance.now() >= staticAt) {
+        const needsMesh = statics.some((st) => st.visible(z));
+        if (needsMesh && staticAt && performance.now() >= staticAt) {
           staticAt = 0; lastStatic = performance.now();
-          const kx = 111320 * Math.cos(c.lat * Math.PI / 180);
+          const kx = c.kx;
           for (const st of statics) {
-            if (st.obj) { scene.remove(st.obj); st.obj.traverse((o) => o.geometry && o.geometry.dispose()); st.obj = null; }
+            if (st.obj) { scene.remove(st.obj); st.obj.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); st.obj = null; }
             try { st.obj = st.build(c, kx, (lon, lat) => ground(lon, lat)); } catch (err) { console.warn('static scenery:', err); }
             if (st.obj) scene.add(st.obj);
           }
-        } else if (staticAt) map.triggerRepaint();
+        } else if (needsMesh && staticAt) map.triggerRepaint();
         for (const st of statics) if (st.obj) st.obj.visible = st.visible(z);
         const model = new THREE.Matrix4().makeTranslation(origin.x, origin.y, origin.z)
           .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
@@ -256,7 +283,7 @@
       },
     };
     function rebuild(c) {
-        const kx = 111320 * Math.cos(c.lat * Math.PI / 180);
+        const kx = c.kx;
         const M = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), up = new THREE.Vector3(0, 1, 0);
         const pos = new THREE.Vector3(), sc = new THREE.Vector3();
         // count instances first so every mesh is big enough
@@ -274,9 +301,9 @@
         for (const g in lists) for (const it of lists[g]) {
           const b = batches.get(it.v); if (!b || !b.mesh) continue;
           const gnd = ground(it.lon, it.lat, it), g = it.abs ? -centre() : gnd;
-          const x = (it.lon - c.lng) * kx, z = -(it.lat - c.lat) * KY, y = (it.y || 0) + g, yaw = it.yaw || 0;
+          const x = (it.lon - c.lng) * kx, z = c.z(it.lat), y = (it.y || 0) + g, yaw = it.yaw || 0;
           const sx = it.sx || 1, sy = it.sy || 1, sz = it.sz || 1;
-          pos.set(x, y, z); e.set(it.roll || 0, yaw, it.pitch || 0, 'YZX'); q.setFromEuler(e); sc.set(sx, sy, sz);
+          pos.set(x, y, z); e.set(it.roll || 0, yaw, it.span ? grade(it, kx) : it.pitch || 0, 'YZX'); q.setFromEuler(e); sc.set(sx, sy, sz);
           b.mesh.setMatrixAt(b.mesh.count++, M.compose(pos, q, sc));
           if (it.sh) {
             const sb = shadows.get(`${b.model.geo.uuid}|${it.sh}`), bx = b.model.box;

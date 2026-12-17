@@ -23,7 +23,7 @@
   };
   // 3D cars (vehicles.js, models from scripts/make_models.py) wear the rake sheets (assets/rakes, make_rake_textures.py)
   const V = window.MTL && window.MTL.v3d;
-  const SOLID_Z = 12.3, HI_Z = 16;                              // cars replace dots from SOLID_Z; detailed models from HI_Z
+  const SOLID_Z = 14, HI_Z = 16;                              // cars replace dots from SOLID_Z; detailed models from HI_Z
   const CAR_DIM = { rail: [20.7, 3.66, 4.15], metro: [22, 3.2, 3.9], ld: [20.7, 3.66, 4.15] };   // model length, width, height in metres
   // metro decks on viaducts and Line 3 in its tunnel, in metres above the street (one height per line: depots and
   // ramps at the ends are not modelled)
@@ -138,7 +138,8 @@
     const gap = rel[i + 1] - rel[i], dwell = tp[4] ? Math.min(tp[4][i + 1], gap * 0.6) : Math.min(DWELL, gap * 0.25), arr = rel[i + 1] - dwell;
     if (t >= arr) return { km: km[i + 1], i: i + 1, phase: 'dwell' };
     const f = (t - rel[i]) / Math.max(1, arr - rel[i]);
-    return { km: km[i] + (km[i + 1] - km[i]) * profile(f), i, phase: 'run' };
+    const progress = profile(f);
+    return { km: km[i] + (km[i + 1] - km[i]) * progress, i, phase: 'run', progress };
   }
 
   // long-distance trips (data/longdist.json, RailRadar) carry their coach kinds, front first: tr[9] 'wap7,lhb_eog,...'
@@ -147,11 +148,20 @@
   const carsOf = (tr) => (tr[0] === 'LD' ? kindsOf(tr).length : tr[6] & 4 ? 15 : CARS[tr[0]] || 6);
   // The timetable puts a train's head at the station point, the middle of the platform. A real rake stops with its cab
   // at the far end so it fills the platform: move the head forward by half the rake's length, never past the track's end.
-  // The shift is the same everywhere along the run, so trains still move smoothly.
+  // Compute each platform berth before interpolation. Clamping after interpolation
+  // makes trains stick at a terminus and then depart at cruising speed.
   function headAtPlatformEnd(tr, tp, loc) {
-    const d = net.shapes[tp[3]].d, dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
-    const half = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 2000;
-    loc.km = Math.min(d[d.length - 1], Math.max(d[0], loc.km + dir * half));
+    const sh = net.shapes[tp[3]], dir = dirOf(tp);
+    const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000;
+    const berth = (i, departing) => {
+      const km = tp[2][i];
+      // At Wadala the trailing cab becomes the leading cab after the dwell.
+      if (sh.turn != null && Math.abs(km - sh.turn) <= 0.00051) return sh.turn + (departing ? len : 0);
+      const lo = sh.d[0] + (dir > 0 ? len : 0), hi = sh.d.at(-1) - (dir < 0 ? len : 0);
+      return Math.min(hi, Math.max(lo, km + dir * len / 2));
+    };
+    loc.km = berth(loc.i, loc.phase === 'run');
+    if (loc.phase === 'run') loc.km += (berth(loc.i + 1, false) - loc.km) * loc.progress;
     return loc;
   }
 
@@ -173,117 +183,148 @@
     return out;
   }
 
-  // Metro shapes are one centre line for both directions: each train runs METRO_SIDE metres left of it (left-hand running),
-  // so opposite trains pass side by side instead of through each other.
-  const METRO_SIDE = 2.0;
-  function trackPoint(sh, km, dir, side) {
-    const p = shapePoint(sh, km);
-    if (!side) return p;
-    const a = shapePoint(sh, km - dir * 0.01), b = shapePoint(sh, km + dir * 0.01);
-    const dE = (b[0] - a[0]) * KX, dN = (b[1] - a[1]) * KY, L = Math.hypot(dE, dN) || 1;
-    return [p[0] - dN / L * side / KX, p[1] + dE / L * side / KY];
-  }
   const dirOf = (tp) => (tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1);
-  const sideOf = (tr) => (lineById[tr[0]].mode === 'metro' ? METRO_SIDE : 0);
-  // The timetable alone lets two trains share one piece of track: at a terminus a departing train waits on the track an
-  // arriving one ends on, and a local can catch up with the one ahead. Each train is sampled every 20 m along its rake;
-  // where two rakes overlap, a train that has finished its run (or not yet started) is taken off, and a train running
-  // into the one ahead is held at a signal 30 m behind its tail. Positions only, never the timetable shown in the panel.
-  function separate(list) {
-    const S = 0.02, R = 2.5, cell = 12, grid = new Map(), info = new Map();
-    const sample = (r) => {
-      const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], dir = dirOf(tp), side = sideOf(tr);
-      const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000, pts = [];
-      for (let s = 0; s <= len + 1e-9; s += S) pts.push(trackPoint(sh, r.loc.km - dir * s, dir, side));
-      const h = pts[0], n = pts[1] || h, hd = [(h[0] - n[0]) * KX, (h[1] - n[1]) * KY], L = Math.hypot(hd[0], hd[1]) || 1;
-      return { r, pts, hd: [hd[0] / L, hd[1] / L], dir, sh, side, len };
+  // Reserve the full length of each rake, including its tail. Test the actual
+  // polyline segments so the result doesn't depend on the spacing of samples.
+  function occupied(x) {
+    const a = x.r.loc.km, b = a - x.dir * x.len, lo = Math.min(a, b), hi = Math.max(a, b);
+    const { c, d } = x.sh;
+    let i = 0, j = d.length;
+    while (i < j) { const mid = (i + j) >> 1; if (d[mid] <= lo) i = mid + 1; else j = mid; }
+    const pts = [shapePoint(x.sh, lo)];
+    while (i < d.length && d[i] < hi) pts.push(c[i++]);
+    pts.push(shapePoint(x.sh, hi));
+    return pts.map(([lon, lat]) => [lon * KX, lat * KY]);
+  }
+  function overlaps(x, o) {
+    if (x.z !== o.z || Math.abs(x.x - o.x) > x.radius + o.radius || Math.abs(x.y - o.y) > x.radius + o.radius) return false;
+    const a = x.pts ||= occupied(x), b = o.pts ||= occupied(o);
+    const near = (p, u, dx, dy, l2) => {
+      const px = p[0] - u[0], py = p[1] - u[1], t = Math.max(0, Math.min(1, (px * dx + py * dy) / l2));
+      return (px - t * dx) ** 2 + (py - t * dy) ** 2 < 3.4 ** 2;
     };
-    const ck = (p) => `${Math.floor(p[0] * KX / cell)},${Math.floor(p[1] * KY / cell)}`;
-    for (const r of list) {
-      const x = sample(r); info.set(r.key, x);
-      x.pts.forEach((p) => { const k = ck(p); let g = grid.get(k); if (!g) grid.set(k, g = []); g.push(x); });
+    for (let i = 1; i < a.length; i++) {
+      const p = a[i - 1], q = a[i], dx = q[0] - p[0], dy = q[1] - p[1], l2 = dx * dx + dy * dy;
+      if (!l2) continue;
+      for (let j = 1; j < b.length; j++) {
+        const u = b[j - 1], v = b[j], ex = v[0] - u[0], ey = v[1] - u[1], m2 = ex * ex + ey * ey;
+        if (!m2 || (dx * ex + dy * ey) ** 2 < 0.8 * l2 * m2) continue;  // different lines crossing
+        if (near(p, u, ex, ey, m2) || near(q, u, ex, ey, m2) || near(u, p, dx, dy, l2) || near(v, p, dx, dy, l2)) return true;
+        const cross = dx * ey - dy * ex;
+        if (!cross) continue;
+        const t = ((u[0] - p[0]) * ey - (u[1] - p[1]) * ex) / cross;
+        const s = ((u[0] - p[0]) * dy - (u[1] - p[1]) * dx) / cross;
+        if (t > 0 && t < 1 && s > 0 && s < 1) return true;
+      }
     }
-    const touches = (x, pts) => {
-      for (const p of pts) {
-        const cx = Math.floor(p[0] * KX / cell), cy = Math.floor(p[1] * KY / cell);
-        for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) for (const o of grid.get(`${i},${j}`) || []) {
-          if (o === x || o.gone) continue;
-          if (Math.abs(o.hd[0] * x.hd[0] + o.hd[1] * x.hd[1]) < 0.85) continue;          // crossing, not sharing a track
-          for (const q of o.pts) if (Math.hypot((q[0] - p[0]) * KX, (q[1] - p[1]) * KY) < R) return o;
+    return false;
+  }
+  let lastRun = new Map(), lastTime = -Infinity;
+  function separate(list, time) {
+    // Debug snapshots, time jumps and midnight start with fresh reservations.
+    const dt = time - lastTime, continuous = dt >= 0 && dt < 3;
+    const positions = new Map();
+    const grid = new Map(), cell = 800;
+    const place = (x) => {
+      const p = shapePoint(x.sh, x.r.loc.km - x.dir * x.len / 2);
+      x.x = p[0] * KX; x.y = p[1] * KY; x.pts = null;
+      x.cell = Math.floor(x.x / cell) * 100000 + Math.floor(x.y / cell);
+    };
+    const conflict = (x) => {
+      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+        const g = grid.get(x.cell + i * 100000 + j);
+        if (g) for (const o of g) if (overlaps(x, o)) return true;
+      }
+      return false;
+    };
+    // Keep the selected train and departures with little track behind them
+    // first. Idle trains take the remaining platforms.
+    const idle = (r) => r.loc.phase === 'wait' || r.loc.phase === 'end';
+    const priority = (r) => r.key === selTrain ? -1 : idle(r) ? 2 : r.loc.i === 0 ? 0 : 1;
+    const kept = [];
+    for (const r of [...list].sort((a, b) => priority(a) - priority(b) || (tripStart[a.ti] + a.off) - (tripStart[b.ti] + b.off))) {
+      const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], dir = dirOf(tp);
+      const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000;
+      const x = { r, sh, dir, len, radius: len * 500 + 3, z: ELEV[tr[0]] || 0 };
+      const scheduled = r.loc, target = scheduled.km;
+      let prev = continuous && lastRun.get(r.key);
+      const marker = prev?.marker;
+      if (marker) prev = null;
+      if (prev && sh.turn && prev.km <= sh.turn && target > sh.turn) prev = null;
+      // Restart a held rake progressively. Never rewind it to make space or
+      // teleport it to its timetable position when the line clears.
+      const speed = prev ? Math.min(0.035, prev.speed + dt * 0.001) : 0.035;
+      if (prev && prev.late && (target - prev.km) * dir > speed * dt) {
+        r.loc = { ...scheduled, km: prev.km + dir * speed * dt, catchingUp: true };
+      }
+      place(x);
+      if (conflict(x)) {
+        if (idle(r)) continue;
+        const limit = prev ? prev.km : dir > 0 ? (sh.turn && target > sh.turn ? sh.turn : sh.d[0]) + len : sh.d.at(-1) - len;
+        const start = r.loc.km;
+        let free = false;
+        for (let back = 1; !marker && back <= 40; back++) {
+          const km = start - dir * Math.min(back * 0.03, (start - limit) * dir);
+          r.loc = { ...scheduled, km, held: true };
+          place(x);
+          if (!conflict(x)) { free = true; break; }
+          if (Math.abs(km - limit) < 1e-6) break;
+        }
+        if (!free) {
+          // No full train fits. Keep a selectable timetable marker while blocked.
+          r.loc = { ...scheduled, marker: true };
+          positions.set(r.key, r.loc);
+          kept.push(r);
+          continue;
         }
       }
-      return null;
-    };
-    const idle = (x) => x.r.loc.phase === 'end' || x.r.loc.phase === 'wait';
-    for (const x of info.values()) {
-      if (x.gone) continue;
-      const o = touches(x, x.pts); if (!o) continue;
-      if (idle(x) || idle(o)) {                                   // a terminus: the idle one makes way
-        let drop = idle(x) && idle(o) ? (x.r.loc.phase === 'end' ? x : o.r.loc.phase === 'end' ? o : x) : idle(x) ? x : o;
-        if (drop.r.key === selTrain) drop = drop === x ? o : x;  // never take away the train someone is looking at
-        drop.gone = true; continue;
-      }
-      if (o.hd[0] * x.hd[0] + o.hd[1] * x.hd[1] < 0) continue;  // head-on on a shared track: nothing sensible to do here
-      // the follower is the one whose head lies behind the other's head along its heading
-      const ahead = (a, b) => (b.pts[0][0] - a.pts[0][0]) * KX * a.hd[0] + (b.pts[0][1] - a.pts[0][1]) * KY * a.hd[1];
-      const f = ahead(x, o) > 0 ? x : o, lead = f === x ? o : x;
-      const d = net.shapes[tpls[trips[f.r.ti][4]][3]].d;
-      let km = f.r.loc.km;
-      for (let step = 0; step < 100; step++) {
-        km -= f.dir * S;
-        const pts = []; for (let s = 0; s <= f.len + 1e-9; s += S * 2) pts.push(trackPoint(f.sh, km - f.dir * s, f.dir, f.side));
-        if (km <= d[0] || km >= d[d.length - 1]) { f.gone = true; break; }
-        let clear = true;
-        for (const p of pts) { for (const q of lead.pts) if (Math.hypot((q[0] - p[0]) * KX, (q[1] - p[1]) * KY) < R) { clear = false; break; } if (!clear) break; }
-        if (clear) { f.r.loc = { ...f.r.loc, km: km - f.dir * 0.03, held: true }; break; }
-      }
+      positions.set(r.key, { km: r.loc.km, late: r.loc.held || r.loc.catchingUp, speed: r.loc.held ? 0 : speed });
+      let g = grid.get(x.cell); if (!g) grid.set(x.cell, g = []);
+      g.push(x); kept.push(r);
     }
-    return list.filter((r) => !info.get(r.key).gone);
+    if (time != null) { lastRun = positions; lastTime = time; }
+    return kept;
   }
 
   /* ---------- trains in 3D ---------- */
-  // Each train becomes a row of instanced cars on its track. Zoomed out a train keeps a readable size: cars widen and
-  // a rake is drawn as fewer, longer units; from zoom 15.3 every car is drawn, at true size from about zoom 17.
+  // Physical dimensions stay fixed. At city scale the train dots carry visibility.
   function trainFeatures(list, zoom, bounds) {
-    const mpp = 78271.517 * Math.cos(19.1 * Math.PI / 180) / Math.pow(2, zoom);
     const heads = [], cars3d = [];
     headByKey.clear();
     const solid = zoom >= SOLID_Z && V && V.ready, lod = zoom >= HI_Z ? 'hi' : 'lo';
-    const zf = Math.min(1, Math.max(0, (zoom - 9.5) / 4.5));
-    const lenPx = 16 + 10 * zf, widthPx = 5 + 7 * Math.pow(zf, 1.6);
     for (const r of list) {
       const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], line = lineById[tr[0]];
-      const side = sideOf(tr), head = trackPoint(sh, r.loc.km, dirOf(tp), side);
+      const head = shapePoint(sh, r.loc.km);
       const key = r.key;
       if (bounds && !bounds.contains(head)) continue;
       const hf = { type: 'Feature', properties: { key, color: line.color, label: labelOf(tr) }, geometry: { type: 'Point', coordinates: head } };
       heads.push(hf); headByKey.set(key, hf);
-      if (!solid) continue;
-      const cars = carsOf(tr), [modelLen, cw] = CAR_DIM[line.mode];
-      const lenKm = Math.max(cars * CAR_M[line.mode] / 1000, lenPx * mpp / 1000);
-      const hwFloor = Math.min(widthPx / 2 * mpp, 2.5 + 9 * Math.max(0, 15 - zoom));
-      // widened for readability only while real tracks are not drawn: from zoom 15.6 (rails shown) a car is its true
-      // width, so it stays inside its own track and never spills over the next one
-      const kw = Math.max(1, Math.min(2.4, Math.pow(2, 16.9 - zoom)), hwFloor / (cw / 2)), tw = Math.min(1, Math.max(0, (zoom - 15) / 0.6));
-      const k = kw + (1 - kw) * tw;
-      const units = zoom >= 15.3 ? cars : Math.max(1, Math.min(cars, Math.round(lenKm * 1000 / (cw * k * 3.2))));
-      const gapKm = zoom >= 15.3 ? 0.0006 : Math.max(0.0012, 1.4 * mpp / 1000);
-      const carKm = (lenKm - gapKm * (units - 1)) / units;
+      if (r.loc.marker) hf.properties.marker = true;
+      if (!solid || r.loc.marker) continue;
+      const cars = carsOf(tr), modelLen = CAR_DIM[line.mode][0];
+      const gapKm = 0.0006, carKm = CAR_M[line.mode] / 1000 - gapKm;
       const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1, type = rakeTypeOf(tr), y = ELEV[tr[0]] || 0, under = y < 0;
-      const metro = line.mode === 'metro', parts = lod === 'hi' && units === cars && !under;
-      for (let c = 0; c < units; c++) {
+      const metro = line.mode === 'metro', parts = lod === 'hi' && !under;
+      for (let c = 0; c < cars; c++) {
         const k1 = r.loc.km - dir * c * (carKm + gapKm), k0 = k1 - dir * carKm;   // k1 = front of this car
-        const pf = trackPoint(sh, k1, dir, side), pb = trackPoint(sh, k0, dir, side);
+        const pf = shapePoint(sh, k1), pb = shapePoint(sh, k0);
         const dE = (pf[0] - pb[0]) * KX, dN = (pf[1] - pb[1]) * KY, L = Math.hypot(dE, dN) || 1;
-        let rear = c === units - 1 && c !== 0, v = `${type}:${c === 0 || rear ? 'cab' : 'mid'}:${lod}${under ? ':u' : ''}`;
+        let rear = c === cars - 1 && c !== 0, v = `${type}:${c === 0 || rear ? 'cab' : 'mid'}:${lod}${under ? ':u' : ''}`;
         if (tr[0] === 'LD') {                            // each car its own kind; only locomotives and Vande Bharat ends have a cab
-          const kd = kindsOf(tr)[units === cars ? c : Math.min(cars - 1, Math.round(c * cars / units))];
+          const kd = kindsOf(tr)[c];
           const cab = kd === 'vb' || kd.startsWith('wap') || kd === 'wdp4d';
           rear = rear && cab;
           v = `ld_${kd}:${cab && (c === 0 || rear) ? 'cab' : 'mid'}:${lod}`;
         }
-        const it = { v, lon: (pf[0] + pb[0]) / 2, lat: (pf[1] + pb[1]) / 2,
-          y, yaw: Math.atan2(dN, dE) + (rear ? Math.PI : 0), sx: L / modelLen, sy: k, sz: k, sh: under ? 0 : 0.3, ref: key, k: 1 };
+        if (pf === pb) continue;   // the rest of the rake lies beyond the mapped terminus
+        const [lon, lat] = shapePoint(sh, (k0 + k1) / 2);
+        const yaw = Math.atan2(dN, dE) + (rear ? Math.PI : 0);
+        if (!y && ext.inTunnel?.(lon, lat, yaw, 1)) {
+          if (!c) hf.properties.marker = true;
+          continue;
+        }
+        const it = { v, lon, lat, span: L,
+          y, yaw, sx: L / modelLen, sh: under ? 0 : 0.3, ref: key, k: 1 };
         cars3d.push(it);
         if (parts && (tr[0] === 'LD' ? c === 0 && v.includes('_wap') : c % 3 === 1)) cars3d.push({ ...it, v: metro ? 'part:panto_metro' : 'part:panto', sh: 0, ref: null });
         if (parts && tr[0] !== 'LD' && (metro || type === 'ac')) cars3d.push({ ...it, v: metro ? 'part:roof_ac_metro' : 'part:roof_ac', sh: 0, ref: null });
@@ -341,13 +382,13 @@
   }
 
   /* ---------- frame loop ---------- */
-  let running = [], dotsEverywhere = false;
+  let running = [], dotsEverywhere = false, lastHeads = -Infinity;
   const headByKey = new Map();
   function frame(ts) {
     requestAnimationFrame(frame);
     if (document.hidden || !ready) return;
     const z = map.getZoom();
-    let every = reduceMotion ? 1000 : z >= 13 ? 50 : z >= 11 ? 120 : 250;
+    let every = reduceMotion ? 1000 : z >= SOLID_Z ? 0 : z >= 13 ? 50 : z >= 11 ? 120 : 250;
     if (map.isMoving()) every = Math.max(every, 160);
     if (follow && !reduceMotion) every = 0;          // chase camera: redraw every screen frame
     if (ts - lastFrame < every) return;
@@ -357,12 +398,17 @@
 
   function draw() {
     const t = nowSec();
-    running = separate(runningTrains(t));
+    running = separate(runningTrains(t), t);
     const z = map.getZoom();
     const b = z >= 12.4 ? map.getBounds() : null;
-    if (b) b.extend([b.getWest() - 0.02, b.getSouth() - 0.02]).extend([b.getEast() + 0.02, b.getNorth() + 0.02]);
+    if (b) b.extend([b.getWest() - 0.007, b.getSouth() - 0.007]).extend([b.getEast() + 0.007, b.getNorth() + 0.007]);
     const heads = trainFeatures(running, z, b);
-    map.getSource('heads').setData(heads);
+    // MapLibre rebuilds symbol tiles on setData. Keep model movement independent of labels.
+    const now = performance.now();
+    if (z < SOLID_Z || now - lastHeads >= 120 || dotsEverywhere) {
+      map.getSource('heads').setData(heads);
+      lastHeads = now;
+    }
     if (V && V.failed && !dotsEverywhere) { dotsEverywhere = true; map.setLayerZoomRange('train-dots', 0, 24); }
     for (const L of ext.layers) if (L.draw) try { L.draw(z); } catch (err) { console.warn(`${L.id} draw:`, err); }
     if (selTrain && !running.some((x) => x.key === selTrain)) {
@@ -388,7 +434,7 @@
     const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
     const a = shapePoint(sh, r.loc.km - dir * 0.05), b = shapePoint(sh, r.loc.km + dir * 0.01);
     const tb = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI;
-    return { center: trackPoint(sh, r.loc.km, dir, sideOf(trips[r.ti])), trackBearing: tb };   // the engine (front cab) is the follow point
+    return { center: shapePoint(sh, r.loc.km), trackBearing: tb };   // the engine (front cab) is the follow point
   }
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
   function chase(r, ease) { chaseTo(chaseView(r), ease); }
@@ -517,7 +563,7 @@
   function tick(t) {
     const d = istDate();
     $('clock').textContent = `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-    const moving = running.filter((r) => r.loc.phase === 'run' || r.loc.phase === 'dwell');
+    const moving = running.filter((r) => !r.loc.held && (r.loc.phase === 'run' || r.loc.phase === 'dwell'));
     const counts = {};
     for (const r of moving) counts[trips[r.ti][0]] = (counts[trips[r.ti][0]] || 0) + 1;
     for (const l of net.lines) {
@@ -613,7 +659,7 @@
     $('t-title').innerHTML = `${lineDot(line)}${hhmm(tripStart[ti])} ${name(tp[0][0])} → ${net.headsigns[tr[3]]}`;
     const bits = [line.name, typeOf(tr)];
     if (tr[2]) bits.push(`Train ${tr[2]}`);
-    if (line.approx) bits.push('position approximate');
+    bits.push(line.approx ? 'Headway estimate' : 'Timetable estimate');
     $('t-meta').textContent = bits.join(' · ');
     $('t-stops').style.setProperty('--lc', line.color);
     $('follow').setAttribute('aria-pressed', 'false');
@@ -639,6 +685,9 @@
     else if (loc.phase === 'end') status = `Arrived at ${name(st[st.length - 1])} at ${hhmm(s0 + rel[rel.length - 1])}.`;
     else if (loc.phase === 'dwell') status = loc.i === st.length - 1 ? `Arriving at ${name(st[loc.i])}.` : `At ${name(st[loc.i])}, departs ${hhmm(s0 + rel[loc.i])}.`;
     else status = `Between ${name(st[loc.i])} and ${name(st[loc.i + 1])}. Next stop ${name(st[loc.i + 1])} at ${hhmm(s0 + rel[loc.i + 1])} (${mins(s0 + rel[loc.i + 1])}).`;
+    const plotted = running.find((r) => r.key === selTrain);
+    if (plotted?.loc.held) status = 'Held on the map for track clearance. Scheduled times below.';
+    if (plotted?.loc.catchingUp) status = 'Moving again after a simulated hold. Scheduled times below.';
     $('t-status').textContent = status;
     const cur = loc.phase === 'run' ? loc.i + 0.5 : t - s0 < 0 ? -1 : loc.i;
     if (cur === lastStopIdx) return;
@@ -774,7 +823,9 @@
       const key = `${sh.c[0]}|${sh.c[sh.c.length - 1]}|${sh.c.length}`;
       if (seen.has(key)) return;
       seen.add(key);
-      feats.push({ type: 'Feature', properties: { c: mix(l.color, '#d5d7da', 0.62), b: y - 1.4, h: y - 0.05 }, geometry: { type: 'Polygon', coordinates: [ribbon(sh.c, 4.4)] } });
+      feats.push({ type: 'Feature', properties: { c: mix(l.color, '#d5d7da', 0.62), b: y - 1.4, h: y - 0.05 }, geometry: { type: 'Polygon', coordinates: [ribbon(sh.c, 2.2)] } });
+      for (const side of [-1, 1]) feats.push({ type: 'Feature', properties: { c: '#55545a', b: y - 0.05, h: y + 0.09 },
+        geometry: { type: 'Polygon', coordinates: [ribbon(sh.c, 0.07, side * 0.72)] } });
       for (let km = 0.016; km < sh.d[sh.d.length - 1]; km += 0.032) {
         const [lon, lat] = shapePoint(sh, km), dx = 0.9 / KX, dy = 0.9 / KY;
         feats.push({ type: 'Feature', properties: { c: '#c2c5c9', b: 0, h: y - 1.4 },
@@ -827,8 +878,9 @@
     const m = (e) => ['interpolate', ['exponential', 2], ['zoom'], 13, ['*', e, 0.1108], 22, ['*', e, 56.72]];
     const filt = ['all', ['match', ['get', 'class'], ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor', 'service'], true, false],
       ['!', ['match', ['get', 'brunnel'], ['bridge', 'tunnel'], true, false]]];
-    const fade = ['interpolate', ['linear'], ['zoom'], ROAD_Z, 0, ROAD_Z + 0.6, 1];
-    const base = { type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: ROAD_Z, filter: filt };
+    // Motorway approaches need a visible surface as soon as the 3D decks appear.
+    const fade = ['interpolate', ['linear'], ['zoom'], ROAD_Z, ['case', ['==', ['get', 'class'], 'motorway'], 1, 0], ROAD_Z + 0.6, 1];
+    const base = { type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 14.4, filter: filt };
     map.addLayer({ ...base, id: 'road-pavement', layout: { 'line-join': 'round', 'line-cap': 'round' },
       paint: { 'line-color': '#d4d0dc', 'line-width': m(['+', W, 3.4]), 'line-opacity': fade } }, before);
     map.addLayer({ ...base, id: 'road-asphalt', layout: { 'line-join': 'round', 'line-cap': 'round' },
@@ -884,15 +936,16 @@
   function offDecks(lines) {
     if (!ext.deckH) return lines;
     const out = [];
+    const covered = (p, yaw) => ext.deckH(p[0], p[1], yaw, 1) > 0.25 || ext.inTunnel(p[0], p[1], yaw, 1);
     for (const [s, c] of lines) {
       const yawAt = (i) => Math.atan2((c[i + 1][1] - c[i][1]) * KY, (c[i + 1][0] - c[i][0]) * KX);
-      let prevOn = ext.deckH(c[0][0], c[0][1], yawAt(0), 1) > 0.25, run = prevOn ? [] : [c[0]];
+      let prevOn = covered(c[0], yawAt(0)), run = prevOn ? [] : [c[0]];
       const flush = () => { if (run.length > 1) out.push([s, run]); run = []; };
       for (let i = 0; i < c.length - 1; i++) {
         const a = c[i], b = c[i + 1], yaw = yawAt(i), n = Math.max(1, Math.ceil(Math.hypot((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) / 3));
         for (let k = 1; k <= n; k++) {
           const p = k === n ? b : [a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n];
-          const on = ext.deckH(p[0], p[1], yaw, 1) > 0.25;
+          const on = covered(p, yaw);
           if (on && !prevOn) { run.push(p); flush(); }          // a deck starts: the ground piece ends here
           else if (!on && prevOn) run = [p];                     // back on the ground
           else if (!on && k === n) run.push(p);
@@ -1078,7 +1131,7 @@
     if (new URLSearchParams(location.search).has('debug')) {
       window.__map = map;
       window.__app = { get running() { return running; }, get net() { return net; }, get trips() { return trips; }, get tpls() { return tpls; },
-        shapePoint, carsOf, lineById, CAR_M, KX, KY, runningTrains, separate, trackPoint, dirOf, sideOf, get follow() { return follow; } };
+        shapePoint, carsOf, lineById, CAR_M, KX, KY, runningTrains, separate, dirOf, get follow() { return follow; } };
     }
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY,
@@ -1158,9 +1211,12 @@
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 11, 15, 22], 'circle-color': 'rgba(0,0,0,0)',
           'circle-stroke-color': '#16191d', 'circle-stroke-width': 2, 'circle-pitch-alignment': 'map' } });
       // zoomed out: each train is a white dot ringed in its line colour (stations are yellow dots)
-      map.addLayer({ id: 'train-dots', type: 'circle', source: 'heads', maxzoom: 12.3,
+      map.addLayer({ id: 'train-dots', type: 'circle', source: 'heads', maxzoom: SOLID_Z,
         paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 9, 4, 12.3, 6.5], 'circle-color': '#ffffff',
           'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 9, 2.5, 12.3, 3.5] } });
+      map.addLayer({ id: 'train-estimate', type: 'circle', source: 'heads', minzoom: SOLID_Z,
+        filter: ['==', ['get', 'marker'], true],
+        paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-color': ['get', 'color'], 'circle-stroke-width': 2 } });
       map.addLayer({ id: 'train-hit', type: 'circle', source: 'heads',
         paint: { 'circle-radius': 14, 'circle-color': '#000', 'circle-opacity': 0 } });
       map.addLayer({ id: 'train-labels', type: 'symbol', source: 'heads', minzoom: 13.6,
@@ -1264,13 +1320,23 @@
   // At a terminus a local's rake waits a few minutes and leaves again the other way: the timetable lists that as two
   // trips, and drawing both put an arriving train onto the one waiting to leave. Each of today's arrivals is joined to
   // the earliest unclaimed departure of the same rake kind and length from the same platform (rake centres within
-  // 15 m) between TURN_MIN and TURN_MAX later, provided no other train stops at that platform in between (else the rake
+  // 15 m, both ends within 3 m) between TURN_MIN and TURN_MAX later, with no intervening stop (else the rake
   // has gone to a siding: both trips keep their short waits). That rake is then drawn as one train throughout.
   const TURN_MIN = 90, TURN_MAX = 30 * 60, TURN_M = 15, TURN_CELL = 30;
   function linkTurnarounds() {
     nextRake = new Int32Array(trips.length).fill(-1); prevRake = new Int32Array(trips.length).fill(-1);
     const today = services(0), deps = new Map(), arrs = [];
-    const at = (ti, last) => { const tp = tpls[trips[ti][4]], km = tp[2]; return shapePoint(net.shapes[tp[3]], km[last ? km.length - 1 : 0]); };
+    const at = (ti, last) => {
+      const tr = trips[ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]];
+      const loc = headAtPlatformEnd(tr, tp, locate(tp, last ? tp[1].at(-1) : 0));
+      const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000;
+      const p = shapePoint(sh, loc.km), q = shapePoint(sh, loc.km - dirOf(tp) * len);
+      return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, p, q];
+    };
+    const sameTrack = (a, b) => {
+      const near = (p, q) => Math.hypot((p[0] - q[0]) * KX, (p[1] - q[1]) * KY) < 3;
+      return (near(a[2], b[3]) && near(a[3], b[2])) || (near(a[2], b[2]) && near(a[3], b[3]));
+    };
     const cellKey = (p, dx = 0, dy = 0) => `${Math.floor(p[0] * KX / TURN_CELL) + dx},${Math.floor(p[1] * KY / TURN_CELL) + dy}`;
     const kind = (tr) => `${lineById[tr[0]].mode}|${rakeTypeOf(tr)}|${carsOf(tr)}`;
     trips.forEach((tr, ti) => {
@@ -1298,7 +1364,7 @@
       for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (const d of deps.get(`${kd}|${cellKey(p, dx, dy)}`) || []) {
         if (d[0] < e + TURN_MIN) continue;
         if (d[0] > e + TURN_MAX || (best && d[0] >= best[0])) break;
-        if (prevRake[d[1]] >= 0 || d[1] === ti || Math.hypot((d[2][0] - p[0]) * KX, (d[2][1] - p[1]) * KY) > TURN_M) continue;
+        if (prevRake[d[1]] >= 0 || d[1] === ti || !sameTrack(p, d[2])) continue;
         if (busy(p, e, d[0], ti, d[1])) break;               // the platform is used before this departure: no later one either
         best = d;
       }

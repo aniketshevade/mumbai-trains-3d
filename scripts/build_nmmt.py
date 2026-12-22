@@ -14,7 +14,7 @@ import csv, io, json, os, statistics, time, urllib.request, zipfile
 from collections import defaultdict
 
 import road_graph
-from build_bus import KX, KY, SIMPLIFY_M, cumulative_km, encode, project, secs, simplify_keep
+from build_bus import KX, KY, SIMPLIFY_M, cumulative_km, encode, even_times, project, secs, simplify_keep
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(ROOT, 'raw', 'bus_nmmt')
@@ -122,6 +122,7 @@ def main():
         if rel[-1] <= 0 or (ri, pat) not in line_of:
             continue
         li, km = line_of[(ri, pat)]
+        rel = even_times(km, rel)
         key = (li, tuple(rel))
         if key not in tpl_key:
             tpl_key[key] = len(tpls)

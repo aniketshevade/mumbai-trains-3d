@@ -8,7 +8,7 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 
 ## What it is and is not
 
-- Train positions, and TMT, KDMT, VVMT and NMMT bus positions, are worked out from timetables. They are **not GPS** and do not show delays, cancellations or blocks.
+- Train positions, and TMT, KDMT, VVMT and NMMT bus positions, are worked out from timetables. They are **not GPS** and do not show delays, cancellations or blocks. The bus feeds mark only a trip's first and last stop time as exact; the times between are evened out so that no bus jumps or goes over 60 km/h, and a trip published faster than that arrives late.
 - BEST buses are live GPS positions, refreshed every 15 seconds. Aircraft are transponder positions heard by volunteer receivers, drawn about 45 seconds behind; aircraft that no receiver hears do not appear.
 - Metro 2A, 2B, 3, 7/9 and Navi Mumbai Metro 1 publish headways only, so their trains are spaced evenly (marked ≈).
 - Unofficial. Not affiliated with Indian Railways, Central Railway, Western Railway, MMRDA, MMRCL, MMOPL, CIDCO, BEST, TMT, KDMT, VVMT, NMMT, AAI or the airport operators.

@@ -238,6 +238,7 @@ class Roads:
                                 continue
                             seen.add((a, c))
                             self._edge(a, c, cost, ow, cls, level)
+        self._join_crossings()
         self._join_dead_ends()
 
     def _edge(self, a, c, cost, ow, cls, level=None):
@@ -247,11 +248,70 @@ class Roads:
         self.adj[c].append((a, m, m * cost, ow == 1))
         self.edges.append((a, c, m, cls, ow, level, cost))
 
+    def _split(self, splits):
+        """Put nodes on edges: {edge index: [(fraction from the edge start, node)]}."""
+        for k, pts in splits.items():
+            a, c, m, cls, ow, lv, cost = self.edges[k]
+            self.adj[a] = [t for t in self.adj[a] if t[0] != c]
+            self.adj[c] = [t for t in self.adj[c] if t[0] != a]
+            self.edges[k] = None
+            chain = [a] + [n for _, n in sorted(pts)] + [c]
+            for p, q in zip(chain, chain[1:]):
+                self._edge(p, q, cost, ow, cls, lv)
+
+    def _join_crossings(self):
+        """The tile simplifier also drops the vertex two through roads share at a crossroads, so no bus could turn there
+        and a turn of 200 m became a drive of a kilometre or more. Roads that cross at one level get their junction back;
+        a bridge or tunnel keeps its own level and stays apart."""
+        cell = 25.0
+        grid = {}
+        for k, e in enumerate(self.edges):
+            (ax, ay), (cx, cy) = self.xy[e[0]], self.xy[e[1]]
+            for i in range(int(min(ax, cx) // cell), int(max(ax, cx) // cell) + 1):
+                for j in range(int(min(ay, cy) // cell), int(max(ay, cy) // cell) + 1):
+                    grid.setdefault((i, j), []).append(k)
+        splits, seen = {}, set()
+        for ks in grid.values():
+            for i, k in enumerate(ks):
+                a, c, m, _, _, level, _ = self.edges[k]
+                (ax, ay), (cx, cy) = self.xy[a], self.xy[c]
+                rx, ry = cx - ax, cy - ay
+                for o in ks[i + 1:]:
+                    p, q, om, _, _, other, _ = self.edges[o]
+                    if level != other or p in (a, c) or q in (a, c):
+                        continue
+                    (px, py), (qx, qy) = self.xy[p], self.xy[q]
+                    sx, sy = qx - px, qy - py
+                    den = rx * sy - ry * sx
+                    if not den:
+                        continue
+                    f = ((px - ax) * sy - (py - ay) * sx) / den
+                    g = ((px - ax) * ry - (py - ay) * rx) / den
+                    if not (0 <= f <= 1 and 0 <= g <= 1) or (k, o) in seen:
+                        continue
+                    seen.add((k, o))
+                    # an end of either road at the crossing serves as the junction; otherwise a new node does
+                    if f * m < 0.5 or (1 - f) * m < 0.5:
+                        n = a if f < 0.5 else c
+                    elif g * om < 0.5 or (1 - g) * om < 0.5:
+                        n = p if g < 0.5 else q
+                    else:
+                        n = len(self.xy)
+                        x, y = ax + rx * f, ay + ry * f
+                        self.xy.append((x, y)); self.ll.append((x / KX, y / KY)); self.adj.append([])
+                    if n not in (a, c):
+                        splits.setdefault(k, {})[n] = f
+                    if n not in (p, q):
+                        splits.setdefault(o, {})[n] = g
+        self._split({k: [(f, n) for n, f in on.items()] for k, on in splits.items()})
+        self.crossings = len(seen)
+
     def _join_dead_ends(self):
         """Tile seams and simplified junctions leave a road end a metre or two from the road it meets, often from the
         middle of a segment whose junction vertex the tile simplifier dropped: put the end back on that road."""
         cell = 10.0
         grid = {}
+        self.edges = [e for e in self.edges if e]
         for k, e in enumerate(self.edges):
             (ax, ay), (cx, cy) = self.xy[e[0]], self.xy[e[1]]
             for i in range(int(min(ax, cx) // cell), int(max(ax, cx) // cell) + 1):
@@ -287,14 +347,7 @@ class Roads:
                 joins.append((n, a if f * m < 0.5 else c))
             else:                                             # mid-segment: the dead end becomes a vertex of it
                 splits.setdefault(k, []).append((f, n))
-        for k, pts in splits.items():
-            a, c, m, cls, ow, lv, cost = self.edges[k]
-            self.adj[a] = [t for t in self.adj[a] if t[0] != c]
-            self.adj[c] = [t for t in self.adj[c] if t[0] != a]
-            self.edges[k] = None
-            chain = [a] + [n for _, n in sorted(pts)] + [c]
-            for p, q in zip(chain, chain[1:]):
-                self._edge(p, q, cost, ow, cls, lv)
+        self._split(splits)
         for n, o in joins:
             self._edge(n, o, 1.0, 0, 'join')
         self.joined = len(joins) + sum(len(p) for p in splits.values())

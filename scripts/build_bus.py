@@ -23,6 +23,7 @@ RAW = os.path.join(ROOT, 'raw', 'bus')
 OUT = os.path.join(ROOT, 'data')
 SCHEDULED = {'TMT', 'KDMT', 'VVMT'}        # no live feed: place by timetable
 KX = 111320 * math.cos(math.radians(19.1)); KY = 110540
+TOP_KMH = 60               # no timetable bus is asked to go faster than this from stop to stop
 SIMPLIFY_M = 0.35          # road lines: Douglas-Peucker tolerance, small enough to stay on the carriageway
 
 
@@ -107,6 +108,26 @@ def project(pts, dkm, lon, lat, from_km):
     return best[1], math.sqrt(best[0])
 
 
+def even_times(km, rel):
+    """Seconds after the first stop at which a timetable bus passes each stop, given its km there and the published times.
+
+    The feeds give whole minutes and mark only the first and last stop as exact (timepoint 1), so up to ten stops share a
+    minute and the bus would jump between them. The times between are moved towards an even speed, only as far as it
+    takes to keep every hop under TOP_KMH. A trip published faster than that from end to end arrives late instead."""
+    pace = 3600 / TOP_KMH                                 # seconds per km at top speed
+    way = km[-1] - km[0]
+    if way <= 0:                                          # every stop at one point of a broken line: nothing to drive
+        return rel
+    total = max(rel[-1], way * pace)
+    even = [total * (k - km[0]) / way for k in km]
+    mix = 0.0                                             # 0 keeps the published times, 1 is one speed throughout
+    for i in range(len(km) - 1):
+        need, given, fair = (km[i + 1] - km[i]) * pace, rel[i + 1] - rel[i], even[i + 1] - even[i]
+        if given < need:
+            mix = max(mix, min(1.0, (need - given) / ((fair - given) or 1.0)))
+    return [round(r + (e - r) * mix) for r, e in zip(rel, even)]
+
+
 def main():
     if not os.path.exists(os.path.join(RAW, 'routes.txt')):
         sys.exit('raw/bus/*.txt missing: unzip maharashtra/mumbai/bus.zip from reclaimchennai/India_GTFS into raw/bus/')
@@ -147,7 +168,7 @@ def main():
     hops = {(stops[a][1:], stops[b][1:]) for seq in seqs.values() for a, b in zip(seq, seq[1:])}
     roads = road_graph.Roads(road_graph.fetch_tiles(road_graph.tiles_for(hops)))
     roads.index_edges()
-    print(f'roads: {len(roads.xy):,} nodes, {roads.joined:,} road ends rejoined ({time.time() - t0:.0f} s)')
+    print(f'roads: {len(roads.xy):,} nodes, {roads.crossings:,} crossroads and {roads.joined:,} road ends rejoined ({time.time() - t0:.0f} s)')
     cache = {'snap': {}, 'hop': {}}
     stats = {'road': 0, 'same': 0, 'fallback': 0, 'fallback_m': 0.0, 'fallback_pairs': set(), 'contra': 0, 'contra_m': 0.0,
              'contra_last': 0, 'misplaced': set(), 'spikes': 0, 'snap_m': []}
@@ -209,6 +230,7 @@ def main():
         rel = [s - t0 for _, _, s in seq]
         if rel[-1] <= 0:
             continue
+        rel = even_times(km, rel)
         key = (si, tuple(km), tuple(rel))
         if key not in tpl_key:
             tpl_key[key] = len(tpls); tpls.append([si, km, rel, [sidx(sid) for _, sid, _ in seq]])
@@ -221,7 +243,7 @@ def main():
         'scheduled': sorted(SCHEDULED),
         'routes': routes,              # [agency, number, "From to To", GTFS route_id]
         'lines': lines,                # [[route indexes], encoded polyline]
-        'tpl': tpls,                   # [line index, [km], [seconds after first stop], [stop indexes]]
+        'tpl': tpls,                   # [line index, [km], [seconds after first stop, see even_times], [stop indexes]]
         'trips': sched,                # [template, route index, first-stop time in seconds after midnight]
     }
     detail = {

@@ -76,7 +76,7 @@
       models[node.name] = { geo, mats, box: geo.boundingBox, shadow: null };
     }
   }
-  const loading = failed ? Promise.resolve() : Promise.all(['rail', 'road', 'air', 'sea'].map((f) =>
+  const loading = failed ? Promise.resolve() : Promise.all(['rail', 'road', 'air', 'sea', 'apron'].map((f) =>
     fetch(asset(`assets/models/${f}.glb`)).then((r) => { if (!r.ok) throw new Error(f); return r.arrayBuffer(); }).then(parseGlb)))
     .catch((err) => { console.warn('3D vehicle models unavailable:', err); failed = true; });
 
@@ -301,7 +301,7 @@
         for (const g in lists) for (const it of lists[g]) {
           const b = batches.get(it.v); if (!b || !b.mesh) continue;
           const gnd = ground(it.lon, it.lat, it), g = it.abs ? -centre() : gnd;
-          const x = (it.lon - c.lng) * kx, z = c.z(it.lat), y = (it.y || 0) + g, yaw = it.yaw || 0;
+          const x = (it.lon - c.lng) * kx, z = c.z(it.lat), y = it.abs ? Math.max((it.y || 0) + g, gnd) : (it.y || 0) + g, yaw = it.yaw || 0;
           const sx = it.sx || 1, sy = it.sy || 1, sz = it.sz || 1;
           pos.set(x, y, z); e.set(it.roll || 0, yaw, it.span ? grade(it, kx) : it.pitch || 0, 'YZX'); q.setFromEuler(e); sc.set(sx, sy, sz);
           b.mesh.setMatrixAt(b.mesh.count++, M.compose(pos, q, sc));

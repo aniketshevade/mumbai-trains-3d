@@ -10,6 +10,7 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 
 - Train positions, and TMT, KDMT, VVMT and NMMT bus positions, are worked out from timetables. They are **not GPS** and do not show delays, cancellations or blocks. The bus feeds mark only a trip's first and last stop time as exact; the times between are evened out so that no bus jumps or goes over 60 km/h, and a trip published faster than that arrives late.
 - BEST buses are live GPS positions, refreshed every 15 seconds. Aircraft are transponder positions heard by volunteer receivers, drawn about 45 seconds behind; aircraft that no receiver hears do not appear.
+- No receiver here hears aircraft on the ground. Stands, pushbacks and taxiing are estimated (marked ≈); a heard take-off is drawn some minutes late, from its stand, until it catches up. Tugs, jet bridge movements, service vehicles and airside traffic are illustrative, and Navi Mumbai's jet bridges are guesses, as OpenStreetMap has none.
 - Metro 2A, 2B, 3, 7/9 and Navi Mumbai Metro 1 publish headways only, so their trains are spaced evenly (marked ≈).
 - Unofficial. Not affiliated with Indian Railways, Central Railway, Western Railway, MMRDA, MMRCL, MMOPL, CIDCO, BEST, TMT, KDMT, VVMT, NMMT, AAI or the airport operators.
 
@@ -31,7 +32,7 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 | Navi Mumbai flight routes | [vradarserver/standing-data](https://github.com/vradarserver/standing-data), baked by `scripts/build_air_routes.py` into `data/air_routes.json` | CC0 1.0 |
 | Airport weather (METAR) | [aviationweather.gov](https://aviationweather.gov) | public domain |
 | Ferries: sailings, frequency, fares | `ferries.csv` compiled list (Knowgyan/mumbai-local-trains), baked by `scripts/build_ferries.py`; jetties and paths from OpenStreetMap | as published / ODbL 1.0 |
-| Airports: runways, taxiways, stands, gates, terminals, buildings | OpenStreetMap via Overpass, baked by `scripts/build_airports.py` into `data/airports.json` | ODbL 1.0 |
+| Airports: runways, taxiways, stands, gates, terminals, buildings, service roads | OpenStreetMap via Overpass and the OSM API, baked by `scripts/build_airports.py` into `data/airports.json` | ODbL 1.0 |
 
 `data/network.json`, `data/trips.json` and `data/bus.json` are a derived database of the above and are offered under the **Open Database License 1.0**. © OpenStreetMap contributors. The code (`index.html`, `app.js`, `style.css`, `scripts/`) is MIT.
 

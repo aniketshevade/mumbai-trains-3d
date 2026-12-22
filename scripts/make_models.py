@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Low-poly 3D vehicles for the map: writes assets/models/{rail,road,air}.glb.
+"""Low-poly 3D vehicles for the map: writes assets/models/{rail,road,air,sea,apron}.glb.
 
 Pure stdlib. Every model is in metres with +X forward (cab, bonnet, nose), +Y up and +Z on the vehicle's
 right-hand side; the origin sits on the rail, road or apron under the middle of the vehicle.
@@ -675,6 +675,112 @@ def sea_models():
             card_box('boat_taxi', 12.0, 3.5, 5.0, 3.3), card_box('shelter', 8.0, 2.2, 3.2, 3.2, shelter=True)]
 
 
+# ---------- airport ground equipment (airside.js) ----------
+def wheels(m, xs, z, r=0.42, w=0.3):
+    for x in xs:
+        for s in (-1, 1):
+            cylinder(m, 'tyre', (x, r, s * z - w / 2), (x, r, s * z + w / 2), r, 10, 'z')
+
+
+def cab(m, x0, x1, y0, y1, w):
+    """A cab with a band of windows, front at +x."""
+    ym = y0 + (y1 - y0) * 0.45
+    box(m, 'paint', x0, x1, y0, ym, -w / 2, w / 2)
+    box(m, 'glass', x0 + 0.04, x1 - 0.08, ym, y1 - 0.12, -w / 2 + 0.05, w / 2 - 0.05)
+    box(m, 'paint', x0, x1 - 0.05, y1 - 0.12, y1, -w / 2, w / 2)
+
+
+def apron_models():
+    """Sizes are typical of the equipment (tractor 8 m, belt loader 7.5 m, 9 m bowser, 13 m apron bus). Unit-long or
+    unit-high parts (bridge_tube, bridge_leg, lift) are stretched to length by the browser."""
+    out = []
+    def new(name):
+        out.append(Model(name)); return out[-1]
+    m = new('tug')                                     # towbarless tractor: cradle at -x (aircraft side), cab at +x
+    box(m, 'paint', -1.6, 3.9, 0.45, 1.25, -1.6, 1.6)
+    for s in (-1, 1): box(m, 'paint', -4.0, -1.6, 0.4, 1.0, *sorted((s * 1.6, s * 0.75)))
+    cab(m, 1.5, 3.5, 1.25, 2.25, 2.6); box(m, 'lamp', 2.3, 2.6, 2.25, 2.45, -0.3, 0.3)
+    wheels(m, (-2.8, 2.6), 1.45, 0.5, 0.4)
+    m = new('loader')                                  # belt loader without its belt
+    box(m, 'paint', -3.7, 3.4, 0.45, 0.95, -1.05, 1.05)
+    box(m, 'dark', -3.4, 3.0, 0.95, 1.05, -0.35, 0.95)
+    box(m, 'paint', 0.4, 0.6, 0.95, 1.7, -1.0, -0.4)
+    box(m, 'dark', -0.4, 0.4, 0.95, 1.25, -1.0, -0.4)
+    wheels(m, (-2.4, 2.2), 0.95)
+    m = new('belt')                                    # the belt: pivot at the origin, rising towards +x
+    box(m, 'dark', 0, 8.0, 0.0, 0.16, -0.38, 0.38)
+    for s in (-1, 1): box(m, 'paint', 0, 8.0, -0.08, 0.3, *sorted((s * 0.38, s * 0.5)))
+    m = new('tractor')
+    box(m, 'paint', -1.4, 1.5, 0.35, 0.95, -0.72, 0.72)
+    box(m, 'dark', -0.9, -0.3, 0.95, 1.35, -0.6, 0.6)
+    for x in (-1.2, 0.35):
+        for s in (-1, 1): beam(m, 'metal', (x, 0.9, s * 0.65), (x, 1.95, s * 0.65), 0.07, 0.07)
+    box(m, 'paint', -1.35, 0.5, 1.95, 2.05, -0.74, 0.74)
+    wheels(m, (-0.95, 1.0), 0.65, 0.34, 0.22)
+    m = new('cart')                                    # covered baggage cart with bags
+    box(m, 'metal', -1.5, 1.5, 0.42, 0.55, -0.75, 0.75)
+    for x in (-1.45, 1.45):
+        for s in (-1, 1): beam(m, 'metal', (x, 0.5, s * 0.7), (x, 1.75, s * 0.7), 0.06, 0.06)
+    box(m, 'paint', -1.55, 1.55, 1.75, 1.83, -0.8, 0.8)
+    for k, (x, z, h) in enumerate(((-1.0, -0.3, 0.6), (-0.95, 0.35, 0.45), (-0.2, 0.0, 0.7), (0.5, -0.3, 0.5), (0.55, 0.35, 0.65), (1.1, 0.0, 0.45))):
+        box(m, 'bag%d' % (k % 3), x - 0.3, x + 0.3, 0.55, 0.55 + h, z - 0.28, z + 0.28)
+    beam(m, 'metal', (1.5, 0.45, 0), (2.2, 0.45, 0), 0.08, 0.08)
+    wheels(m, (-1.05, 1.05), 0.65, 0.24, 0.16)
+    for k in range(3):
+        m = new('bag%d' % k); box(m, 'bag%d' % k, -0.33, 0.33, 0, 0.42, -0.22, 0.22)
+    m = new('fuel')
+    cab(m, 2.4, 4.4, 0.55, 2.5, 2.4); box(m, 'dark', -4.4, 2.4, 0.55, 0.85, -0.6, 0.6)
+    loft(m, [ring_circle((x, 1.75, 0), 'x', 1.2, 18, 0.95) for x in (-4.3, 2.1)], lambda c, n: 'tank', closed=True)
+    for x, d in ((-4.3, -1), (2.1, 1)): cap_fan(m, 'paint', ring_circle((x, 1.75, 0), 'x', 1.2, 18, 0.95), (d, 0, 0))
+    box(m, 'metal', -4.0, 1.8, 2.66, 2.78, -0.35, 0.35)
+    wheels(m, (-3.2, -2.1, 3.2), 1.05, 0.5)
+    m = new('cater')                                   # catering truck: cab and frame; its box and lift are separate
+    cab(m, 1.9, 3.8, 0.55, 2.35, 2.35); box(m, 'dark', -3.8, 1.9, 0.6, 0.95, -0.7, 0.7)
+    wheels(m, (-2.5, 2.7), 1.0, 0.48)
+    m = new('cater_box')                               # floor at the origin; front platform reaches over the cab
+    box(m, 'panel', -3.8, 1.7, 0, 2.3, -1.2, 1.2); box(m, 'paint', -3.81, 1.71, 0.7, 1.35, -1.21, 1.21)
+    box(m, 'metal', 1.7, 3.9, 0, 0.12, -1.0, 1.0)
+    for s in (-1, 1): box(m, 'metal', 1.7, 3.9, 0.95, 1.02, *sorted((s * 0.95, s * 1.02)))
+    m = new('lift')                                    # scissor lift, one metre high
+    for s in (-1, 1):
+        beam(m, 'metal', (-2.8, 0, s * 0.8), (1.0, 1, s * 0.8), 0.12, 0.12); beam(m, 'metal', (-2.8, 1, s * 0.65), (1.0, 0, s * 0.65), 0.12, 0.12)
+    m = new('gpu')
+    box(m, 'paint', -1.4, 1.4, 0.45, 1.75, -0.8, 0.8); box(m, 'dark', -1.1, 0.2, 0.8, 1.45, -0.82, 0.82)
+    wheels(m, (-0.9, 0.9), 0.72, 0.3, 0.2)
+    m = new('stairs')                                  # steps rise towards +x to a 3.4 m landing
+    box(m, 'paint', -3.6, 2.4, 0.4, 0.85, -1.0, 1.0); cab(m, -3.6, -2.5, 0.85, 1.9, 1.0)
+    for k in range(12): box(m, 'metal', -2.6 + k * 0.4, -2.2 + k * 0.4, 0.75 + k * 0.22, 0.95 + k * 0.22, -0.75, 0.75)
+    box(m, 'metal', 2.2, 3.9, 3.25, 3.4, -0.9, 0.9)
+    for s in (-1, 1):
+        beam(m, 'paint', (-2.6, 1.7, s * 0.85), (2.2, 4.4, s * 0.85), 0.08, 0.6); box(m, 'paint', 2.2, 3.8, 4.1, 4.5, *sorted((s * 0.85, s * 0.93)))
+        beam(m, 'metal', (2.3, 0.8, s * 0.7), (2.3, 3.3, s * 0.7), 0.12, 0.12)
+    wheels(m, (-2.8, 1.7), 0.9, 0.4)
+    m = new('apron_bus')
+    box(m, 'paint', -6.7, 6.7, 0.3, 1.15, -1.45, 1.45); box(m, 'glass', -6.62, 6.62, 1.15, 2.5, -1.4, 1.4); box(m, 'roof', -6.7, 6.7, 2.5, 2.95, -1.45, 1.45)
+    for x in (-6.3, -3.4, -0.2, 0.2, 3.4, 6.3):
+        for s in (-1, 1): box(m, 'paint', x - 0.1, x + 0.1, 1.15, 2.5, *sorted((s * 1.3, s * 1.46)))
+    wheels(m, (-4.6, 4.6), 1.28, 0.42)
+    m = new('ops')
+    box(m, 'paint', -2.2, 2.2, 0.35, 0.95, -0.9, 0.9); box(m, 'glass', -2.0, 0.9, 0.95, 1.45, -0.8, 0.8); box(m, 'paint', -1.95, 0.7, 1.45, 1.55, -0.8, 0.8)
+    box(m, 'lamp', -0.7, -0.4, 1.55, 1.7, -0.55, 0.55); wheels(m, (-1.35, 1.4), 0.78, 0.34, 0.22)
+    for name, w, h in (('bridge_tube', 1.75, 2.9), ('bridge_tube_in', 1.55, 2.65)):      # one metre long
+        m = new(name)
+        box(m, 'panel', 0, 1, 0, 0.95, -w, w); box(m, 'glass', 0, 1, 0.95, h - 0.55, -w + 0.04, w - 0.04); box(m, 'panel', 0, 1, h - 0.55, h, -w, w)
+    m = new('bridge_round')
+    cylinder(m, 'panel', (0, -0.2, 0), (0, 3.1, 0), 2.3, 20, 'y')
+    m = new('bridge_cab')
+    box(m, 'panel', -2.2, 1.2, -0.1, 3.0, -1.9, 1.9); box(m, 'dark', 1.2, 2.0, 0.05, 2.7, -1.6, 1.6); box(m, 'glass', -1.6, 0.8, 1.1, 2.3, -1.93, 1.93)
+    m = new('bridge_leg'); cylinder(m, 'metal', (0, 0, 0), (0, 1, 0), 0.4, 10, 'y')
+    m = new('bridge_drive')
+    box(m, 'metal', -0.6, 0.6, 0.5, 0.95, -1.7, 1.7); wheels(m, (0,), 1.5, 0.55, 0.45)
+    m = new('sock_pole'); cylinder(m, 'metal', (0, 0, 0), (0, 6.0, 0), 0.09, 8, 'y')
+    m = new('sock')
+    rr = [0.45 - 0.05 * k for k in range(6)]
+    for k in range(5):
+        loft(m, [ring_circle((k * 0.75, 0, 0), 'x', rr[k], 12), ring_circle((k * 0.75 + 0.75, 0, 0), 'x', rr[k + 1], 12)], lambda c, n, k=k: 'sock' if k % 2 == 0 else 'panel', closed=True)
+    return out
+
+
 # ---------- glTF binary ----------
 def write_glb(path, models):
     nodes, meshes, accessors, views, materials, mat_index = [], [], [], [], [], {}
@@ -731,7 +837,7 @@ def write_glb(path, models):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    for fname, models in (('rail.glb', rail_models()), ('road.glb', road_models()), ('air.glb', air_models()), ('sea.glb', sea_models())):
+    for fname, models in (('rail.glb', rail_models()), ('road.glb', road_models()), ('air.glb', air_models()), ('sea.glb', sea_models()), ('apron.glb', apron_models())):
         size = write_glb(os.path.join(OUT, fname), models)
         print(f'{fname}: {size / 1024:.0f} KB  ' + ', '.join(f'{m.name} {m.tris()}' for m in models))
 

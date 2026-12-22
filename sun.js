@@ -44,14 +44,16 @@
     const { az, el } = sunAt(nowMs());
     const dark = clamp((4 - el) / 16, 0, 1);                        // 0 with the sun 4 deg up, 1 at 12 deg below the horizon
     const warm = clamp(1 - Math.abs(el - 3) / 9, 0, 1);             // strongest just after sunrise and before sunset
+    MTL.dark = dark;                                                 // airside.js: lights glow brighter on a darkened map
     const e = Math.max(el, 3) * RAD, a = az * RAD;
     // buildings: MapLibre's light, anchored to the map so turning the map does not move the sun
     const lc = mix(mix(WHITE, WARM, warm), MOON, dark);
     map.setLight({ anchor: 'map', position: [1.15, az, clamp(90 - el, 10, 85)], color: hex(lc), intensity: 0.5 - 0.15 * dark });
     // ground: a tint under the buildings, warm at dawn and dusk, deep blue at night
+    const shade = MTL.shade = [hex(mix(DUSK, NIGHT, dark)), 0.08 * warm * (1 - dark) + 0.5 * dark];   // airside.js tints the airports with it too
     if (map.getLayer('sun-shade')) {
-      map.setPaintProperty('sun-shade', 'fill-color', hex(mix(DUSK, NIGHT, dark)));
-      map.setPaintProperty('sun-shade', 'fill-opacity', 0.08 * warm * (1 - dark) + 0.5 * dark);
+      map.setPaintProperty('sun-shade', 'fill-color', shade[0]);
+      map.setPaintProperty('sun-shade', 'fill-opacity', shade[1]);
     }
     if (map.getLayer('hills')) map.setPaintProperty('hills', 'hillshade-illumination-direction', az);
     // vehicles and bridges: the light towards the sun; shadows fall away from it, no longer than 2.5 m per metre of height
@@ -90,6 +92,7 @@
         if (map.getLayer('hills')) map.setPaintProperty('hills', 'hillshade-illumination-direction', saved.hill);
       }
       if (map.getLayer('sun-shade')) map.setPaintProperty('sun-shade', 'fill-opacity', 0);
+      MTL.dark = 0; MTL.shade = null;
       MTL.v3d && MTL.v3d.setSun && MTL.v3d.setSun(null);
     }
   }
@@ -111,6 +114,6 @@
     let stored = null; try { stored = localStorage.getItem(KEY); } catch (e) { /* private mode */ }
     if (stored === '1' || fix) set(true);
   }
-  MTL.sunAt = sunAt;
+  MTL.sunAt = sunAt; MTL.sunNow = () => sunAt(nowMs());
   MTL.layers.push({ id: 'sun', init });
 })();

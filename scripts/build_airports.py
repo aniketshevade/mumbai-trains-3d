@@ -6,13 +6,15 @@ maps every taxiway with its letter, the stands, gates, jet bridges, terminals an
 once from Overpass (raw/airports/<id>.json, git-ignored) and keeps what lies inside each aerodrome boundary.
 
 Feature property k is the kind: aerodrome, grass, water, apron, runway, taxiway, taxiway_area, stopway, terminal,
-hangar, building, jet_bridge, gate, stand, tower, windsock. Polygons carry h (height, m); lines carry w (width, m);
+hangar, building, jet_bridge, gate, stand, tower, windsock, service_road (airside roads: near the taxiways and not
+public, never across a runway; from the OSM map API, raw/airports/<id>_roads.json). Polygons carry h (height, m); lines carry w (width, m);
 labels carry ref or name. Coordinates rounded to 5 decimals (about 1 m).
 
     python3 scripts/build_airports.py            (uses raw/airports/*.json when present)
     python3 scripts/build_airports.py --fetch    (download again)
 """
-import json, os, sys, time, urllib.parse, urllib.request
+import json, math, os, sys, time, urllib.parse, urllib.request
+import xml.etree.ElementTree as ET
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(ROOT, 'raw', 'airports')
@@ -45,6 +47,61 @@ def fetch(a):
                 print(f'  {a}: {ep}: {ex}')
         time.sleep(20)
     sys.exit(f'{a}: Overpass unavailable')
+
+
+def fetch_roads(a):
+    """Service roads from the OSM map API in small tiles (Overpass often refuses): {way id: [access, coordinates]}."""
+    s, w, n, e = BBOX[a]
+    nx, ny = math.ceil((e - w) / 0.0158), math.ceil((n - s) / 0.0110)
+    nodes, ways = {}, {}
+    for i in range(nx):
+        for j in range(ny):
+            box = ','.join(f'{v:.5f}' for v in (w + (e - w) * i / nx, s + (n - s) * j / ny, w + (e - w) * (i + 1) / nx, s + (n - s) * (j + 1) / ny))
+            req = urllib.request.Request(f'https://api.openstreetmap.org/api/0.6/map?bbox={box}', headers=UA)
+            read_osm(urllib.request.urlopen(req, timeout=60), nodes, ways)
+    save_roads(a, nodes, ways)
+
+
+def read_osm(f, nodes, ways):
+    root = ET.parse(f).getroot()
+    for n in root.iter('node'):
+        nodes[n.get('id')] = [round(float(n.get('lon')), 5), round(float(n.get('lat')), 5)]
+    for w in root.iter('way'):
+        t = {x.get('k'): x.get('v') for x in w.iter('tag')}
+        if t.get('highway') == 'service' and t.get('service') is None and not t.get('tunnel') and not t.get('bridge'):
+            ways[w.get('id')] = [t.get('access') or '', [x.get('ref') for x in w.iter('nd')]]
+
+
+def save_roads(a, nodes, ways):
+    out = {i: [acc, [nodes[r] for r in refs if r in nodes]] for i, (acc, refs) in sorted(ways.items())}
+    json.dump(out, open(os.path.join(RAW, a + '_roads.json'), 'w'), separators=(',', ':'))
+
+
+def seg_dist(p, a, b):
+    ux, uy, px, py = (b[0] - a[0]) * KX, (b[1] - a[1]) * KY, (p[0] - a[0]) * KX, (p[1] - a[1]) * KY
+    k = max(0.0, min(1.0, (px * ux + py * uy) / ((ux * ux + uy * uy) or 1)))
+    return math.hypot(px - k * ux, py - k * uy)
+
+
+def airside_roads(a, lines, runways, within):
+    """Roads closed to the public whose points lie mostly within 90 m of a taxiway or stand, cut 60 m short of runways."""
+    taxi = [p for l in lines for p in l]
+    out = []
+    for acc, line in json.load(open(os.path.join(RAW, a + '_roads.json'))).values():
+        if acc not in ('no', 'private') or len(line) < 2 or not within(line[len(line) // 2]):
+            continue
+        near = [min(math.hypot((p[0] - q[0]) * KX, (p[1] - q[1]) * KY) for q in taxi) < 90 for p in line]
+        if sum(near) < len(near) / 2:
+            continue
+        cur = []
+        for p in line + [None]:
+            if p and min(seg_dist(p, u, v) for r in runways for u, v in zip(r, r[1:])) > 60:
+                cur.append(p)
+                continue
+            if len(cur) > 1:
+                out.append(cur)
+            cur = []
+    return out
 
 
 def ring(geom):
@@ -215,6 +272,12 @@ def main():
                     add('grass', g)
                 elif t.get('natural') in ('water', 'wetland'):
                     add('water', g)
+        if '--fetch' in sys.argv or not os.path.exists(os.path.join(RAW, a + '_roads.json')):
+            print(f'{a}: fetching airside roads'); fetch_roads(a)
+        mine = [f for f in feats if f['properties']['a'] == a and f['geometry']['type'] == 'LineString']
+        for line in airside_roads(a, [f['geometry']['coordinates'] for f in mine if f['properties']['k'] in ('taxiway', 'stand')],
+                                  [f['geometry']['coordinates'] for f in mine if f['properties']['k'] == 'runway'], within):
+            add('service_road', {'type': 'LineString', 'coordinates': line})
         print(f'{a}: ' + ', '.join(f'{k} {v}' for k, v in sorted(counts.items())))
     json.dump({'type': 'FeatureCollection', 'features': feats}, open(OUT, 'w'), separators=(',', ':'))
     print(f'wrote {OUT}: {len(feats)} features, {os.path.getsize(OUT) / 1e3:.0f} KB')

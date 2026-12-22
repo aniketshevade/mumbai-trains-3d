@@ -225,8 +225,9 @@ async function airports() {
   const heard = async (...rows) => { at += 30000; ac = rows.map((r) => [...r.slice(0, 10), at / 1000 - 5, 'A3']); await MTL.poll(); };
   const nmi26 = MTL.DIRS.find((d) => d.apt === 'NMI' && d.name === '26'), final = MTL.onRwy(nmi26, -9000);
   const jet = (cs, lat, lon, alt, trk) => ['86ebd8', cs, '', 'B789', lat, lon, alt, 250, trk, -700];
-  await heard(jet('', 19.05, 73.31, 8000, 240));
-  assert.equal(MTL.planes.get('86ebd8').est.apt, 'NMI', 'without a route the nearest runway ahead is the best guess');
+  const far = MTL.onRwy(nmi26, -26000);
+  await heard(jet('', far[1], far[0], 7900, nmi26.hdg));
+  assert.equal(MTL.planes.get('86ebd8').est.apt, 'NMI', 'without a route, one lined up with a runway lands there');
   await heard(jet('ANA829', 19.045, 73.30, 7800, 240));
   const ana = MTL.planes.get('86ebd8');
   assert.equal(ana.apt, 'BOM');
@@ -243,6 +244,10 @@ async function airports() {
   assert.ok(Math.max(...gaps) < 125, 'no faster than 240 knots');
   const down = legs.find((f) => f[3] === -1)[0] - p.fixes.at(-1)[0];
   assert.ok(down > 240 && down < 900, `lands ${Math.round(down)} s after it was last heard`);
+  // Heard on 22 Dec with outdated routes: IGO735F, low but joining BOM's line, landed at BOM; IGO2064 was on NMI's line
+  await heard(['801201', 'IGO735F', '', 'A21N', 19.095, 73.33, 5525, 200, 269, -512], ['801202', 'IGO2064', '', 'A21N', 19.027, 73.395, 5800, 200, 262, -2112]);
+  assert.notEqual(MTL.planes.get('801201').est?.apt, 'NMI', 'a flight on the way to BOM must not land at NMI');
+  assert.equal(MTL.planes.get('801202').est.apt, 'NMI');
   const ours = Object.entries(data('air_routes')).find(([, r]) => r.d === 'NMI');
   await heard(['800002', ours[0], '', 'A20N', 19.1, 73.2, 7000, 250, 225, -900]);
   assert.equal(MTL.planes.get('800002').route.d, 'NMI');

@@ -141,6 +141,7 @@ input::placeholder { color: #646d78; }
 .stops li { grid-template-columns: 50px 1fr auto; }
 .spf { font: 700 13px var(--cond); letter-spacing: .04em; color: var(--muted); }
 .follow-hint { margin: calc(-1 * var(--s2)) 0 var(--s4); }
+.btn-ghost + .follow-hint { margin-top: var(--s2); }
 .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 th.num, td.num:last-child { text-align: right; }
 
@@ -201,6 +202,7 @@ input:focus-visible { outline-offset: 0; border-color: var(--ink); }
     border: 0; border-radius: 8px; background: rgba(17, 18, 20, .1); color: var(--ink); cursor: pointer; }
   .sheet-toggle svg { transition: transform .2s ease-out; }
   #app.sheet-min { grid-template-rows: 1fr auto; }
+  .unfollow { grid-row: 1 / 2; bottom: 16px; }          /* over the map, not over the folded panel */
   #app.sheet-min #panel { overflow: hidden; gap: 0; padding-bottom: 0; }
   #app.sheet-min #panel > :not(.top), #app.sheet-min #summary { display: none; }
   #app.sheet-min .sheet-toggle svg { transform: rotate(180deg); }

@@ -4,7 +4,7 @@
   'use strict';
   const MTL = window.MTL = window.MTL || { layers: [] };
   const API = new URLSearchParams(location.search).get('airapi') || 'https://mumbai-trains-live-api.vercel.app/api';
-  const LAG = 45, POLL = 30000, KEEP_AIR = 150, KEEP_GROUND = 20 * 60, MAX_DR = 60;
+  const LAG = 45, POLL = 30000, KEEP_AIR = 150, KEEP_GROUND = 20 * 60, MAX_DR = 150;   // MAX_DR: at least until a silent one is dropped
   const KX = 111320 * Math.cos(19.05 * Math.PI / 180), KY = 110540;
   const AIRPORTS = [
     { id: 'BOM', icao: 'VABB', name: 'Chhatrapati Shivaji Maharaj International', short: 'Mumbai', center: [72.8656, 19.0896],
@@ -26,6 +26,7 @@
   if (window.MTL) window.MTL.airports = AIRPORTS;     // gta.js draws airport icons at their centres
 
   const planes = new Map();            // hex -> { hex, cs, reg, type, cat, fixes: [[t, lon, lat, alt, gs, trk, vr]], apt, route, rwy }
+  const gone = new Map();              // hex -> when an aircraft lost in the air was last heard: back again, it is not a new take-off
   const seen = {};                     // airport id -> { land: {name, t, cs}, dep: {name, t, cs} }
   let map = null, status = {}, feedOk = null, metar = {}, sel = null, selApt = null, lastDraw = 0, timer = null;
   const $ = (id) => document.getElementById(id);
@@ -39,10 +40,14 @@
     const [hex, cs, reg, type, lat, lon, alt, gs, trk, vr, t, cat] = row;
     if (isVehicle(cs, cat) || lat == null) return;
     let p = planes.get(hex);
-    if (!p) planes.set(hex, p = { hex, cs: '', reg: '', type: '', cat: '', fixes: [], fresh: pollN > 0 });   // fresh: first heard after the page opened
+    if (!p) planes.set(hex, p = { hex, cs: '', reg: '', type: '', cat: '', fixes: [], fresh: pollN > 0 && !(t - gone.get(hex) < 1800) });   // fresh: first heard after the page opened
     if (cs) p.cs = cs; if (reg) p.reg = reg; if (type) p.type = type; if (cat) p.cat = cat;
     const last = p.fixes[p.fixes.length - 1];
     if (last && t <= last[0]) return;
+    p.heard = t;
+    // A lone report from the ground while its landing is being drawn there: they are too rare and too far apart to draw a
+    // taxi from, and following one would drag it across the airport
+    if (alt === -1 && p.est && p.est.kind === 'arr' && last[3] !== -1 && assoc([t, lon, lat, -1]) === p.est.apt) return;
     const f = [t, lon, lat, alt, gs, trk ?? (last ? last[5] : null), vr];
     // Keep receiver fixes intact. Cache intermediate taxi positions only for this pair.
     if (last && last[3] === -1 && alt === -1) f[8] = groundPath(last, f);
@@ -50,17 +55,22 @@
     if (E && E.kind === 'arr' && E.tOn && t - LAG > E.tOn && alt !== -1 && (vr ?? 0) > 300) {
       Object.assign(p, { fixes: [], est: null, depChecked: false, fresh: true, from: E.standKey, route: undefined, rwy: null }); freeKey(E.apt, E.standKey);
     }
+    // two reports a few seconds apart, timed to the second: their speed and direction are mostly rounding
+    if (last && last[3] !== -1 && alt !== -1 && t - last[0] < 8) { runwayCheck(p, f); return; }
     p.fixes.push(f);
-    if (p.fixes.length > (p.est ? 40 : 8)) p.fixes.shift();          // a replayed take-off still needs the fixes it will reach
+    if (p.fixes.length > (p.est ? 40 : 14)) p.fixes.shift();          // a replayed take-off still needs the fixes it will reach
     runwayCheck(p, f);
   }
   async function poll() {
     if (document.hidden) return;
+    let drawn = new Map(), T0 = 0;
+    const now0 = () => (T0 = Date.now() / 1000 - LAG);
     try {
       const r = await fetch(`${API}/air`);
       if (!r.ok) throw new Error(r.status);
       const j = await r.json();
       status = j.status || {}; feedOk = true;
+      drawn = new Map([...planes].map(([hex, p]) => [hex, { p, s: drawnAt(p, now0()) }]));
       for (const row of j.ac) ingest(row);
     } catch (e) { feedOk = false; }
     const now = Date.now() / 1000;
@@ -68,7 +78,7 @@
       const f = p.fixes[p.fixes.length - 1];
       const E = p.est, late = E && E.kind === 'dep' && tw(p, now - LAG) < f[0] + 20;      // a replayed take-off still under way
       const estEnd = late ? Infinity : E && E.kind === 'arr' ? (E.fixes.at(-1)?.[0] ?? 0) + (E.stand != null ? EST_PARK : 60) : 0;
-      if (now - f[0] > (f[3] === -1 ? KEEP_GROUND : KEEP_AIR) && now - LAG > estEnd) { freeStand(p); planes.delete(hex); }
+      if (now - f[0] > (f[3] === -1 ? KEEP_GROUND : KEEP_AIR) && now - LAG > estEnd) { freeStand(p); planes.delete(hex); if (f[3] !== -1) gone.set(hex, f[0]); }
       else {
         p.apt = assoc(f);
         if (p.apt && p.cs) lookupRoute(p);             // first: a route already on hand decides the airport below
@@ -80,6 +90,7 @@
       }
     }
     estimate();
+    for (const [hex, d] of drawn) if (planes.get(hex) === d.p) rejoin(d.p, d.s, T0);
     if (selApt) renderAirport();
   }
   async function pollMetar() {
@@ -417,6 +428,7 @@
     const shift = f[0] - fx.pop()[0];
     if (-shift > 420) return;                          // heard too far out to say how it got there
     for (const x of fx) x[0] += shift;
+    while (fx.at(-1)[3] !== -1 && fx.at(-1)[0] > f[0] - 10) fx.pop();    // no sharp little corner just before the first report
     const T0 = Date.now() / 1000 - LAG, tTO = fx[0][0], E = { kind: 'dep', apt: d.apt, rwy: d.name, fixes: fx, T0, tTO };
     if (way) {
       const at0 = roll(PRE, way.push, { wb, from: wb + stand.short, vmax: 1.6, acc: 0.12, back: true, phase: 'push' });
@@ -443,7 +455,7 @@
     const E = p.est, now = Date.now() / 1000 - LAG, W = [];
     for (const o of planes.values()) {
       const O = o.est;
-      if (O && O.kind === 'arr' && O.apt === E.apt) W.push([O.tThr - lineUp(E) - RUN, Math.max(O.tThr + 4, O.tClr - lineUp(E))]);
+      if (O && O.kind === 'arr' && O.apt === E.apt) { const l = lag(o, O.tThr); W.push([O.tThr + l - lineUp(E) - RUN, l + Math.max(O.tThr + 4, O.tClr - lineUp(E))]); }
     }
     for (const o of deps) if (o !== p && o.est.apt === E.apt) W.push([o.est.S - 60, o.est.S + 60]);
     const free = (s) => { for (let ok = false; !ok;) { ok = true; for (const [a, b] of W) if (s > a && s < b) { s = b; ok = false; } } return s; };
@@ -502,9 +514,11 @@
     for (const x of DIRS) {
       if (to && to !== x.apt) continue;
       const ex = (L[1] - x.thr[0]) * KX, ey = (L[2] - x.thr[1]) * KY, along = ex * x.ux + ey * x.uy;
-      if (along > -1500 || Math.hypot(ex, ey) > 35000) continue;
+      // last heard over the threshold: still a landing if it is low and lined up
+      const low = L[3] < 1000 && Math.abs(ex * x.uy - ey * x.ux) < 150 && Math.abs(wrap(L[5] - x.hdg)) < 12 && along < 900;
+      if ((along > -1500 && !low) || Math.hypot(ex, ey) > 35000) continue;
       const use = inUse(x.apt);
-      const sc = Math.abs(wrap(L[5] - x.hdg)) * 0.5 + Math.abs(wrap(L[5] - brg([L[1], L[2]], x.thr))) + (use && use !== x.name ? 60 : 0);
+      const sc = Math.abs(wrap(L[5] - x.hdg)) * 0.5 + (low ? 0 : Math.abs(wrap(L[5] - brg([L[1], L[2]], x.thr)))) + (use && use !== x.name ? 60 : 0);
       if (sc < bs) { bs = sc; d = x; }
     }
     if (!d) return;
@@ -529,13 +543,15 @@
       let run = 0;
       best.pts.forEach((q, i) => { run += distM(i ? best.pts[i - 1] : P0, q); legs.push([q, L[3] + (aJ - L[3]) * run / tot, 150 + ((L[4] || 180) - 150) * (1 - run / tot)]); });
     }
-    legs.push([d.thr, 50, 140], [onRwy(d, 400), -1, 130]);
+    const td = Math.max(400, along + 300);                                // touchdown, m past the threshold
+    if (along < -150) legs.push([d.thr, 50, 140]);
+    legs.push([onRwy(d, td), -1, 130]);
     const g = taxi[d.apt];
     let exit = null;
     if (g) for (const [k, n] of g.nodes) {
       const nx = (n.p[0] - d.thr[0]) * KX, ny = (n.p[1] - d.thr[1]) * KY, a = nx * d.ux + ny * d.uy;
       const c = Math.abs(nx * d.uy - ny * d.ux);
-      if (c >= 30 || a <= 1300 || a >= d.len - 150 || (exit && a >= exit.a)) continue;
+      if (c >= 30 || a <= td + 900 || a >= d.len - 150 || (exit && a >= exit.a)) continue;
       // an exit that leaves the runway ahead or square, not one angled back for the other direction
       // (followed out to 40 m from where it leaves: OSM draws exit curves in short steps)
       const fwd = n.adj.some(([k2]) => {
@@ -552,7 +568,7 @@
       if (fwd) exit = { k, a };
     }
     const from = legs.length, stop = exit ? exit.a : Math.min(d.len - 300, 2200);
-    legs.push(...runLegs(d, 400, stop, 130, 0));                         // stops here unless a stand is found
+    legs.push(...runLegs(d, td, stop, 130, 0));                         // stops here unless a stand is found
     let stand = null, line = null;
     if (exit) {
       const goals = new Set(standsFor(g, p).slice(0, 4).map((s) => s.key));
@@ -560,7 +576,7 @@
       if (path) {
         stand = g.stands.find((s) => s.key === path[path.length - 1]);
         // Start the curve on the runway so the nose turns progressively into the exit.
-        legs.splice(from, Infinity, ...runLegs(d, 400, exit.a - 64, 130, 20));
+        legs.splice(from, Infinity, ...runLegs(d, td, exit.a - 64, 130, 20));
         line = smoothLine([legs.at(-1)[0], onRwy(d, exit.a), ...path.slice(1).map((k) => g.nodes.get(k).p)]);
         g.used.set(stand.key, SPAN[modelOf(p)[0]] * modelOf(p)[1]);
       }
@@ -578,11 +594,16 @@
   // real pace, waiting at the holding point from H to S.
   function tw(p, T) {
     const E = p.est;
-    if (!E || E.kind !== 'dep') return T;
-    if (E.S == null) return Math.min(T, E.tTO + Math.max(0, T - E.T0) * EST_DEP);
+    if (!E || E.kind !== 'dep') return T - lag(p, T);
+    // `late` seconds behind at the start of the run; the last of it is made up gently, not with a sudden brake
+    const play = (since, late) => {
+      const w = Math.min(20, late), g = late - since * (EST_DEP - 1);
+      return T - (g >= w ? g : g <= -w ? 0 : (g + w) ** 2 / (4 * w));
+    };
+    if (E.S == null) return T <= E.T0 ? Math.min(T, E.tTO) : play(T - E.T0, E.T0 - E.tTO);
     if (T <= E.S) return Math.min(E.tLU, E.tLU - (E.H - T));
     const x = T - E.S, up = lineUp(E);
-    return x < up ? E.tLU + x : Math.min(T, E.tTO + (x - up) * EST_DEP);
+    return x < up ? E.tLU + x : play(x - up, E.S + up - E.tTO);
   }
   function estimate() {
     const T = Date.now() / 1000 - LAG;
@@ -601,13 +622,72 @@
   }
 
   /* ---------- where is it now ---------- */
+  // A new report, or a new estimate, can put an aircraft somewhere other than where it is drawn, by kilometres after a
+  // gap. It then flies back onto its path instead of jumping: rejoin() works out a track (way: one [east, north, alt,
+  // heading, path time, metres off its path] a second from t0) that turns and speeds up no more than an aircraft can.
+  // Back on the path at t1 it may be L seconds late, made up at no more than CATCH faster.
+  const CATCH = 0.4, TURN = 4;                          // TURN: degrees a second
+  const smooth = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+  const clampTo = (x, m) => Math.max(-m, Math.min(m, x));
+  function lag(p, T) { const c = p.slip; return c && c.L ? c.L * (1 - smooth((T - c.t1) / c.DL)) : 0; }
   function at(p, T) {
+    const c = p.slip;
+    if (!c || T >= c.t1) return path(p, tw(p, T));
+    // before t0 only for the look a moment back that banks the wings
+    const i = Math.max(0, Math.min(c.way.length - 2, Math.floor(T - c.t0))), k = T - c.t0 - i, a = c.way[i], b = c.way[i + 1], mix = (n) => a[n] + (b[n] - a[n]) * k;
+    const s = path(p, mix(4));
+    return { ...s, lon: mix(0) / KX, lat: mix(1) / KY, alt: a[2] == null || b[2] == null ? s.alt : Math.max(0, mix(2)), trk: (a[3] + wrap(b[3] - a[3]) * k + 360) % 360, est: s.est || a[5] > 200 };
+  }
+  // where it is drawn, with its speed in m/s
+  function drawnAt(p, T) {
+    const s = at(p, T), q = at(p, T - 0.5);
+    return { ...s, v: Math.hypot((s.lon - q.lon) * KX, (s.lat - q.lat) * KY) / 0.5 };
+  }
+  // after a change to p's path at T: go on from where it was drawn (`was`)
+  function rejoin(p, was, T) {
+    const now = at(p, T), E = p.est, dep = E && E.kind === 'dep', c0 = p.slip;
+    if (was.alt === -1 || (!(c0 && T < c0.t1) && Math.hypot((now.lon - was.lon) * KX, (now.lat - was.lat) * KY) < 3 && Math.abs((now.alt ?? 0) - (was.alt ?? 0)) < 30)) return;
+    // the point of its path to make for: near, on about its heading, and not long past
+    let u = T, best = Infinity;
+    if (!dep) for (let t = T + 60; t >= Math.max(T - 240, p.fixes[0][0]); t -= 2) {
+      const s = path(p, t);
+      if (s.alt === -1) continue;
+      const c = Math.hypot((s.lon - was.lon) * KX, (s.lat - was.lat) * KY) + 12 * Math.abs(wrap(s.trk - was.trk)) + 15 * Math.abs(T - t);
+      if (c < best) { best = c; u = t; }
+    }
+    p.slip = null;
+    if (path(p, dep ? tw(p, T) : u).alt === -1) return;                       // on the ground: nothing to fly back to
+    let x = was.lon * KX, y = was.lat * KY, alt = was.alt, h = was.trk, v = was.v, i = 0;
+    const way = [];
+    for (; i < 900; i++) {
+      const w = dep ? tw(p, T + i) : u, s = path(p, w), n = path(p, w + 1), sx = s.lon * KX, sy = s.lat * KY;
+      const ex = sx - x, ey = sy - y, off = Math.hypot(ex, ey), up = alt == null || s.alt == null ? 0 : alt - Math.max(0, s.alt);
+      way.push([x, y, alt, h, w, off]);
+      if (i && ((off < 2 && Math.abs(up) < 5) || s.alt === -1)) break;
+      const tx = n.lon * KX - sx, ty = n.lat * KY - sy, cruise = Math.max(50, Math.hypot(tx, ty));
+      // far off, the point waits for it (its path is then flown late); close by, both move on together
+      const go = dep ? 1 : Math.max(0, Math.min(1, 1 - (off - 150) / 1500));
+      if (!dep) u += go;
+      const wx = tx * go + ex / 12, wy = ty * go + ey / 12, want = Math.max(cruise * 0.7, Math.min(cruise * 1.4, Math.hypot(wx, wy)));
+      const turn = clampTo(wrap(deg(Math.atan2(wx, wy)) - h), TURN), r = (h + turn / 2) * Math.PI / 180, v1 = v + clampTo(want - v, 4);
+      x += (v + v1) / 2 * Math.sin(r); y += (v + v1) / 2 * Math.cos(r); h += turn; v = v1;
+      if (alt != null && n.alt != null) alt = Math.max(0, n.alt) + up - clampTo(up / 8, 50);
+    }
+    if (way.length < 2) return;
+    const L = dep ? 0 : T + way.length - 1 - way.at(-1)[4];
+    p.slip = { t0: T, t1: T + way.length - 1, way, L, DL: Math.max(1, 1.5 * Math.abs(L) / CATCH) };
+  }
+  // place on its path at the path's own time T
+  function path(p, T) {
     const E = p.est;
-    T = tw(p, T);
     let f = !E ? p.fixes : E.kind === 'dep' ? E.fixes.concat(p.fixes) : p.fixes.concat(E.fixes);
     const last = f.at(-1);
     const pack = (x, lon, lat, alt, trk, est = x[7]) => ({ lon, lat, alt, trk: trk ?? x[5] ?? 0, gs: x[4], vr: x[6], est: !!est, ph: x[10] });
-    if (T <= f[0][0]) return pack(f[0], f[0][1], f[0][2], f[0][3]);
+    // just heard: where it came from, straight back along its heading, so it does not hang still for LAG seconds
+    if (T <= f[0][0]) {
+      const o = f[0], b = o[3] === -1 || o[7] || o[4] == null || o[5] == null ? 0 : Math.max(T - o[0], -MAX_DR), [vx, vy] = velocity([o], 0);
+      return pack(o, o[1] + vx * b / KX, o[2] + vy * b / KY, b && o[3] != null ? Math.max(0, o[3] + (o[6] || 0) * b / 60) : o[3], undefined, b < 0 || o[7]);
+    }
     let i = f.length - 1;
     while (i > 0 && f[i][0] > T) i--;
     const taxiLeg = f[i + 1]?.[8];
@@ -619,6 +699,19 @@
     const a = f[i];
     if (i < f.length - 1) {
       const b = f[i + 1], k = (T - a[0]) / (b[0] - a[0]);
+      if (a[3] !== -1 && b[3] !== -1) {
+        // in the air: a cubic curve that leaves each fix at its speed and heading, so nothing turns on a corner
+        let h = b[0] - a[0], t = T - a[0], P = [0, 0], Q = [(b[1] - a[1]) * KX, (b[2] - a[2]) * KY], A = velocity(f, i), B = velocity(f, i + 1);
+        if (h > 60) {                                    // a long gap: a turn, a straight leg and a turn
+          const w = Math.min(40, h / 4), c = [Q[0] / h, Q[1] / h], M = A.map((v, n) => (v + c[n]) / 2 * w), N = B.map((v, n) => Q[n] - (v + c[n]) / 2 * w);
+          const W = N.map((v, n) => (v - M[n]) / (h - 2 * w));
+          if (t < w) { h = w; Q = M; B = W; } else if (t > h - w) { t -= h - w; h = w; P = N; A = W; } else { t -= w; h -= 2 * w; P = M; Q = N; A = B = W; }
+        }
+        const q = t / h, at1 = q * q * (3 - 2 * q), m0 = q * (1 - q) * (1 - q) * h, m1 = -q * q * (1 - q) * h, d1 = 6 * q * (1 - q) / h, n0 = (1 - q) * (1 - 3 * q), n1 = q * (3 * q - 2);
+        const [x, y] = P.map((v, n) => v + (Q[n] - v) * at1 + A[n] * m0 + B[n] * m1), [ux, uy] = P.map((v, n) => (Q[n] - v) * d1 + A[n] * n0 + B[n] * n1);
+        return pack(b, a[1] + x / KX, a[2] + y / KY, a[3] == null || b[3] == null ? b[3] : a[3] + (b[3] - a[3]) * k,
+          Math.hypot(ux, uy) > 5 ? (deg(Math.atan2(ux, uy)) + 360) % 360 : b[5], a[7] || b[7]);
+      }
       const dx = (b[1] - a[1]) * KX, dy = (b[2] - a[2]) * KY, seg = Math.hypot(dx, dy);
       const taxiing = a[3] === -1 && b[3] === -1;
       let trk = seg > (taxiing ? 1 : 25) ? deg(Math.atan2(dx, dy)) : b[5] ?? a[5] ?? 0;
@@ -643,6 +736,14 @@
     const dt = Math.min(T - last[0], MAX_DR), m = last[4] * 0.514444 * dt, r = last[5] * Math.PI / 180;
     const alt = last[3] == null ? null : Math.max(0, last[3] + (last[6] || 0) * dt / 60);
     return pack(last, last[1] + m * Math.sin(r) / KX, last[2] + m * Math.cos(r) / KY, alt, last[5], dt > 0);
+  }
+
+  // m/s east and north at fix i in the air: as reported, else (estimated fixes, or a report without them) from the fixes
+  // either side
+  function velocity(f, i) {
+    const x = f[i], z = f[i - 1] || x, c = f[i + 1] || x, dx = (c[1] - z[1]) * KX, dy = (c[2] - z[2]) * KY, m = Math.hypot(dx, dy);
+    const trk = (x[7] || x[5] == null) && m > 1 ? deg(Math.atan2(dx, dy)) : x[5] || 0, v = x[4] != null ? x[4] * 0.5144 : m / (c[0] - z[0] || 1);
+    return [v * Math.sin(trk * Math.PI / 180), v * Math.cos(trk * Math.PI / 180)];
   }
 
   // icon kind and wingspan relative to an A320 (36 m)
@@ -718,8 +819,8 @@
   }
 
   // height drawn above the ground: the real altitude at every zoom (feet to metres, less the model's own height)
-  // (near the ground 0 ft is the runway, 11 m above the sea at BOM, so a landing meets it without a step)
-  const altM = (s) => (s.alt === -1 ? 0 : Math.max(0, (s.alt || 0) * 0.3048 - 14 + 25 * Math.max(0, 1 - (s.alt || 0) / 1500)));
+  // (that is taken off gradually below 1,500 ft: 0 ft is the runway, so a landing meets it without a step)
+  const altM = (s) => (s.alt === -1 ? 0 : Math.max(0, (s.alt || 0) * 0.3048 - 14 + 14 * Math.max(0, 1 - (s.alt || 0) / 1500)));
   function features() {
     const T = Date.now() / 1000 - LAG, planesF = [], shadows = [];
     const list = [...planes.values()].map((p) => ({ p, s: at(p, T) })).sort((a, b) => (a.s.alt ?? 0) - (b.s.alt ?? 0));
@@ -919,10 +1020,10 @@
     $('p-follow').addEventListener('click', (e) => {
       const btn = e.currentTarget;
       if (MTL.following()) { MTL.stopFollow(true); return; }
-      MTL.startFollowExt(() => {
+      MTL.startFollowExt((ahead = 0) => {
         const p = sel && planes.get(sel); if (!p) return null;
-        const s = at(p, Date.now() / 1000 - LAG);
-        return { center: [s.lon, s.lat], trackBearing: s.trk || 0, zoom: s.alt === -1 ? 18 : 15.5, h: altM(s) };
+        const now = Date.now() / 1000 - LAG, s = at(p, !ahead && p.itT > now - 0.5 ? p.itT : now + ahead), h = altM(s);   // itT: the moment its model was drawn for
+        return { center: [s.lon, s.lat], trackBearing: s.trk || 0, zoom: 18 - 2.5 * Math.min(1, h / 900), h };   // closer as it comes down
       }, btn);
     });
     loadRoutes().then(poll); pollMetar();
@@ -934,9 +1035,13 @@
   function draw(z) {
     if (!map) return;
     const now = performance.now();
-    if (now - lastDraw < (z >= 12 ? 50 : 400)) return;
+    // following: the models move with the camera, every frame; labels, which MapLibre places later, less often
+    const chased = sel && MTL.following() && V && V.ready && z >= Z3D;
+    if (chased) V.put('air', items3d(z));
+    if (now - lastDraw < (chased ? 120 : z >= 12 ? 50 : 400)) return;
     lastDraw = now;
     const { planes: pf, shadows } = features();
+    if (chased) pf.features = pf.features.filter((f) => f.properties.hex !== sel);   // its label and ring would trail behind it
     // in 3D a flying aircraft sits at its altitude: put its label and selection ring where it appears on screen,
     // and drop them when it is above the camera (out of view)
     if (V && V.ready && z >= Z3D) pf.features = pf.features.filter((f) => {
@@ -947,7 +1052,7 @@
     });
     map.getSource('air').setData(pf);
     if (!V || V.failed || z < Z3D) map.getSource('air-shadow').setData(shadows);
-    if (V) V.put('air', V.ready && z >= Z3D ? items3d(z) : []);
+    if (V && !chased) V.put('air', V.ready && z >= Z3D ? items3d(z) : []);
   }
 
   /* ---------- panel ---------- */
@@ -1068,7 +1173,7 @@
     if (s.gs != null && s.gs > 3) bits.push(`${fmt(s.gs)} knots`);
     if (s.alt !== -1 && Math.abs(s.vr || 0) > 200) bits.push(`${s.vr > 0 ? 'climbing' : 'descending'} ${fmt(Math.abs(s.vr))} ft/min`);
     $('p-status').textContent = bits.join(' · ') + '.';
-    const lastT = p.fixes[p.fixes.length - 1][0], ago = Math.max(0, Math.round(Date.now() / 1000 - lastT));
+    const lastT = p.heard, ago = Math.max(0, Math.round(Date.now() / 1000 - lastT));
     $('p-facts').innerHTML = [['Registration', p.reg], ['Type', p.type], ['Transponder', p.hex.toUpperCase()],
       ['Last heard', ago < 90 ? `${ago} s ago` : `${Math.round(ago / 60)} min ago`],
       ['Position', s.est ? (p.est ? 'Estimated runway and ground movement' + (p.est.S != null ? `, drawn ${Math.max(1, Math.round((Date.now() / 1000 - LAG - tw(p, Date.now() / 1000 - LAG)) / 60))} min late` : '') : s.alt === -1 ? 'Estimated along mapped taxiways' : 'Projected from last report') : 'Based on receiver reports']].filter(([, v]) => v)

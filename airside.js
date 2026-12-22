@@ -115,7 +115,7 @@
   function serve(out, site, s, p, T) {
     const E = p && p.est, fit = p ? fitOf(p) : FIT.narrow, h = s.hdg;
     let since = -1, rem = Infinity;                    // seconds since it stopped, seconds until it is pushed back
-    if (p) { if (E.kind === 'arr') { since = T - E.tOn; rem = E.tOn + A.EST_PARK - T; } else { since = 9e3; rem = E.H - (E.tLU - E.tPush) - T; } }
+    if (p) { if (E.kind === 'arr') { since = A.tw(p, T) - E.tOn; rem = E.tOn + A.EST_PARK - T; } else { since = 9e3; rem = E.H - (E.tLU - E.tPush) - T; } }
     const main = p ? [p.it.lon, p.it.lat] : s.main;
     const go = (t0, d, before, t1 = Infinity) => (since < 0 ? 0 : Math.min(ease((since - t0) / d), ease((rem - before) / d), 1 - ease((since - t1) / d)));
     const at = (x, z) => off(main, h, x, z), wait = (x, z) => off(s.main, h, x, z);
@@ -292,7 +292,7 @@
     if (performance.now() - useAt < 5000) return using;
     useAt = performance.now(); using = [];
     for (const P of A.AIRPORTS) {
-      const all = A.DIRS.filter((d) => d.apt === P.id), p = [...A.planes.values()].find((q) => q.est && q.est.apt === P.id && q.est.kind === 'arr' && q.est.tThr > A.now()) || [...A.planes.values()].find((q) => q.est && q.est.apt === P.id);
+      const all = A.DIRS.filter((d) => d.apt === P.id), p = [...A.planes.values()].find((q) => q.est && q.est.apt === P.id && q.est.kind === 'arr' && q.est.tThr > A.tw(q, A.now())) || [...A.planes.values()].find((q) => q.est && q.est.apt === P.id);
       const m = A.metar[P.icao], w = m && typeof m.wdir === 'number' ? m.wdir : 270;
       using.push((p && all.find((d) => d.name === p.est.rwy)) || all.sort((a, b) => Math.abs(wrap(a.hdg - w)) - Math.abs(wrap(b.hdg - w)))[0]);
     }
@@ -321,7 +321,7 @@
     if (z >= Z_LIGHT) for (const p of A.planes.values()) {
       const it = p.it; if (!it || p.itT < T - 1) continue;
       const E = p.est, s = A.at(p, T), ground = !it.abs;
-      if (ground && ((E && E.kind === 'arr' && T > E.tOn + 25) || (s.ph === 'stand' && E.H - (E.tLU - E.tPush) - T > 25))) continue;      // engines off
+      if (ground && ((E && E.kind === 'arr' && A.tw(p, T) > E.tOn + 25) || (s.ph === 'stand' && E.H - (E.tLU - E.tPush) - T > 25))) continue;      // engines off
       const [k] = A.modelOf(p), L = TIPS[k], q = it.sx, h = 90 - it.yaw / RAD, base = it.abs ? Math.max(it.y - ce, V.ground(it.lon, it.lat)) : V.ground(it.lon, it.lat);
       const lamp = (x, y, zz, r, g, b, a, px) => {    // a place on the aircraft, with its pitch and bank
         const y1 = y * Math.cos(it.roll || 0) - zz * Math.sin(it.roll || 0), z1 = zz * Math.cos(it.roll || 0) + y * Math.sin(it.roll || 0), P = it.pitch || 0;
@@ -355,7 +355,7 @@
   let last = 0, lastT = 0;
   function draw(z) {
     if (!map || !A.data || V.failed) return;
-    const now = performance.now(); if (now - last < 50) return;
+    const now = performance.now(); if (now - last < (MTL.following() ? 0 : 50)) return;   // following: lights and tug keep up with the aircraft
     const dt = Math.min(0.25, (now - lastT) / 1000); last = lastT = now;
     if (!sites) build(A.data);
     airfield(z);
@@ -369,7 +369,7 @@
         const seen = (q) => distM(q, here) < reach, parked = new Map();
         for (const p of A.planes.values()) {
           const E = p.est;
-          if (E && p.it && E.apt === site.id && ((E.kind === 'arr' && E.tOn && T >= E.tOn) || (E.kind === 'dep' && E.standKey && A.tw(p, T) < E.tPush))) parked.set(E.standKey, p);
+          if (E && p.it && E.apt === site.id && ((E.kind === 'arr' && E.tOn && A.tw(p, T) >= E.tOn) || (E.kind === 'dep' && E.standKey && A.tw(p, T) < E.tPush))) parked.set(E.standKey, p);
         }
         for (const a of site.arms) a.used = null;
         for (const s of site.stands.values()) if (seen(s.stop) && parked.has(s.key)) serve(out, site, s, parked.get(s.key), T);

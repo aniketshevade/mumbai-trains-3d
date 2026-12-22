@@ -581,6 +581,9 @@
   // Follow = orbit camera locked on the train. The view keeps its angle to the track (relBearing) as the train turns;
   // drag orbits and tilts, scroll or pinch zooms from right beside the train out to the whole line.
   let relBearing = 38, trackBearing = 0;
+  const FOLLOW_MS = 1400;                                    // time to fly to the vehicle
+  let zoomOff = 0, zoomSet = null;                           // zoom chosen by the viewer, relative to v.zoom; zoom last set here
+  let landing = null;                                        // [d lon, d lat, since]: where the flight there ended, off a moving vehicle
   function chaseView(r) {
     const tp = tpls[trips[r.ti][4]], sh = net.shapes[tp[3]];
     const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
@@ -609,10 +612,26 @@
       center = [v.center[0] + d * Math.sin(b) / KX, v.center[1] + d * Math.cos(b) / KY];
       zmax = Math.log2(78271.517 * Math.cos(19.1 * Math.PI / 180) * 1.5 * map.getCanvas().clientHeight * Math.cos(p) / (1.25 * h));
     }
+    const z = map.getZoom();
     if (ease) {
-      const opts = { center, bearing, pitch, zoom: Math.min(Math.max(map.getZoom(), v.zoom || 18.3), zmax) };
-      reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: 1400 });
-    } else followCam(map.getZoom() > zmax ? { center, bearing, zoom: zmax } : { center, bearing });
+      const zoom = Math.max(z, v.zoom || 18.3);
+      zoomOff = zoom - v.zoom; zoomSet = null; landing = null;
+      const opts = { center, bearing, pitch, zoom: Math.min(zoom, zmax) };
+      reduceMotion ? map.jumpTo(opts) : map.easeTo({ ...opts, duration: FOLLOW_MS });
+      return;
+    }
+    let zoom = Math.min(z, zmax);
+    if (v.zoom) {                                      // a bus or an aircraft
+      const c = map.getCenter(), now = performance.now();
+      if (!landing) landing = reduceMotion ? [0, 0, 0] : [c.lng - center[0], c.lat - center[1], now];
+      const k = 1 - Math.min(1, (now - landing[2]) / 700), f = k * k * (3 - 2 * k);
+      center = [center[0] + landing[0] * f, center[1] + landing[1] * f];
+      // zoom changes with v.zoom, at the distance the viewer chose
+      if (zoomSet !== null && Math.abs(z - zoomSet) > 1e-3) zoomOff = zoom - v.zoom;
+      zoom = Math.min(v.zoom + zoomOff, zmax);
+    }
+    followCam(Math.abs(zoom - z) > 1e-4 ? { center, bearing, zoom } : { center, bearing });
+    zoomSet = map.getZoom();
   }
   // jumpTo stops every camera handler, so calling it each frame cancelled wheel zooms mid-gesture and reset a pinch
   // before it moved far enough to start. While a gesture runs or a finger is down, move the transform directly
@@ -671,7 +690,7 @@
     follow = true; followGet = get; followBtn = btn; camBearing = null; relBearing = 38;
     followUI(btn, true);
     followGestures(true); setSheet(false);
-    chaseTo(t, true);
+    chaseTo((!reduceMotion && get(FOLLOW_MS / 1000)) || t, true);   // to where it will be on arrival
   }
   function startFollow() {
     follow = true; camBearing = null; relBearing = 38; followBtn = $('follow');

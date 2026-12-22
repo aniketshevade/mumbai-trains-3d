@@ -3,7 +3,7 @@ Updated 2026-12-22
 
 ## Goal
 Live 3D map of Mumbai trains, metro, buses, ferries and aircraft, placed from timetables and live feeds on real tracks and roads, smooth on phones. Finish P0 (trains, buses, bridges and tunnels, aircraft, performance) before new features.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ runs 78495d5 (train and bus work, pushed 22 Dec). Local main is ahead with the Navi Mumbai flight fixes, not pushed; the relay on Vercel still has the old code.
+Live: https://aniketshevade.github.io/mumbai-trains-live/ runs 9a2aa51 (trains, buses and Navi Mumbai flight fixes, 22 Dec). The relay on Vercel was deployed the same day, without OpenSky.
 
 ## Done (verified)
 - Trains drive along their tracks (app.js step/drive/takeRun): brake, queue, wait for a platform, catch up, turn round. Release vs now, 17 Dec timetable 09:00 to 09:15: dots 7,871 -> 81 train-seconds, trains turning into dots 168 -> 0, held 2,970 -> 6,852, overlaps and jumps 0.
@@ -11,7 +11,7 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ runs 78495d5 (train an
 - Chrome 1440x900: CSMT, Dadar (43 fps), Andheri, Wadala, Thane, Panvel. 390x844: follow into CSMT, change of ends, out again, 58 fps.
 - Bus roads: crossroads lost in the map tiles are rebuilt (road_graph.py `_join_crossings`), data/bus.json rebuilt. Gaps 504 -> 66 (NMMT 41, BEST 12, TMT 12, VVMT 1); NMMT trips that vanish on a gap 5,755 -> 1,033 of 22,254 a day; km against one-ways in the BEST/TMT/KDMT/VVMT feed 36 -> 26. Seen in Chrome at Ulwe, 1440x900 and 390x844 (61 fps).
 - Bus times (`even_times` in build_bus.py): 09:00 to 09:10, moves over 30 m in one second 1,988 -> 0; Chrome, 1,074 buses for 40 s, none over 60 m. Stop times between first and last move by up to 1 min for 73% of NMMT stops, up to 3 min for 96%; about 1,850 NMMT and 130 VVMT trips a day published faster than 60 km/h arrive 0.5 to 13 min late.
-- Navi Mumbai flights (air.js, data/air_routes.json): route lookup knew 0 of the day's 149 NMI flights, now 61 by callsign; a BOM-bound 787 no longer lands at NMI; a flight that passes the airport before turning back still gets its landing. Seen in Chrome: real IGO2155 landed on 26, exit S8, to stand G15 (estimated part), 390x844 at 60 fps. Relay without OpenSky, run locally: 7.1 -> 0.6 s.
+- Navi Mumbai flights (air.js, data/air_routes.json): route lookup knew 0 of the day's 149 NMI flights, now 61 by callsign; a BOM-bound 787 no longer lands at NMI; a flight that passes the airport before turning back still gets its landing. Seen in Chrome: real IGO2155 landed on 26, exit S8, to stand G15 (estimated part), 390x844 at 60 fps. Relay without OpenSky, live: 7.1 -> 0.6 to 1.1 s.
 - `node scripts/test_routes.cjs` (6 s) and `python3 scripts/test_bus_roads.py` pass.
 
 ## Unverified
@@ -32,7 +32,7 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ runs 78495d5 (train an
 - MapLibre: negative extrusion heights clamp to 0, extrusions cannot slope, `within` ignores polygons. Overpass 406/502: use OSM /api/0.6/map. Frame rates from a hidden tab mean nothing.
 
 ## Open questions
-- Push the flight fixes and deploy the relay? Needs the user's approval. Source of ferries.csv? Delete branch railradar-test?
+- Source of ferries.csv? Delete branch railradar-test?
 
 ## Key files
 - app.js: trains, follow, panel. bus.js: buses. bridges.js, vehicles.js: 3D. air.js: aircraft. proxy/api/air.js: relay.

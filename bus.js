@@ -511,7 +511,7 @@
         'circle-color': '#ffffff', 'circle-stroke-color': '#4b5563',
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 14, 0.8, 18, 1.4] } }, 'stations');
     // stop names from zoom 15, beside the stop's icon on whichever side has room
-    map.addLayer({ id: 'bus-stop-labels', type: 'symbol', source: 'bus-stop-names', minzoom: 15,
+    map.addLayer({ id: 'bus-stop-labels', type: 'symbol', source: 'bus-stop-names', minzoom: 16.3,
       layout: { 'text-field': ['get', 'n'], 'text-font': ['Noto Sans Bold'], 'text-size': ['interpolate', ['linear'], ['zoom'], 15, 10.5, 18, 13],
         'text-variable-anchor': ['top', 'bottom', 'right', 'left'], 'text-radial-offset': ['interpolate', ['linear'], ['zoom'], 15, 0.9, 17, 1.4],
         'text-justify': 'auto', 'text-max-width': 8, 'text-padding': 2, 'text-allow-overlap': false, 'text-optional': true },

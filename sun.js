@@ -1,7 +1,7 @@
 /* Sunlight mode: light the map from where the sun really is over Mumbai right now. Buildings (MapLibre light), hills
    (hillshade direction), the 3D vehicles and bridges (vehicles.js setSun) and their shadows follow the sun's azimuth
-   and height; dawn and dusk turn warm and night darkens the ground. Off by default; toggle with the sun button, a
-   switch-on is kept in localStorage. ?debug&sun=HH:MM fixes the time of day (IST). Registers with app.js via window.MTL. */
+   and height; dawn and dusk turn warm and night darkens the ground. On by default; toggle with the sun button, a
+   switch-off is kept in localStorage. ?debug&sun=HH:MM fixes the time of day (IST). Registers with app.js via window.MTL. */
 (() => {
   'use strict';
   const MTL = window.MTL = window.MTL || { layers: [] };
@@ -50,11 +50,13 @@
     const lc = mix(mix(WHITE, WARM, warm), MOON, dark);
     map.setLight({ anchor: 'map', position: [1.15, az, clamp(90 - el, 10, 85)], color: hex(lc), intensity: 0.5 - 0.15 * dark });
     // ground: a tint under the buildings, warm at dawn and dusk, deep blue at night
-    const shade = MTL.shade = [hex(mix(DUSK, NIGHT, dark)), 0.08 * warm * (1 - dark) + 0.5 * dark];   // airside.js tints the airports with it too
+    const shade = MTL.shade = [hex(mix(DUSK, NIGHT, dark)), 0.08 * warm * (1 - dark) + 0.62 * dark];   // airside.js tints the airports with it too
     if (map.getLayer('sun-shade')) {
       map.setPaintProperty('sun-shade', 'fill-color', shade[0]);
       map.setPaintProperty('sun-shade', 'fill-opacity', shade[1]);
     }
+    if (map.getLayer('night-roads')) map.setPaintProperty('night-roads', 'line-opacity', 0.85 * dark);
+    paintSky(dark, warm);
     if (map.getLayer('hills')) map.setPaintProperty('hills', 'hillshade-illumination-direction', az);
     // vehicles and bridges: the light towards the sun; shadows fall away from it, no longer than 2.5 m per metre of height
     const len = el > 0 ? Math.min(2.5, 1 / Math.tan(Math.max(el, 5) * RAD)) : 0.15;
@@ -62,20 +64,34 @@
       dir: [Math.sin(a) * Math.cos(e), Math.sin(e), -Math.cos(a) * Math.cos(e)],
       shadow: [-Math.sin(a) * len, Math.cos(a) * len],
       sun: [num(mix(WHITE, WARM, warm)), 1.9 * clamp(Math.sin(el * RAD) * 3, 0, 1)],
-      sky: [num(mix(WHITE, SKYN, dark)), num(mix(GND, GNDN, dark)), 2.1 * (1 - 0.5 * dark)],
+      sky: [num(mix(WHITE, SKYN, dark)), num(mix(GND, GNDN, dark)), 2.1 * (1 - 0.15 * dark)],
     });
     if (btn) {
       const t = el > 0 ? `Sun ${Math.round(el)}° up in the ${COMPASS[Math.round(az / 45) % 8]}` : 'Sun below the horizon';
       btn.title = `Sunlight from the real sun: ${t}. Click for fixed light.`;
     }
   }
+  // the sky beyond the horizon: day blue, a warm band at dawn and dusk, deep blue at night
+  function paintSky(dark, warm) {
+    if (!map.setSky) return;
+    const day = mix(rgb('#7fb4e6'), rgb('#5c78b8'), warm), low = mix(rgb('#e4eef6'), DUSK, warm * 0.75);
+    try { map.setSky({ 'sky-color': hex(mix(day, rgb('#070b1e'), dark)), 'horizon-color': hex(mix(low, rgb('#2b3260'), dark)), 'fog-color': hex(mix(low, rgb('#1a2244'), dark)),
+      'sky-horizon-blend': 0.7, 'horizon-fog-blend': 0.6, 'fog-ground-blend': 0.82 }); } catch (e) { /* older MapLibre */ }
+  }
   function addShade() {
     if (map.getLayer('sun-shade')) return;
     const b = map.getMaxBounds(), [w, s, e, n] = b ? [b.getWest(), b.getSouth(), b.getEast(), b.getNorth()] : [72, 18, 74, 20];
     map.addSource('sun-shade', { type: 'geojson', data: { type: 'Feature', properties: {},
       geometry: { type: 'Polygon', coordinates: [[[w - 1, s - 1], [e + 1, s - 1], [e + 1, n + 1], [w - 1, n + 1], [w - 1, s - 1]]] } } });
-    const before = map.getStyle().layers.find((l) => l.type === 'fill-extrusion' || l.type === 'symbol')?.id;
+    // over the roads, rails and platforms app.js draws, under the routes and labels
+    const before = ['bus-lines', 'apt-ground', 'track-casing'].find((id) => map.getLayer(id)) || map.getStyle().layers.find((l) => l.type === 'fill-extrusion' || l.type === 'symbol')?.id;
     map.addLayer({ id: 'sun-shade', type: 'fill', source: 'sun-shade', paint: { 'fill-color': '#000000', 'fill-opacity': 0, 'fill-antialias': false } }, before);
+    // street lamps: the roads glow amber above the darkened ground
+    if (map.getSource('openmaptiles')) map.addLayer({ id: 'night-roads', type: 'line', source: 'openmaptiles', 'source-layer': 'transportation', minzoom: 10,
+      filter: ['in', ['get', 'class'], ['literal', ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'minor']]], layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-opacity': 0, 'line-color': ['match', ['get', 'class'], ['motorway', 'trunk', 'primary'], '#ffb74f', '#f08c33'],
+        'line-width': ['interpolate', ['exponential', 1.7], ['zoom'], 10, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary'], 0.8, 0.2], 15, ['match', ['get', 'class'], ['motorway', 'trunk', 'primary'], 6, 'minor', 2, 4], 19, 34],
+        'line-blur': ['interpolate', ['linear'], ['zoom'], 10, 0.3, 15, 1.2, 19, 14] } }, before);
   }
   function set(next) {
     on = next;
@@ -92,6 +108,8 @@
         if (map.getLayer('hills')) map.setPaintProperty('hills', 'hillshade-illumination-direction', saved.hill);
       }
       if (map.getLayer('sun-shade')) map.setPaintProperty('sun-shade', 'fill-opacity', 0);
+      if (map.getLayer('night-roads')) map.setPaintProperty('night-roads', 'line-opacity', 0);
+      paintSky(0, 0);
       MTL.dark = 0; MTL.shade = null;
       MTL.v3d && MTL.v3d.setSun && MTL.v3d.setSun(null);
     }
@@ -112,7 +130,7 @@
     }
     map.addControl(new SunControl(), 'top-right');
     let stored = null; try { stored = localStorage.getItem(KEY); } catch (e) { /* private mode */ }
-    if (stored === '1' || fix) set(true);
+    if (stored !== '0' || fix) set(true); else paintSky(0, 0);   // on unless switched off
   }
   MTL.sunAt = sunAt; MTL.sunNow = () => sunAt(nowMs());
   MTL.layers.push({ id: 'sun', init });

@@ -692,6 +692,12 @@
     followGestures(true); setSheet(false);
     chaseTo((!reduceMotion && get(FOLLOW_MS / 1000)) || t, true);   // to where it will be on arrival
   }
+  // where the followed vehicle is, for city.js to keep buildings out of its way
+  ext.followed = () => {
+    if (!follow) return null;
+    if (followGet) { const t = followGet(); return t && t.center; }
+    const r = running.find((x) => x.key === selTrain); return r ? shapePoint(net.shapes[tpls[trips[r.ti][4]][3]], r.loc.km) : null;
+  };
   function startFollow() {
     follow = true; camBearing = null; relBearing = 38; followBtn = $('follow');
     followUI($('follow'), true);

@@ -17,6 +17,7 @@
     prop: { color: '#2a2e33', opacity: 0.22 }, blade: '#2b2f35',
   };
   const SUN = [0.26, 0.26];                       // ground shadow shift per metre of height (east, south): light from the north-west
+  const LIGHT = { dir: [-0.5, 1, -0.45], shadow: [0.26, 0.26], sun: [0xffffff, 1.9], sky: [0xffffff, 0x8c8a84, 2.1] };
   let hemi = null, sunLight = null, sunSet = null;  // sun.js may move the light (setSun)
   MTL.sunShadow = SUN;                              // air.js casts its flat aircraft shadows the same way
   const models = {}, defs = {}, lists = {}, batches = new Map(), shadows = new Map();
@@ -29,7 +30,7 @@
   // light from sun.js: { dir: [east, up, south] towards the sun, shadow: [east, south] per metre, sun: [rgb, intensity],
   // sky: [rgb, ground rgb, intensity] }; null puts back the fixed north-west light
   function setSun(o) {
-    sunSet = o || { dir: [-0.5, 1, -0.45], shadow: [0.26, 0.26], sun: [0xffffff, 1.9], sky: [0xffffff, 0x8c8a84, 2.1] };
+    sunSet = o || LIGHT;
     SUN[0] = sunSet.shadow[0]; SUN[1] = sunSet.shadow[1];
     if (!sunLight) return;
     sunLight.position.set(...sunSet.dir); sunLight.color.setHex(sunSet.sun[0]); sunLight.intensity = sunSet.sun[1];
@@ -278,6 +279,8 @@
           .scale(new THREE.Vector3(s, -s, s)).multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
         camera.projectionMatrix = new THREE.Matrix4().fromArray(matrix).multiply(model);
         renderer.resetState();
+        // the 3D city (city.js) places its tiles in this frame
+        if (V.world) try { V.world({ anchor: c, origin, s, ce, terrain: terrainOn(), scene, renderer, camera, light: sunSet || LIGHT, shadow: SUN }); } catch (err) { console.warn('city:', err); V.world = null; }
         renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
         renderer.render(scene, camera);
       },

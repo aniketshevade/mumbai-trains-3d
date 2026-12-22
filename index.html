@@ -9,7 +9,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700;800&family=Doto:wght@800&family=Noto+Sans+Devanagari:wght@600&display=swap">
-<link rel="stylesheet" href="style.css?v=dev7">
+<link rel="stylesheet" href="style.css?v=dev15">
 </head>
 <body>
 <div id="app">
@@ -37,10 +37,8 @@
 
     <!-- overview -->
     <section id="view-overview">
-      <ul id="lines" class="lines" aria-label="Lines (click to show or hide)"></ul>
-
       <div class="find">
-        <label for="search" class="label">Find a station, bus stop or airport</label>
+        <label for="search" class="label">Find a station, bus stop, airport or place</label>
         <div class="search-row">
           <input id="search" type="search" placeholder="e.g. Dadar, Vashi Depot, airport" autocomplete="off" spellcheck="false">
           <button id="near" type="button" class="btn-ghost" title="Use my location to find the nearest station">
@@ -52,7 +50,41 @@
         <ul id="results" class="results" hidden></ul>
       </div>
 
+      <div class="quick">
+        <button id="q-trip" type="button" class="btn-ghost">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg>
+          Plan a trip
+        </button>
+        <button id="q-any" type="button" class="btn-ghost">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m18 14 4 4-4 4M18 2l4 4-4 4"/><path d="M2 18h1.400a4 4 0 0 0 3.300-1.700l5.700-8.600A4 4 0 0 1 15.700 6H22M2 6h1.900a4 4 0 0 1 3.600 2.200M22 18h-6a4 4 0 0 1-3.300-1.800l-.5-.8"/></svg>
+          Surprise me
+        </button>
+      </div>
+      <div id="saved" hidden><h2 class="label">Saved</h2><ul id="saved-list" class="fl-list"></ul></div>
+
       <p id="empty" class="empty" hidden></p>
+
+      <ul id="lines" class="lines" aria-label="Lines (click to show or hide)"></ul>
+    </section>
+
+    <!-- trip planner -->
+    <section id="view-trip" hidden>
+      <button type="button" class="back" data-back>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+        Overview
+      </button>
+      <h2 class="v-board">Plan a trip</h2>
+      <form id="j-form" class="j-form" autocomplete="off">
+        <label for="j-from">From</label><input id="j-from" list="j-names" placeholder="e.g. Andheri" spellcheck="false">
+        <label for="j-to">To</label><input id="j-to" list="j-names" placeholder="e.g. Thane" spellcheck="false">
+        <button id="j-swap" type="button" class="btn-ghost" aria-label="Swap the two stations" title="Swap">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 4-4 4 4 4M3 8h13M17 12l4 4-4 4M21 16H8"/></svg>
+        </button>
+        <datalist id="j-names"></datalist>
+      </form>
+      <p id="j-msg" class="status" role="status"></p>
+      <ol id="j-list" class="j-list"></ol>
+      <p class="small muted">Suburban trains and metro, from the timetable. No buses, fares or delays. Trips count about a minute of walking for every 80 metres between stations, and three minutes to change trains.</p>
     </section>
 
     <!-- train detail -->
@@ -64,6 +96,11 @@
       <h2 id="t-title"></h2>
       <p id="t-meta" class="muted"></p>
       <p id="t-status" class="status"></p>
+      <div id="t-live" class="t-live" hidden>
+        <p id="t-usual"></p>
+        <button id="t-check" type="button" class="btn-ghost">Check where it is now</button>
+        <p id="t-now" role="status" hidden></p>
+      </div>
       <button id="follow" type="button" class="btn-ghost" aria-pressed="false">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l19-9-9 19-2-8-8-2z"/></svg>
         Follow this train
@@ -135,6 +172,7 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>
         Fly round it
       </button>
+      <button id="l-plan" type="button" class="btn-ghost">Plan a trip here</button>
       <h3 class="label board-title">Nearest stations</h3>
       <ul id="l-near" class="fl-list"></ul>
       <p class="small muted l-note">Walking times are estimates from the straight-line distance. Open a station for its next trains, or get <a id="l-go" target="_blank" rel="noopener">directions in Google Maps</a>.</p>
@@ -157,7 +195,7 @@
     </section>
 
     <footer class="foot">
-      <p class="small muted">Trains, and TMT, KDMT, VVMT and NMMT buses, are placed from published timetables at the current time in India: not GPS, so no delays, cancellations or blocks. Bus times between a trip's first and last stop are approximate. BEST and aircraft use live reports. Positions between reports are estimates. Dots at close zoom indicate tunnels or trains without a clear stretch of track.</p>
+      <p class="small muted">Trains, and TMT, KDMT, VVMT and NMMT buses, are placed from published timetables at the time on the clock: not GPS, so no delays, cancellations or blocks. Bus times between a trip's first and last stop are approximate. BEST and aircraft use live reports. Positions between reports are estimates. Dots at close zoom indicate tunnels or trains without a clear stretch of track.</p>
       <details class="small">
         <summary>About the data</summary>
         <ul id="sources" class="sources"></ul>
@@ -167,6 +205,8 @@
         <p class="muted"> Track, metro alignments and stations © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors. Map tiles by <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a>.</p>
         <p class="muted">Buses: routes, stops and the TMT, KDMT and VVMT timetables from the <a href="https://github.com/reclaimchennai/India_GTFS" target="_blank" rel="noopener">Mumbai region bus feed by reclaim.city</a> (built from <a href="https://github.com/croyla/mumbai-gtfs" target="_blank" rel="noopener">croyla/mumbai-gtfs</a>, MIT-0). NMMT routes, stops and timetables come straight from croyla/mumbai-gtfs, as reclaim.city's feed has none. BEST buses come from reclaim.city's live GPS feed (GTFS-Realtime), checked every 20 seconds. Each bus reports a fix only every few minutes, so between fixes it moves along its route by the feed's predicted stop times; a bus with no prediction waits where it was last heard, and a faded bus has not reported for over ten minutes. Missing road links are left blank. Unofficial; not affiliated with BEST, TMT, KDMT, VVMT or NMMT.</p>
         <p class="muted">Ferries: first and last sailings, frequency and fares from a compiled list of Mumbai-region ferry routes; boats are spaced evenly at the stated frequency, not tracked. Jetties and ferry paths © OpenStreetMap contributors; where OSM has no path the crossing is drawn straight. Routes whose sailings depend on passengers are not shown. Monorail: suspended since 20 September 2025, so its track is shown without trains.</p>
+        <p class="muted">Long-distance trains: times, running days and usual lateness worked out from ten days (13 to 22 December 2026) of the <a href="https://huggingface.co/datasets/pjay-in/indian-railways-delays" target="_blank" rel="noopener">Indian Railways delays archive</a> by pjay-in (CC BY 4.0). Trains keep to their timetable here even when late; "Check where it is now" asks <a href="https://loko.devh.in" target="_blank" rel="noopener">Loko</a>, an unofficial service, for the latest report. Which platform a train is drawn at is often a guess, and a platform number appears only where one was published.</p>
+        <p class="muted">3D city: building outlines and roads from <a href="https://overturemaps.org" target="_blank" rel="noopener">Overture Maps</a> (OpenStreetMap contributors and Microsoft, ODbL; Google Open Buildings, CC BY 4.0). Most heights are satellite estimates from Google's Open Buildings 2.5D Temporal data for 2023 (CC BY 4.0), so single buildings can be wrong. Roof colours contain modified Copernicus Sentinel-2 data 2026; trees follow ESA WorldCover 2021 (CC BY 4.0, contains modified Copernicus Sentinel data) and are not single real trees. Windows, roof tanks and night lights are illustrative. Landmarks are simplified models made for this map.</p>
         <p class="muted">Aircraft: transponder positions picked up by volunteers' receivers on <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL) and <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, fetched every 30 seconds through a small relay and drawn about 45 seconds behind. ≈ marks estimates between sparse taxi reports, projected flight positions and simulated runway movements. Estimated stands are unconfirmed. No receiver here hears aircraft on the ground, so a heard take-off is drawn from an estimated stand, with its pushback and taxi, some minutes late, until it catches up. Tugs, jet bridge movements, service vehicles and airside traffic are illustrative: nobody publishes them. Navi Mumbai's jet bridges are placed by guesswork, as the map data has none. A parked aircraft stays for up to 45 minutes after an estimated landing; one heard on the ground stays where it was last heard for 20 minutes. Few receivers hear aircraft low over Navi Mumbai, so many of its landings and take-offs are estimated or missing. Routes by callsign from <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb.com</a> and, for Navi Mumbai, <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">Virtual Radar Server's standing data</a> (CC0), shown only when they start or end at the airport the aircraft is at. Weather: METAR reports from <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a>. Runway in use is worked out from aircraft lined up with a runway; when none has been seen, the page says which runway the wind favours. Runways, taxiways with their letters, stands, gates, terminals and airport buildings © OpenStreetMap contributors.</p>
       </details>
     </footer>
@@ -174,16 +214,18 @@
 </div>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="vehicles.js?v=dev7"></script>
-<script src="air.js?v=dev7"></script>
-<script src="airside.js?v=dev7"></script>
-<script src="bus.js?v=dev7"></script>
-<script src="ferry.js?v=dev7"></script>
-<script src="bridges.js?v=dev7"></script>
-<script src="gta.js?v=dev7"></script>
-<script src="sun.js?v=dev7"></script>
-<script src="city.js?v=dev7"></script>
-<script src="landmarks.js?v=dev7"></script>
-<script src="app.js?v=dev7"></script>
+<script src="vehicles.js?v=dev15"></script>
+<script src="air.js?v=dev15"></script>
+<script src="airside.js?v=dev15"></script>
+<script src="bus.js?v=dev15"></script>
+<script src="ferry.js?v=dev15"></script>
+<script src="bridges.js?v=dev15"></script>
+<script src="gta.js?v=dev15"></script>
+<script src="sun.js?v=dev15"></script>
+<script src="city.js?v=dev15"></script>
+<script src="landmarks.js?v=dev15"></script>
+<script src="ride.js?v=dev15"></script>
+<script src="trips.js?v=dev15"></script>
+<script src="app.js?v=dev15"></script>
 </body>
 </html>

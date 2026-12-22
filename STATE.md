@@ -5,7 +5,15 @@ Updated 2026-12-23
 Live 3D map of Mumbai trains, metro, buses, ferries and aircraft, placed from timetables and live feeds on real tracks and roads, smooth on phones. Finish P0 (trains, buses, bridges and tunnels, aircraft, performance) before new features.
 Live: https://aniketshevade.github.io/mumbai-trains-live/ runs f6c6ffb (aircraft gaps and follow, 23 Dec; checked in Chrome on the live site at 390x844, following a real landing at 60 fps). The relay on Vercel was deployed on 22 Dec, without OpenSky.
 
+Not released: the local commits after f6c6ffb's state (3D city, landmarks, 591 long-distance trains, time bar, ride cameras, trips, sharing) wait for the user's OK to push.
+
 ## Done (verified)
+- 3D city for the whole region (city.js, city-worker.js, scripts/build_city.py; data/city, 40 MB in 1,741 tiles loaded near the view): 1.88 million buildings, 2.15 million trees, lit windows, night roads. Seen at 1440x900: Fort, Marine Lines, Dadar, Matunga, Kalwa, Nerul by day; CSMT, Parel by night. Footprints are cut back 4.5 m from any track.
+- Places (landmarks.js, data/landmarks.json): 30, of which 14 with hand-built models; card with nearest stations. The Sea Link stays the one in bridges.js.
+- Long-distance trains (fetch_ir.py, build_ld.py): 591 of 594 on track (was 28), 25 to 41 on the map at a time, none as dots at five times of day. Card shows usual lateness; "Check where it is now" asks Loko (tried once on a real train, from localhost in Chrome).
+- Time bar and ride bar (ride.js, setClock and setCam in app.js): scrub, 1/10/60/300 times, pause, back to now; Chase, Cab, Left, Right, Side, Orbit, Sky. A jump to 09:00 takes 125 ms. Aircraft and BEST buses show only at the real time.
+- Trips (trips.js): journeys with changes, 11 ms; preview, saved items, share links (#train= #station= #place= #from=&to= and &t=), Surprise me.
+- 390x844 and 1440x900 checked in the in-app browser. All four tests pass on this data.
 - Trains drive along their tracks (app.js step/drive/takeRun): brake, queue, wait for a platform, catch up, turn round. Release vs now, 17 Dec timetable 09:00 to 09:15: dots 7,871 -> 81 train-seconds, trains turning into dots 168 -> 0, held 2,970 -> 6,852, overlaps and jumps 0.
 - Routing: track used both ways 252 -> 31 km; km against one-way track 133 -> 47; linked turnarounds 557 -> 1,099.
 - Chrome 1440x900: CSMT, Dadar (43 fps), Andheri, Wadala, Thane, Panvel. 390x844: follow into CSMT, change of ends, out again, 58 fps.
@@ -19,6 +27,8 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ runs f6c6ffb (aircraft
 - `node scripts/test_gaps.cjs` (real reports of 22 and 23 Dec), `node scripts/test_routes.cjs` (20 s), `node scripts/test_airside.cjs` and `python3 scripts/test_bus_roads.py` pass.
 
 ## Unverified
+- Frame rate of the new version: the laptop was busy (load 10), Chrome gave 11 fps at Dadar for it and 12 for the released one, so no slower, but no clean number. Layers drawn by three.js cost 5 ms of a 73 ms frame.
+- Loko from the public address (only localhost tried); the page with data/city missing; share sheet on a phone; cameras on buses and aircraft; fetch_city.py's footprints, heights and picture steps were not run again after being merged from the scripts used (land cover and the list of height tiles match exactly).
 - Pinch zoom while following an aircraft (only the wheel was tried); physical phone; Vashi station close up (only its approach was viewed); a real NMI take-off on an estimated path; Navi Mumbai's 13 jet bridges are guesses (OSM has none).
 
 ## Next
@@ -46,6 +56,7 @@ Live: https://aniketshevade.github.io/mumbai-trains-live/ runs f6c6ffb (aircraft
 
 ## Commands
 - Preview: `python3 -m http.server 8820 --directory .` then http://localhost:8820/index.html?debug&t=09:00. Hard-reload: app.js is cached under its old stamp.
+- City: `raw/city/venv/bin/python scripts/fetch_city.py`, then `raw/city/venv/bin/python scripts/build_city.py` (about 70 s). Long-distance trains: `raw/city/venv/bin/python scripts/fetch_ir.py`, then build_ld.py.
 - Rail data: `python3 scripts/build_ld.py` (runs build.py first). Bus data: `python3 scripts/build_bus.py`, then `python3 scripts/build_nmmt.py` (about 6 min together; NMMT line order changes per run unless PYTHONHASHSEED=0).
 - Release, after approval: `python3 scripts/stamp.py`, commit, `grep -rEn "rg_[0-9a-f]{20,}" . --exclude-dir=raw --exclude-dir=.git` (must be empty), `git push`.
 - Never commit .impeccable/, AGENTS.md, CLAUDE.md, prompts/vehicle-sheets.md, proxy/.gitignore. No AI co-author lines.

@@ -17,7 +17,7 @@
       : /Gorai|Borivali|Essel|Marve|Manori|Versova|Madh|Panju|Naigaon/.test(n) ? 'small' : 'taxi'; };
   const byKey = new Map();
 
-  const istNow = () => new Date(Date.now() + 5.5 * 3600e3);
+  const istNow = () => MTL.istDate();
   function open(r) {                                 // monsoon closures (June to September) and Monday closures
     const d = istNow(), m = d.getUTCMonth();
     return !(r.monsoon && m >= 5 && m <= 8) && !(r.mon && d.getUTCDay() === 1);

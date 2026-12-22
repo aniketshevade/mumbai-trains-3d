@@ -372,7 +372,7 @@
         current.set(key, at); headings.set(key, brg);
       }
     };
-    if (visible.has('BEST')) {
+    if (visible.has('BEST') && MTL.isLive()) {               // live reports: only at the real time
       const nowS = Date.now() / 1000;
       for (const [id, v] of live) {
         if (v.hide) continue;

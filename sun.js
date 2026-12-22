@@ -133,5 +133,6 @@
     if (stored !== '0' || fix) set(true); else paintSky(0, 0);   // on unless switched off
   }
   MTL.sunAt = sunAt; MTL.sunNow = () => sunAt(nowMs());
-  MTL.layers.push({ id: 'sun', init });
+  let at = 0;                                                        // follow the time bar
+  MTL.layers.push({ id: 'sun', init, tick() { const t = nowMs(); if (on && Math.abs(t - at) > 60e3) { at = t; apply(); } } });
 })();

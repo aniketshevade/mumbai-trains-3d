@@ -72,11 +72,20 @@
   const clearExt = () => ext.layers.forEach((L) => L.clear && L.clear());
 
   /* ---------- time ---------- */
-  const istDate = (offsetDays = 0) => new Date(Date.now() + IST * 1000 + offsetDays * 864e5);
+  // the map's clock: real time until setClock() moves it (ride.js time bar), then running at its speed from there
+  let clock = null;                                          // { at, since, speed } in ms, or null: now
+  const nowMs = () => (clock ? clock.at + (Date.now() - clock.since) * clock.speed : Date.now());
+  const istDate = (offsetDays = 0) => new Date(nowMs() + IST * 1000 + offsetDays * 864e5);
   // ?debug&t=HH:MM runs the clock from that time today (testing only)
   const qs = new URLSearchParams(location.search), tq = qs.has('debug') && /^(\d\d):(\d\d)$/.exec(qs.get('t') || '');
-  const SHIFT = tq ? (+tq[1] * 3600 + +tq[2] * 60) - ((Date.now() / 1000 + IST) % 86400) : 0;
-  const nowSec = () => ((Date.now() / 1000 + IST + SHIFT) % 86400 + 86400) % 86400;
+  if (tq) clock = { at: Date.now() + ((+tq[1] * 3600 + +tq[2] * 60) - ((Date.now() / 1000 + IST) % 86400)) * 1000, since: Date.now(), speed: 1 };
+  const nowSec = () => ((nowMs() / 1000 + IST) % 86400 + 86400) % 86400;
+  // sec: seconds into today, or null for back to now
+  function setClock(sec, speed = 1) {
+    clock = sec === null ? null : { at: nowMs() + (sec - nowSec()) * 1000, since: Date.now(), speed };
+    lastFrame = 0;
+    if (ready) { draw(); tick(nowSec()); }
+  }
   const pad = (n) => String(n).padStart(2, '0');
   const hhmm = (s) => { s = ((Math.round(s) % 86400) + 86400) % 86400; return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s % 3600 / 60))}`; };
   const WEEKDAY = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -582,6 +591,26 @@
   // drag orbits and tilts, scroll or pinch zooms from right beside the train out to the whole line.
   let relBearing = 38, trackBearing = 0;
   const FOLLOW_MS = 1400;                                    // time to fly to the vehicle
+  // cam: 'chase' (drag to orbit), 'spin' (circles by itself), or one placed on the vehicle: 'cab', 'left', 'right'
+  let cam = 'chase', spun = 0;
+  const ONBOARD = { cab: [0, 0, 0], left: [-90, -0.035, 2.4], right: [90, -0.035, 2.4] };   // turned by, km along the train, metres out
+  function setCam(name) {
+    const view = { chase: [38, 62, 18.3], side: [90, 78, 18.6], sky: [0, 40, 16.2], spin: [null, 66, 17.8] }[name];
+    cam = name === 'side' || name === 'sky' ? 'chase' : name; spun = performance.now();
+    if (!view || !follow) return;
+    if (view[0] !== null) relBearing = view[0];
+    zoomSet = null;
+    if (followGet) { const v = followGet(); if (v && v.zoom) zoomOff = name === 'sky' ? -2 : 0; }
+    map.jumpTo({ pitch: view[1], ...(followGet ? {} : { zoom: view[2] }) });
+  }
+  // the eye stands h metres up and looks along `brg`, 6 degrees below level: MapLibre looks at a point on the ground
+  function onboard(v) {
+    const [turn, , out] = ONBOARD[cam], b = (trackBearing + turn) * Math.PI / 180, p = 84 * Math.PI / 180;
+    const eye = (v.h || 0) + (v.eye || 4.6), d = eye * Math.tan(p) + out + (turn ? 0 : 3), H = map.getCanvas().clientHeight;
+    const mpp = eye / Math.cos(p) / (1.5 * H);
+    followCam({ center: [v.center[0] + d * Math.sin(b) / KX, v.center[1] + d * Math.cos(b) / KY], bearing: trackBearing + turn, pitch: 84,
+      zoom: Math.min(21.5, Math.log2(78271.517 * Math.cos(19.1 * Math.PI / 180) / mpp)) });
+  }
   let zoomOff = 0, zoomSet = null;                           // zoom chosen by the viewer, relative to v.zoom; zoom last set here
   let landing = null;                                        // [d lon, d lat, since]: where the flight there ended, off a moving vehicle
   function chaseView(r) {
@@ -589,7 +618,7 @@
     const dir = tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1;
     const a = shapePoint(sh, r.loc.km - dir * 0.05), b = shapePoint(sh, r.loc.km + dir * 0.01);
     const tb = Math.atan2((b[0] - a[0]) * KX, (b[1] - a[1]) * KY) * 180 / Math.PI;
-    return { center: shapePoint(sh, r.loc.km), trackBearing: tb };   // the engine (front cab) is the follow point
+    return { center: shapePoint(sh, r.loc.km + dir * (ONBOARD[cam] ? ONBOARD[cam][1] : 0)), trackBearing: tb, h: ONBOARD[cam] ? Math.max(0, ELEV[trips[r.ti][0]] || 0) : 0 };   // the engine (front cab) is the follow point
   }
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
   let glide = null;                                          // [d lon, d lat, since]: what is left of a change of ends
@@ -603,6 +632,8 @@
   // camera would drop below it (MapLibre's camera is 1.5 x canvas height from the centre, field of view 36.87 degrees).
   function chaseTo(v, ease) {
     trackBearing = camBearing === null || ease ? v.trackBearing : trackBearing + wrap(v.trackBearing - trackBearing) * 0.08;  // smooth turns
+    if (ONBOARD[cam] && !ease) { camBearing = trackBearing; onboard(v); return; }
+    if (cam === 'spin' && !ease) { const now = performance.now(); if (!pointersDown.size) relBearing = wrap(relBearing + Math.min(100, now - spun) * 0.012); spun = now; }
     const bearing = trackBearing + relBearing;
     camBearing = bearing;
     const pitch = ease ? 62 : map.getPitch(), h = v.h || 0;
@@ -687,7 +718,7 @@
   function startFollowExt(get, btn) {
     stopFollow(false);
     const t = get(); if (!t) return;
-    follow = true; followGet = get; followBtn = btn; camBearing = null; relBearing = 38;
+    follow = true; cam = 'chase'; followGet = get; followBtn = btn; camBearing = null; relBearing = 38;
     followUI(btn, true);
     followGestures(true); setSheet(false);
     chaseTo((!reduceMotion && get(FOLLOW_MS / 1000)) || t, true);   // to where it will be on arrival
@@ -698,8 +729,17 @@
     if (followGet) { const t = followGet(); return t && t.center; }
     const r = running.find((x) => x.key === selTrain); return r ? shapePoint(net.shapes[tpls[trips[r.ti][4]][3]], r.loc.km) : null;
   };
+  // the followed train for the ride bar: how far along it is, how fast, and what comes next
+  ext.ride = () => {
+    if (!follow) return null;
+    if (followGet) return { title: $('p-title').closest('section').hidden ? '' : $('p-title').textContent };
+    const [ti, off] = selTrain.split(':').map(Number), tr = trips[ti], tp = tpls[tr[4]], s0 = tripStart[ti] + off, r = running.find((x) => x.key === selTrain), t = nowSec();
+    const i = r ? r.loc.phase === 'run' ? r.loc.i + 1 : Math.min(r.loc.i + 1, tp[0].length - 1) : 0;
+    return { title: labelOf(tr), color: lineById[tr[0]].color, km: r && r.loc.km, t, start: s0, end: s0 + tp[1].at(-1), next: name(tp[0][i]), at: s0 + tp[1][i],
+      standing: r && r.loc.phase !== 'run' ? name(tp[0][r.loc.i]) : null };
+  };
   function startFollow() {
-    follow = true; camBearing = null; relBearing = 38; followBtn = $('follow');
+    follow = true; cam = 'chase'; camBearing = null; relBearing = 38; followBtn = $('follow');
     followUI($('follow'), true);
     followGestures(true);                               // dragging now orbits instead of moving the map away
     setSheet(false);                                    // phones: give the follow view the whole screen
@@ -727,7 +767,7 @@
       drag = follow && e.button === 0 && down.size === 1 ? { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false, k: e.pointerType === 'touch' ? 0.5 : 1 } : null;
     });
     window.addEventListener('pointermove', (e) => {
-      if (!drag || !follow || e.pointerId !== drag.id || down.size > 1) return;
+      if (!drag || !follow || ONBOARD[cam] || e.pointerId !== drag.id || down.size > 1) return;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
       if (!drag.moved && Math.hypot(dx, dy) < (drag.k < 1 ? 8 : 3)) return;
       drag.moved = true; drag.x = e.clientX; drag.y = e.clientY;
@@ -838,8 +878,8 @@
     selTrain = key; selStation = null; lastStopIdx = -1;
     const [ti, off] = key.split(':').map(Number);
     const tr = trips[ti], tp = tpls[tr[4]], line = lineById[tr[0]];
-    $('t-title').innerHTML = `${lineDot(line)}${hhmm(tripStart[ti])} ${name(tp[0][0])} → ${net.headsigns[tr[3]]}`;
-    const bits = [line.name, typeOf(tr)];
+    $('t-title').innerHTML = lineDot(line) + (tr[0] === 'LD' ? esc(tr[12]) : `${hhmm(tripStart[ti])} ${name(tp[0][0])} → ${net.headsigns[tr[3]]}`);
+    const bits = tr[0] === 'LD' ? [`${tr[13]} → ${net.headsigns[tr[3]]}`, typeOf(tr)] : [line.name, typeOf(tr)];
     if (tr[2]) bits.push(`Train ${tr[2]}`);
     bits.push(line.approx ? 'Headway estimate' : 'Timetable estimate');
     $('t-meta').textContent = bits.join(' · ');
@@ -847,6 +887,7 @@
     $('follow').setAttribute('aria-pressed', 'false');
     show('train');
     renderTrain(nowSec());
+    ext.onView && ext.onView();
     map.setFilter('sel-halo', ['==', ['get', 'key'], key]);
     if (fly) {
       const r = running.find((x) => x.key === key);
@@ -896,6 +937,7 @@
     $('s-lines').innerHTML = s.lines.map((id) => `${lineDot(lineById[id])}${lineById[id].name}`).join('<span class="sep"></span>');
     show('station');
     renderStation(nowSec());
+    ext.onView && ext.onView();
     if (fly) moveTo([s.lon, s.lat], 16.3, 58);   // bird's-eye view of the station
   }
 
@@ -937,6 +979,7 @@
     clearExt();
     map.setFilter('sel-halo', ['==', ['get', 'key'], '']);
     show('overview');
+    ext.onView && ext.onView();
   }
 
   /* search + nearest */
@@ -1328,7 +1371,9 @@
     }
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY,
-      startFollowExt, stopFollow, following: () => follow, selectStation, selectTrain,
+      startFollowExt, stopFollow, following: () => follow, startFollow, setClock, setCam, name, pfOf, labelOf, lineDot, services, lineById,
+      data: () => ({ net, tpls, trips, tripStart, running }), selection: () => ({ train: selTrain, station: selStation }),
+      cam: () => cam, isLive: () => !clock, speed: () => (clock ? clock.speed : 1), selectStation, selectTrain,
       nearestStations: (lon, lat, n) => net.stations.map((s, si) => ({ si, name: s.name, km: Math.hypot((s.lon - lon) * KX, (s.lat - lat) * KY) / 1000,
         run: s.lines.some((id) => lineById[id].running), lines: s.lines.map((id) => lineById[id].name).join(', ') })).filter((s) => s.run).sort((a, b) => a.km - b.km).slice(0, n) });
     if (!mobile) map.setPadding({ left: 400, top: 0, right: 0, bottom: 0 });   // keep the centre clear of the panel
@@ -1492,11 +1537,13 @@
     setupOrbit();
   }
 
-  /* ---------- long-distance trains (data/longdist.json, built by scripts/build_ld.py from RailRadar) ---------- */
+  /* ---------- long-distance trains (data/longdist.json, built by scripts/build_ld.py) ---------- */
   // appended to the suburban timetable: its stations join the nearest suburban station within 350 m, else are added
+  const unpack = (sh) => { if (sh.e) { sh.c = decodeP(sh.e, 1e6); sh.d = decodeKm(sh.k, sh.c); delete sh.e; delete sh.k; } };   // build.py ships them encoded
   async function mergeLongDistance(pending) {
     const ld = await pending;
     if (!ld) return;
+    ld.shapes.forEach(unpack);
     const s0 = net.shapes.length, v0 = net.services.length, h0 = net.headsigns.length, t0 = tpls.length;
     const stIx = ld.stations.map((st) => {
       let best = -1, bd = 350;
@@ -1505,6 +1552,7 @@
       if (!net.stations[best].lines.includes('LD')) net.stations[best].lines.push('LD');
       return best;
     });
+    ld.stations.forEach((st, i) => { net.stations[stIx[i]].code = st.code; });
     net.lines.push(ld.line);
     ld.shapes.forEach((sh) => { net.shapes.push(sh); net.shape_line.push('LD'); });
     net.services.push(...ld.services); Object.assign(net.calendar, ld.calendar); net.headsigns.push(...ld.headsigns);
@@ -1581,10 +1629,10 @@
   }
   // the followed rake reaches its terminus and becomes its next trip: keep following it
   function handOver(key) {
-    const keep = follow, from = map.getCenter(), bearing = map.getBearing();
+    const keep = follow, was = cam, from = map.getCenter(), bearing = map.getBearing();
     selectTrain(key, false);
     if (!keep) return;
-    startFollow();
+    startFollow(); cam = was;
     map.stop();                                              // no fly-in: same view, gliding from the old front cab to the new
     const v = chaseView(running.find((x) => x.key === key));
     glide = [from.lng - v.center[0], from.lat - v.center[1], performance.now()];
@@ -1602,7 +1650,7 @@
       $('summary').textContent = 'Could not load the timetable. Reload the page to try again.';
       return;
     }
-    net.shapes.forEach((sh) => { if (sh.e) { sh.c = decodeP(sh.e, 1e6); sh.d = decodeKm(sh.k, sh.c); delete sh.e; delete sh.k; } });   // build.py ships them encoded
+    net.shapes.forEach(unpack);
     await mergeLongDistance(ldPending);
     net.lines.forEach((l) => { lineById[l.id] = l; visible.add(l.id); });
     tripStart = trips.map((tr) => tr[5]);
@@ -1613,6 +1661,7 @@
     buildLineList();
     setupSearch();
     setupMap();
+    ext.ready && ext.ready();
     document.querySelectorAll('[data-back]').forEach((b) => b.addEventListener('click', overview));
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape') return;

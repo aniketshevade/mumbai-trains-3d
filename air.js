@@ -823,7 +823,7 @@
   const altM = (s) => (s.alt === -1 ? 0 : Math.max(0, (s.alt || 0) * 0.3048 - 14 + 14 * Math.max(0, 1 - (s.alt || 0) / 1500)));
   function features() {
     const T = Date.now() / 1000 - LAG, planesF = [], shadows = [];
-    const list = [...planes.values()].map((p) => ({ p, s: at(p, T) })).sort((a, b) => (a.s.alt ?? 0) - (b.s.alt ?? 0));
+    const list = [...(MTL.isLive() ? planes.values() : [])].map((p) => ({ p, s: at(p, T) })).sort((a, b) => (a.s.alt ?? 0) - (b.s.alt ?? 0));
     for (const { p, s } of list) {
       const [k, span] = kindOf(p), ground = s.alt === -1;
       const props = { hex: p.hex, k, s: span, r: s.trk || 0, sel: p.hex === sel ? 1 : 0, y: altM(s),
@@ -886,6 +886,7 @@
     const T = Date.now() / 1000 - LAG, mpp = 78271.517 * Math.cos(19.05 * Math.PI / 180) / Math.pow(2, z);
     const floorPx = z <= 14 ? 36 : z >= 17 ? 0 : z <= 16 ? 36 - (z - 14) * 5 : 26 * (17 - z);
     const out = [], spin = performance.now() / 1000 * 9;
+    if (!MTL.isLive()) return out;                           // real aircraft: only at the real time
     for (const p of planes.values()) {
       const s = at(p, T), [model, sb] = modelOf(p), ground = s.alt === -1;
       const k = sb * Math.max(1, floorPx * mpp / (SPAN[model] * sb));
@@ -1201,7 +1202,7 @@
       if (sel) renderPlane();
       if (selApt && Date.now() - aptDrawn > 5000) renderAirport();
     },
-    summary: () => (planes.size ? `${planes.size} aircraft` : ''),
+    summary: () => (planes.size && MTL.isLive() ? `${planes.size} aircraft` : ''),
     search: (q) => AIRPORTS.filter((A) => `${A.short} airport ${A.name} ${A.id} ${A.icao}`.toLowerCase().includes(q))
       .map((A) => ({ name: `${A.short} airport`, sub: `Airport · ${A.id}`, go: () => selectAirport(A.id, true) })),
     pick(pt) {

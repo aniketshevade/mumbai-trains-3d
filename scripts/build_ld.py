@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Long-distance trains from RailRadar's static timetable (raw/railradar/trains_*.json) -> data/longdist.json.
+"""Long-distance trains from open running records (raw/ir/trains_*.json, made by fetch_ir.py) -> data/longdist.json.
 
-Each train is put on real OSM track (the same graph build.py routes locals on) from the platform RailRadar gives at its
-Mumbai terminus, through every station of its route inside the map, onto the platform RailRadar gives at each halt.
+Each train is put on real OSM track (the same graph build.py routes locals on) from a platform at its Mumbai terminus,
+through every station of its route inside the map, onto a platform at each halt. A platform is RailRadar's where known;
+otherwise platformGuess, which only decides the track drawn and never reaches the app as a number.
 Running against a one-way track or the way locals use it costs 25x or more, so a train keeps to its own direction's
 line. Where it still shares a track with trains the other way, both get single-line sections. A train that starts in
 Mumbai stands at its platform before departure, from when the previous train on that platform left (at most 30 min).
@@ -16,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build  # noqa: E402
 
 ROOT = build.ROOT
-SRC = os.path.join(ROOT, 'raw', 'railradar')
+SRC = os.path.join(ROOT, 'raw', 'ir')
 BOX = (72.74, 18.84, 73.52, 19.78)          # the map's maxBounds area
 PARK_MAX, PARK_GAP = 1800, 240              # parked at most 30 min; a platform is free 4 min after its last departure
 PREMIUM = ('Rajdhani', 'Shatabdi', 'Duronto', 'Tejas', 'Jan Shatabdi')
@@ -144,6 +145,18 @@ class Router:
         return None
 
 
+def remember(f):
+    seen = {}
+
+    def g(*a, **k):
+        key = (*(frozenset(x) if isinstance(x, set) else x for x in a), *k.items())
+        if key not in seen:
+            seen[key] = f(*a, **k)
+        v = seen[key]
+        return v.copy() if v is not None else v
+    return g
+
+
 def inbox(s):
     return BOX[0] < s['station']['lng'] < BOX[2] and BOX[1] < s['station']['lat'] < BOX[3]
 
@@ -153,8 +166,12 @@ def main():
     R = Router(o)
     files = sorted(glob.glob(os.path.join(SRC, 'trains_*.json')))
     trains = [json.load(open(f))['data'] for f in files]
+    trains.sort(key=lambda d: d['train']['number'])
+    for k in ('near_nodes', 'platform_nodes', 'path'):       # hundreds of trains share a few dozen legs
+        setattr(R, k, remember(getattr(R, k)))
+    face = lambda s: s.get('platformGuess') or s.get('platform')
     out = {'line': {'id': 'LD', 'name': 'Long distance', 'color': '#9B2C2C', 'mode': 'ld', 'running': True,
-                    'source': 'RailRadar timetable (test set)'},
+                    'source': 'Indian Railways running records, 13 to 22 December 2026'},
            'stations': [], 'shapes': [], 'tpl': [], 'trips': [], 'services': [], 'calendar': {}, 'headsigns': []}
     st_ix, svc_ix, hs_ix, shape_ix = {}, {}, {}, {}
     tracks = []                                              # [[(lon, lat, km)]] per shape
@@ -173,7 +190,7 @@ def main():
         # route over real track, waypoint by waypoint
         pts = [build.xy(s['station']['lng'], s['station']['lat']) for s in run]
         first = run[0]
-        start_set = R.platform_nodes(*pts[0], first.get('platform') or None) or R.near_nodes(*pts[0], 250)
+        start_set = R.platform_nodes(*pts[0], face(first) or None) or R.near_nodes(*pts[0], 250)
         if not start_set:
             print('ld: skip', t['number'], 'no track at', first['station']['code']); continue
         # stand at the buffer end of the platform: the start node farthest from where the train goes next
@@ -183,7 +200,7 @@ def main():
         ok = True
         for i in range(1, len(run)):
             s = run[i]
-            tgt = (R.platform_nodes(*pts[i], s.get('platform')) if s['isHalt'] else set()) or R.near_nodes(*pts[i], 150) \
+            tgt = (R.platform_nodes(*pts[i], face(s)) if s['isHalt'] else set()) or R.near_nodes(*pts[i], 150) \
                 or R.near_nodes(*pts[i], 400)
             tgt.discard(nodes[-1])
             if not tgt:
@@ -229,8 +246,8 @@ def main():
             k = xyk[reach[i]][2]
             if i == 0 and route[0] is first:                # terminus: tail at the buffers, head at the platform's far end
                 L = len(kinds(t)) * 0.0236
-                face = [p[2] for p in xyk if p[2] < 1.2 and R.plat.nearest(p[0], p[1], R.plat.FACE)[1] is not None]
-                k = max(L, max(face, default=0.0)) - L / 2   # app.js puts the head half a rake ahead of the stop point
+                near = [p[2] for p in xyk if p[2] < 1.2 and R.plat.nearest(p[0], p[1], R.plat.FACE)[1] is not None]
+                k = max(L, max(near, default=0.0)) - L / 2   # app.js puts the head half a rake ahead of the stop point
             elif i == 0 or s['isHalt']:
                 k = min(R.plat.centre_km(xyk, k), km)
             arr = s.get('arrival') and secs(s['arrival'], s.get('arrivalDay'))
@@ -244,15 +261,14 @@ def main():
                 kms[j] = max(kms[j], kms[j - 1])
         plans.append((t, route, first, stops, kms, nodes, xyk, t0))
         if route[0] is first:
-            pf_deps[(first['station']['code'], first.get('platform'))].append(t0 % 86400)
+            pf_deps[(first['station']['code'], face(first))].append(t0 % 86400)
 
     for t, route, first, stops, kms, nodes, xyk, t0 in plans:
         key = tuple(nodes)                                   # trains on the same tracks share one shape
         if key not in shape_ix:
             shape_ix[key] = len(out['shapes'])
             keep = [p[2] for p in build.simplify([(x, y, j) for j, (x, y, _) in enumerate(xyk)], 0.5)]   # within 0.5 m of OSM
-            out['shapes'].append({'c': [[round(nodes[j][0], 6), round(nodes[j][1], 6)] for j in keep],
-                                  'd': [round(xyk[j][2], 4) for j in keep], 't': 1})
+            out['shapes'].append({'e': build.encode([nodes[j] for j in keep]), 'k': build.encode_km([nodes[j] for j in keep], [xyk[j][2] for j in keep]), 't': 1})
             tracks.append([(*n, xyk[j][2]) for j, n in enumerate(nodes)])
         sidx = shape_ix[key]
         loc = []
@@ -279,12 +295,12 @@ def main():
         park = 0
         if route[0] is first:                                # starts in Mumbai: stand at the platform before leaving
             mine = t0 % 86400
-            before = [d for d in pf_deps[(first['station']['code'], first.get('platform'))] if d != mine]
+            before = [d for d in pf_deps[(first['station']['code'], face(first))] if d != mine]
             gap = min(((mine - d) % 86400 for d in before), default=86400)
             park = int(max(300, min(PARK_MAX, gap - PARK_GAP)))
         pf = ','.join(s.get('platform') or '' for s, *_ in stops)
         out['trips'].append(['LD', svc_ix[sid], t['number'], hs_ix[dest], len(out['tpl']) - 1, t0 % 86400, 0, pf,
-                             park, ','.join(kinds(t)), short(t), t['type'], t['name']])
+                             park, ','.join(kinds(t)), short(t), t['type'], t['name'], t['origin']['name'], t.get('late'), t.get('dayOffset', 0)])
     # single-line sections and flyovers of locals and long-distance trains together
     n = len(o.shapes)
     for sh in o.shapes:

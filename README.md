@@ -26,8 +26,9 @@ Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3
 | NMMT routes, stops, timetables | [croyla/mumbai-gtfs](https://github.com/croyla/mumbai-gtfs) `gtfs_compat.zip` (reclaim.city's bundle has no NMMT) | MIT-0 |
 | Bus route lines (roads) | OpenStreetMap roads via OpenFreeMap z14 vector tiles | ODbL 1.0 |
 | BEST live bus positions | reclaim.city GTFS-Realtime feed (`maps.reclaim.city/mumbai/rt/vehicle_positions.pb`) | as published |
-| Aircraft positions | [OpenSky Network](https://opensky-network.org), [adsb.lol](https://adsb.lol) (ODbL), [adsb.fi](https://adsb.fi), via the relay in `proxy/` | per source |
+| Aircraft positions | [adsb.lol](https://adsb.lol) (ODbL), [adsb.fi](https://adsb.fi), via the relay in `proxy/` | per source |
 | Flight routes | [adsbdb.com](https://www.adsbdb.com) | as published |
+| Navi Mumbai flight routes | [vradarserver/standing-data](https://github.com/vradarserver/standing-data), baked by `scripts/build_air_routes.py` into `data/air_routes.json` | CC0 1.0 |
 | Airport weather (METAR) | [aviationweather.gov](https://aviationweather.gov) | public domain |
 | Ferries: sailings, frequency, fares | `ferries.csv` compiled list (Knowgyan/mumbai-local-trains), baked by `scripts/build_ferries.py`; jetties and paths from OpenStreetMap | as published / ODbL 1.0 |
 | Airports: runways, taxiways, stands, gates, terminals, buildings | OpenStreetMap via Overpass, baked by `scripts/build_airports.py` into `data/airports.json` | ODbL 1.0 |

@@ -66,12 +66,13 @@
       if (now - f[0] > (f[3] === -1 ? KEEP_GROUND : KEEP_AIR) && now - LAG > estEnd) { freeStand(p); planes.delete(hex); }
       else {
         p.apt = assoc(f);
-        // in the air, a known route to or from one of the two airports decides which one it belongs to
-        const r = p.route, mine = r && [r.d, r.o].find((x) => aptById[x]);
+        if (p.apt && p.cs) lookupRoute(p);             // first: a route already on hand decides the airport below
+        // in the air, the runway it was seen lined up with decides which airport it belongs to (a listed route can be
+        // out of date), else a known route to or from one of the two
+        const r = p.route, mine = p.rwy ? p.rwy.apt : r && [r.d, r.o].find((x) => aptById[x]);
         if (p.apt && f[3] !== -1 && mine) p.apt = mine;
       }
     }
-    for (const p of planes.values()) if (p.apt && p.cs) lookupRoute(p);
     estimate();
     if (selApt) renderAirport();
   }
@@ -104,14 +105,18 @@
       if (!kind) continue;
       const s = seen[d.apt] = seen[d.apt] || {};
       if (!s[kind] || s[kind].t <= t) s[kind] = { name: d.name, t, cs: p.cs };
-      p.rwy = { kind, name: d.name, t };
+      p.rwy = { apt: d.apt, kind, name: d.name, t };
     }
   }
 
-  // routes by callsign from adsbdb.com (allows browser calls); cached in this browser for 12 hours
+  // routes by callsign: Navi Mumbai's flights from our own table (scripts/build_air_routes.py), as adsbdb.com lists none
+  // of them; the rest from adsbdb.com (allows browser calls), cached in this browser for 12 hours
   const routeQueue = [], routeBusy = { on: false };
+  let nmiRoutes = {};
+  const loadRoutes = () => fetch(MTL.asset('data/air_routes.json')).then((r) => r.json()).then((d) => { nmiRoutes = d; }).catch(() => { /* adsbdb only */ });
   function lookupRoute(p) {
     if (p.route !== undefined || !/^[A-Z]{3}\d/.test(p.cs)) return;
+    if (nmiRoutes[p.cs]) { p.route = nmiRoutes[p.cs]; return; }
     const c = JSON.parse(localStorage.getItem('acr:' + p.cs) || 'null');
     if (c && Date.now() - c.at < 12 * 3600e3) { p.route = c.r; return; }
     if (!routeQueue.includes(p)) routeQueue.push(p);
@@ -139,7 +144,7 @@
   const routeFits = (p) => p.route && (!p.apt || p.route.o === p.apt || p.route.d === p.apt);
 
   /* ---------- estimated paths where no receiver hears ---------- */
-  // Free receivers do not hear the low part of flights at NMI (nor at BOM while OpenSky is down). An aircraft first heard
+  // Free receivers do not hear the low part of flights at NMI (nor often at BOM). An aircraft first heard
   // climbing near an airport gets an estimated take-off run and climb from the runway in use, played EST_DEP times faster
   // than real time until it catches up. One last heard descending towards an airport gets an estimated approach, landing
   // roll and taxi along the OSM taxiways to the nearest free stand. Estimated fixes carry a 1 in slot 7; the panel says
@@ -302,14 +307,18 @@
   function freeStand(p) { if (p.est && p.est.standKey) taxi[p.est.apt]?.used.delete(p.est.standKey); }
   function estArrival(p) {
     const L = p.fixes[p.fixes.length - 1];
-    if (p.est && p.est.kind === 'arr') { if (p.est.from === L[0]) return; freeStand(p); p.est = null; }
+    if (p.est && p.est.kind === 'arr') { if (p.est.from === L[0] && p.est.route === p.route) return; freeStand(p); p.est = null; }
     if (L[3] == null || L[3] === -1 || L[3] > 8000 || L[5] == null) return;
-    const vr = L[6] ?? 0;
-    if (vr > -250 && !(L[3] < 3000 && vr <= 0)) return;
-    const r = routeFits(p) ? p.route : null;
-    let d = null, bs = 150;
+    const vr = L[6] ?? 0, r = routeFits(p) ? p.route : null;
+    // a flight known to end here may level off and fly past the airport before it turns back to land. So may one with no
+    // known route that came down too low, too far from BOM (over 1.5 times a 3 degree path away) to be landing there
+    const lowForBOM = !r && L[3] < 6500 && p.apt === 'NMI' && p.fixes.some((f) => f[6] < -250)
+      && distM([L[1], L[2]], aptById.BOM.center) / 1000 * 172 > 1.5 * L[3];
+    const to = r ? r.d : lowForBOM ? 'NMI' : null, due = aptById[to] && vr < 250;
+    if (!due && vr > -250 && !(L[3] < 3000 && vr <= 0)) return;
+    let d = null, bs = due ? Infinity : 150;
     for (const x of DIRS) {
-      if (r && r.d !== x.apt) continue;
+      if (to && to !== x.apt) continue;
       const ex = (L[1] - x.thr[0]) * KX, ey = (L[2] - x.thr[1]) * KY, along = ex * x.ux + ey * x.uy;
       if (along > -1500 || Math.hypot(ex, ey) > 35000) continue;
       const use = inUse(x.apt);
@@ -379,7 +388,7 @@
         g.used.add(stand.key);
       }
     }
-    p.est = { kind: 'arr', apt: d.apt, rwy: d.name, from: L[0], stand: stand ? stand.ref : null, standKey: stand ? stand.key : null,
+    p.est = { kind: 'arr', apt: d.apt, rwy: d.name, from: L[0], route: p.route, stand: stand ? stand.ref : null, standKey: stand ? stand.key : null,
       fixes: timed(L[0], [L[1], L[2], L[3], L[4] || 180], legs) };
   }
   // a replayed take-off runs faster than real time from the moment it was made until it catches up
@@ -694,7 +703,7 @@
         return { center: [s.lon, s.lat], trackBearing: s.trk || 0, zoom: s.alt === -1 ? 18 : 15.5, h: altM(s) };
       }, btn);
     });
-    poll(); pollMetar();
+    loadRoutes().then(poll); pollMetar();
     timer = setInterval(poll, POLL);
     setInterval(pollMetar, 10 * 60e3);
     document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
@@ -752,6 +761,8 @@
     if (land) bits.push(`Landing on ${land.name} (last seen ${hhmmT(land.t)})`);
     if (dep) bits.push(`taking off on ${dep.name} (last seen ${hhmmT(dep.t)})`);
     if (bits.length) return bits.join(', ').replace(/^t/, 'T');
+    const e = [...planes.values()].find((p) => p.apt === A.id && p.est);
+    if (e) return `${e.est.kind === 'dep' ? 'Taking off' : 'Landing'} on ${e.est.rwy} (estimated, not heard directly)`;
     const m = metar[A.icao];
     if (m && m.wspd >= 10 && typeof m.wdir === 'number') {        // light winds: airports keep their usual runway, so say nothing
       const best = DIRS.filter((d) => d.apt === A.id).sort((a, b) => Math.cos((b.hdg - m.wdir) * Math.PI / 180) - Math.cos((a.hdg - m.wdir) * Math.PI / 180))[0];
@@ -799,7 +810,7 @@
     const html = [['arr', 'Arriving and landed'], ['dep', 'Departing and taking off'], ['gnd', 'On the ground, route not known']].map(([k, title]) =>
       groups[k].length ? `<h3 class="label board-title">${title}</h3><ul class="fl-list">${groups[k].sort((a, b) => order(a) - order(b)).map((x) => planeRow(x.p, x.s)).join('')}</ul>` : '').join('');
     const src = Object.entries(status).map(([k, v]) => `${k}: ${typeof v === 'number' ? v + ' heard' : 'not answering'}`).join(', ');
-    $('a-list').innerHTML = feedOk == null ? '' : html || `<p class="muted small">${feedOk === false ? 'Flight data is not reachable right now.' : 'No aircraft heard near this airport right now.'}</p>`;
+    $('a-list').innerHTML = feedOk == null ? '' : html || `<p class="muted small">${feedOk === false ? 'Flight data is not reachable right now.' : `No aircraft heard near this airport right now.${A.id === 'NMI' ? ' Free receivers seldom hear aircraft flying low over Navi Mumbai, so flights are still landing and taking off here unseen.' : ''}`}</p>`;
     $('a-src').textContent = `Sources this minute: ${src || '…'}. ≈ marks estimated positions. Stand assignments are estimates. Aircraft appear about 45 seconds behind real time.`;
   }
   function selectAirport(id, fly) {

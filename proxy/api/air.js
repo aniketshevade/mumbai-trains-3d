@@ -1,40 +1,12 @@
-// Aircraft around Mumbai's two airports, merged from three open ADS-B networks.
+// Aircraft around Mumbai's two airports, merged from two open ADS-B networks.
+// OpenSky is not asked: it blocks cloud hosts such as this one, and waiting for it made every answer take 7 s.
 // Browsers cannot call these networks directly (no CORS), so this edge function relays them.
 // The CDN keeps each answer for 30 s, so all visitors share one upstream call per 30 s.
 export const config = { runtime: 'edge' };
 
 const C = { lat: 19.04, lon: 72.97 };                          // between BOM and NMI
-const BOX = { lamin: 18.5, lomin: 72.4, lamax: 19.6, lomax: 73.6 };
-const FT = 3.28084, KT = 1.94384, FPM = 196.85;
-
-let token = null, tokenUntil = 0;                              // OpenSky OAuth token, if credentials are set
-async function openskyToken() {
-  const id = process.env.OPENSKY_CLIENT_ID, secret = process.env.OPENSKY_CLIENT_SECRET;
-  if (!id || !secret) return null;
-  if (token && Date.now() < tokenUntil) return token;
-  const r = await fetch('https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token', {
-    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: id, client_secret: secret }),
-    signal: AbortSignal.timeout(5000) });
-  if (!r.ok) return null;
-  const j = await r.json();
-  token = j.access_token; tokenUntil = Date.now() + (j.expires_in - 60) * 1000;
-  return token;
-}
 
 // each source returns rows: [hex, callsign, reg, type, lat, lon, alt_ft (-1 = on ground), gs_kt, track, vrate_fpm, pos_time, category]
-async function opensky() {
-  const t = await openskyToken().catch(() => null);
-  const q = new URLSearchParams({ ...BOX, extended: 1 });
-  const r = await fetch(`https://opensky-network.org/api/states/all?${q}`, {
-    headers: t ? { authorization: `Bearer ${t}` } : {}, signal: AbortSignal.timeout(7000) });
-  if (!r.ok) throw new Error(`opensky ${r.status}`);
-  const j = await r.json();
-  const cat = (n) => (n >= 2 && n <= 7 ? 'A' + (n - 1) : n === 8 ? 'A7' : n >= 14 && n <= 16 ? 'C' + (n - 13) : '');
-  return (j.states || []).filter((s) => s[6] != null).map((s) => [s[0], (s[1] || '').trim(), '', '', s[6], s[5],
-    s[8] ? -1 : s[7] == null ? null : Math.round(s[7] * FT), s[9] == null ? null : Math.round(s[9] * KT), s[10],
-    s[11] == null ? null : Math.round(s[11] * FPM), s[3] || s[4], cat(s[17])]);
-}
 const readsb = (name, url, key) => async () => {
   const r = await fetch(url, { signal: AbortSignal.timeout(7000) });
   if (!r.ok) throw new Error(`${name} ${r.status}`);
@@ -45,7 +17,6 @@ const readsb = (name, url, key) => async () => {
     a.baro_rate ?? a.geom_rate ?? null, Math.round(now - (a.seen_pos ?? a.seen ?? 0)), a.category || '']);
 };
 const SOURCES = {
-  opensky,
   'adsb.lol': readsb('adsb.lol', `https://api.adsb.lol/v2/point/${C.lat}/${C.lon}/45`, 'ac'),
   'adsb.fi': readsb('adsb.fi', `https://opendata.adsb.fi/api/v2/lat/${C.lat}/lon/${C.lon}/dist/45`, 'aircraft'),
 };

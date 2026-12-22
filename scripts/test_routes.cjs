@@ -208,4 +208,44 @@ for (const [start, end] of [
   assert.ok(air.at(plane, 22).est);
   assert.equal(air.at(plane, 65).lon, end[0], 'no extrapolation beyond the last taxi report');
 }
-real().then((peak) => console.log(`Passed route checks, ${peak}, ${probes} bridge samples, ${air.DIRS.length} simulated arrivals and two taxiway bends.`));
+// Flights seen on 22 Dec 2026. A Tokyo to Mumbai 787 was first heard near Navi Mumbai without its callsign; once the route
+// is known its landing must move to BOM. A flight lined up with Navi Mumbai's runway belongs there, whatever an old
+// listing says. A callsign in our own table goes by that table, not adsbdb.
+async function airports() {
+  let ac, at = Date.parse('2026-12-22T12:17:00Z');
+  const Now = class extends Date { constructor(...a) { super(...(a.length ? a : [at])); } static now() { return at; } };
+  const listed = { ANA829: { o: 'NRT', d: 'BOM' }, IGO9001: { o: 'DEL', d: 'BOM' } }, MTL = { layers: [], asset: (p) => p };
+  vm.runInNewContext(read('air.js').replace(/\}\)\(\);\s*$/, 'Object.assign(window.MTL, { poll, planes, buildTaxi, loadRoutes, onRwy, DIRS }); })();'), {
+    document: { hidden: false }, window: { MTL }, location: { search: '' }, URLSearchParams, Date: Now, setTimeout: () => 0,
+    localStorage: { getItem: (k) => JSON.stringify({ at, r: listed[k.slice(4)] || null }), setItem() {} },
+    fetch: async (u) => ({ ok: true, json: async () => (/air_routes/.test(u) ? data('air_routes') : { ac }) }),
+  });
+  MTL.buildTaxi(data('airports'));
+  await MTL.loadRoutes();
+  const heard = async (...rows) => { at += 30000; ac = rows.map((r) => [...r.slice(0, 10), at / 1000 - 5, 'A3']); await MTL.poll(); };
+  const nmi26 = MTL.DIRS.find((d) => d.apt === 'NMI' && d.name === '26'), final = MTL.onRwy(nmi26, -9000);
+  const jet = (cs, lat, lon, alt, trk) => ['86ebd8', cs, '', 'B789', lat, lon, alt, 250, trk, -700];
+  await heard(jet('', 19.05, 73.31, 8000, 240));
+  assert.equal(MTL.planes.get('86ebd8').est.apt, 'NMI', 'without a route the nearest runway ahead is the best guess');
+  await heard(jet('ANA829', 19.045, 73.30, 7800, 240));
+  const ana = MTL.planes.get('86ebd8');
+  assert.equal(ana.apt, 'BOM');
+  assert.ok(!ana.est || ana.est.apt === 'BOM', 'a flight to BOM must not keep an estimated landing at NMI');
+  await heard(['800001', 'IGO9001', '', 'A20N', final[1], final[0], 1700, 150, nmi26.hdg, -750]);
+  assert.equal(MTL.planes.get('800001').apt, 'NMI');
+  assert.equal(MTL.planes.get('800001').est.apt, 'NMI');
+  // IGO2155 as last heard on 22 Dec: level at 5,450 ft, flying away past the airport before turning back for runway 26.
+  // No listing knows it goes to NMI; it is too low to be on its way to BOM, 54 km off
+  await heard(['801560', 'IGO2155', '', 'A21N', 18.84751, 73.31831, 5575, 206, 38.09, -640]);
+  await heard(['801560', 'IGO2155', '', 'A21N', 18.88559, 73.34992, 5450, 207, 38.53, 0]);
+  const p = MTL.planes.get('801560'), legs = p.est.fixes, gaps = legs.map((f, i) => (i ? Math.hypot((f[1] - legs[i - 1][1]) * 105200, (f[2] - legs[i - 1][2]) * 110540) / (f[0] - legs[i - 1][0]) : 0));
+  assert.equal(p.est.apt, 'NMI');
+  assert.ok(Math.max(...gaps) < 125, 'no faster than 240 knots');
+  const down = legs.find((f) => f[3] === -1)[0] - p.fixes.at(-1)[0];
+  assert.ok(down > 240 && down < 900, `lands ${Math.round(down)} s after it was last heard`);
+  const ours = Object.entries(data('air_routes')).find(([, r]) => r.d === 'NMI');
+  await heard(['800002', ours[0], '', 'A20N', 19.1, 73.2, 7000, 250, 225, -900]);
+  assert.equal(MTL.planes.get('800002').route.d, 'NMI');
+  assert.equal(MTL.planes.get('800002').est.apt, 'NMI');
+}
+airports().then(real).then((peak) => console.log(`Passed route checks, ${peak}, ${probes} bridge samples, ${air.DIRS.length} simulated arrivals and two taxiway bends.`));

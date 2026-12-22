@@ -1,9 +1,9 @@
 # Mumbai Trains Live: state
-Updated 2026-12-22
+Updated 2026-12-23
 
 ## Goal
 Live 3D map of Mumbai trains, metro, buses, ferries and aircraft, placed from timetables and live feeds on real tracks and roads, smooth on phones. Finish P0 (trains, buses, bridges and tunnels, aircraft, performance) before new features.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ runs 9a2aa51 (trains, buses and Navi Mumbai flight fixes, 22 Dec). The relay on Vercel was deployed the same day, without OpenSky. The airport life below is committed but not pushed.
+Live: https://aniketshevade.github.io/mumbai-trains-live/ runs cc01d6a (airport life at BOM and NMI, 23 Dec; checked in Chrome on the live site). The relay on Vercel was deployed on 22 Dec, without OpenSky.
 
 ## Done (verified)
 - Trains drive along their tracks (app.js step/drive/takeRun): brake, queue, wait for a platform, catch up, turn round. Release vs now, 17 Dec timetable 09:00 to 09:15: dots 7,871 -> 81 train-seconds, trains turning into dots 168 -> 0, held 2,970 -> 6,852, overlaps and jumps 0.

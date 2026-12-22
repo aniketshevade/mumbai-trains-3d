@@ -6,10 +6,11 @@ const read = (path) => fs.readFileSync(`${__dirname}/../${path}`, 'utf8');
 const data = (name) => JSON.parse(read(`data/${name}.json`));
 
 // Expose private geometry helpers in an isolated copy, without starting a map or fetching live feeds.
+const Thursday = class extends Date { constructor(...a) { super(...(a.length ? a : [Thursday.now()])); } static now() { return Date.parse('2026-12-17T04:00Z'); } };
 function load(name, helpers) {
   const MTL = { layers: [], asset: (p) => p };
   const src = read(name + '.js').replace('  boot();', '').replace(/\}\)\(\);\s*$/, `Object.assign(window.MTL, { ${helpers} }); })();`);
-  vm.runInNewContext(src, { document: {}, matchMedia: () => ({ matches: false }), window: { MTL }, location: { search: '' }, URLSearchParams, fetch: () => new Promise(() => {}) });
+  vm.runInNewContext(src, { document: {}, matchMedia: () => ({ matches: false }), window: { MTL }, location: { search: '' }, URLSearchParams, Date: Thursday, fetch: () => new Promise(() => {}) });
   return MTL;
 }
 
@@ -30,29 +31,83 @@ for (const [, encoded, gaps] of data('bus').lines) {
 const stopKm = (t) => bus.locateSched([0, [0, 1], [0, 100]], t).km;
 assert.ok(stopKm(1) < 0.01 && stopKm(99) > 0.99 && stopKm(100) === 1);
 
-// Deliberately offset the two footprints by half the old 20 m sample spacing.
-const rail = load('app', `separate, headAtPlatformEnd, locate, setup() {
-  net = { shapes: [{ c: [[73, 19], [73 + 2000 / KX, 19]], d: [0, 2] }] };
+// Trains on a made-up 6 km line. Trip 0 stands still at 1 km, 1 and 3 follow it, 2 runs the other way.
+const rail = load('app', `separate, runningTrains, headAtPlatformEnd, locate, KX, setup(trains, shapes) {
+  net = { shapes, services: ['D'], calendar: { D: { days: [1, 1, 1, 1, 1, 1, 1] } }, exceptions: [], stations: [], headsigns: [] };
   lineById = { WR: { mode: 'rail' } };
-  trips = [0, 1, 2].map(i => ['WR', 0, '', '', i, 0, 0]);
-  tripStart = [0, 1, 2];
-  tpls = [[0, 2], [0, 2], [2, 0]].map(km => [[], [0, 120], km, 0]);
-  return tpls[0];
-}`);
-const tpl = rail.setup();
-const vehicle = (ti, km) => ({ key: String(ti), ti, off: 0, loc: { km, phase: 'run', i: 1 } });
+  visible.clear(); visible.add('WR');
+  trips = trains.map(([start], i) => ['WR', 0, String(i), 0, i, start, 0]);
+  tpls = trains.map(([, rel, km, shape]) => [km.map(() => 0), rel, km, shape]);
+  tripStart = trips.map((t) => t[5]); tripEnd = trips.map((t, i) => t[5] + tpls[i][1].at(-1));
+  nextRake = trips.map(() => -1); prevRake = trips.map(() => -1);
+  sim = new Map(); simTime = -Infinity;
+}, clash(list) {                                             // its own test, not the mover's: points every 6 m along each train
+  const cells = new Map();
+  for (const r of list) {
+    if (r.loc.marker) continue;
+    const tr = trips[r.ti], sh = net.shapes[tpls[tr[4]][3]], z = ELEV[tr[0]] || 0;
+    let p = null;
+    for (let m = lenOf(tr) * 1000; m >= 0; m -= 6) {
+      const q = shapePoint(sh, r.loc.km - m / 1000).map((v, i) => v * (i ? KY : KX));
+      if (p) {
+        const yaw = Math.atan2(q[1] - p[1], q[0] - p[0]), cx = Math.floor(q[0] / 8), cy = Math.floor(q[1] / 8);
+        for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) for (const o of cells.get((cx + i) * 1e6 + cy + j) || []) {
+          if (o.key !== r.key && o.z === z && Math.hypot(o.x - q[0], o.y - q[1]) < 2 && Math.cos(2 * (o.yaw - yaw)) > 0.8
+            && (lineById[tr[0]].mode !== 'metro' || Math.cos(o.yaw - yaw) > 0)) return o.key + ' and ' + r.key;   // Line 3's tunnels lie one above the other
+        }
+        const k = cx * 1e6 + cy, c = cells.get(k) || cells.set(k, []).get(k);
+        c.push({ key: r.key, x: q[0], y: q[1], yaw, z });
+      }
+      p = q;
+    }
+  }
+  return '';
+}, boot2(n, t, ld) {
+  net = n; tpls = t.tpl; trips = t.trips; svcCache = {};
+  net.shapes.forEach((sh) => { sh.c = decodeP(sh.e, 1e6); sh.d = decodeKm(sh.k, sh.c); });
+  return mergeLongDistance(ld).then(() => {
+    net.lines.forEach((l) => { lineById[l.id] = l; visible.add(l.id); });
+    tripStart = trips.map((tr) => tr[5]); tripEnd = trips.map((tr) => tr[5] + tpls[tr[4]][1].at(-1));
+    linkTurnarounds(); sim = new Map(); simTime = -Infinity;
+  });
+}, state: () => ({ trips, tpls, net })`);
+const east = { c: [[73, 19], [73 + 6000 / rail.KX, 19]], d: [0, 6] }, west = { c: [...east.c].reverse(), d: [0, 6] };
+const play = (from, to, each) => {
+  let last = new Map(), list;
+  for (let t = from; t <= to; t++) {
+    list = rail.separate(rail.runningTrains(t), t);
+    assert.equal(rail.clash(list), '', `trains touch at ${t}`);
+    for (const r of list) {
+      const before = last.get(r.key);
+      if (before && !before.loc.marker) {
+        assert.ok(!r.loc.marker, 'a train on the map stays on it');
+        const d = r.loc.km - before.loc.km;
+        assert.ok(d > -1e-9 && d < 0.04, `train ${r.key} moves ${d} km in a second`);
+      }
+    }
+    last = new Map(list.map((r) => [r.key, r]));
+    each?.(last, t);
+  }
+  return last;
+};
+rail.setup([[30000, [0, 120], [0, 2], 0]], [east]);
+const tpl = [[], [0, 120], [0, 2], 0];
 const depart = (t) => rail.headAtPlatformEnd(['WR'], tpl, rail.locate(tpl, t)).km;
-assert.ok(depart(1) > depart(0) && depart(120) === 2);
-const following = rail.separate([vehicle(0, 1), vehicle(1, 0.99)], 100);
-assert.equal(following.length, 2);
-assert.ok(following[1].loc.km <= 1 - 0.246);
-const release = rail.separate([vehicle(1, 1.01)], 101)[0];
-assert.ok(release.loc.km > following[1].loc.km && release.loc.km - following[1].loc.km <= 0.00101);
-const opposing = rail.separate([vehicle(0, 1), vehicle(2, 0.91)]);
-assert.equal(opposing.length, 2);
-assert.ok(opposing[1].loc.km > 1);
-const blocked = rail.separate([vehicle(0, 0.26), vehicle(1, 0.25)]);
-assert.ok(blocked[1].loc.marker, 'a blocked departure keeps a timetable marker');
+assert.ok(depart(1) > depart(0) && Math.abs(depart(120) - 2.123) < 1e-9);
+
+// a train catches one that stands in its way: it waits behind, whole, then makes up the time without a jump
+rail.setup([[30000, [0, 100, 700, 900], [0.2, 2, 2.001, 5], 0], [30120, [0, 400, 900], [0.2, 5, 5.001], 0]], [east]);
+let waited = false;
+play(30000, 30950, (now) => { waited ||= now.get('1:0')?.loc.held; });
+assert.ok(waited, 'the second train is held behind the first');
+
+// single line: the train that comes second waits outside until the first is through
+const both = [{ ...east, x: [[2, 4, 1]] }, { ...west, x: [[2, 4, -1]] }];
+rail.setup([[30000, [0, 360], [0.2, 3.5], 0], [30000, [0, 400], [0.2, 5.8], 1]], [{ ...both[0] }, both[1]]);
+play(30000, 30300, (now, t) => {
+  const inside = [...now.values()].filter((r) => r.loc.km > 2 && r.loc.km - 0.246 < 4);
+  assert.ok(inside.length < 2, `two trains on the single line at ${t}`);
+});
 
 const network = data('network');
 for (const [, , kms, index] of data('trips').tpl) {
@@ -60,6 +115,24 @@ for (const [, , kms, index] of data('trips').tpl) {
   assert.equal(network.shapes[index].t, 1, 'active train must have an OSM route');
   assert.ok(kms.every((km, i) => !i || km >= kms[i - 1]), 'stop order along the track');
 }
+
+// The real morning peak, second by second: trains neither touch, jump nor turn into dots, and mostly keep time.
+const real = async () => {
+  await rail.boot2(network, data('trips'), data('longdist'));
+  const { trips, tpls, net } = rail.state();
+  let marker = 0, seen = 0, from = 9 * 3600;
+  const now = play(from, from + 240, (list) => list.forEach((r) => { seen++; marker += r.loc.marker ? 1 : 0; }));
+  assert.ok(marker / seen < 0.002, `${marker} of ${seen} train-seconds are markers`);
+  const due = new Map(rail.runningTrains(from + 240).map((r) => [r.key, r.loc.km]));
+  const late = [...now.values()].filter((r) => due.get(r.key) - r.loc.km > 0.5).length;
+  assert.ok(late < 0.1 * now.size, `${late} of ${now.size} trains are over 500 m behind`);
+  // Central trains leave CSMT from its several platforms, not one
+  const csmt = net.stations.findIndex((s) => s.name.startsWith('Chhatrapati Shivaji Maharaj Terminus') && s.lines.includes('CR'));
+  const berths = new Set(trips.filter((t) => t[0] === 'CR' && tpls[t[4]][0][0] === csmt)
+    .map((t) => { const s = net.shapes[tpls[t[4]][3]]; return s.c[0].map((v) => v.toFixed(5)).join(); }));
+  assert.ok(berths.size >= 4, `${berths.size} platforms in use at CSMT`);
+  return `${seen} train positions at the morning peak (${marker} markers, ${late} of ${now.size} late)`;
+};
 
 const bridge = load('bridges', 'build, decode');
 const spans = data('bridges');
@@ -135,4 +208,4 @@ for (const [start, end] of [
   assert.ok(air.at(plane, 22).est);
   assert.equal(air.at(plane, 65).lon, end[0], 'no extrapolation beyond the last taxi report');
 }
-console.log(`Passed route checks, ${probes} bridge samples, ${air.DIRS.length} simulated arrivals and two taxiway bends.`);
+real().then((peak) => console.log(`Passed route checks, ${peak}, ${probes} bridge samples, ${air.DIRS.length} simulated arrivals and two taxiway bends.`));

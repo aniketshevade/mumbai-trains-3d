@@ -13,7 +13,7 @@ Outputs
 
 Standard library only. Run: python3 scripts/build.py
 """
-import csv, gzip, heapq, json, math, os, collections
+import csv, gzip, heapq, itertools, json, math, os, collections
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAW = os.path.join(ROOT, 'raw', 'trackside')
@@ -157,6 +157,73 @@ def track_label(name):
     return owner, lane
 
 
+TRACK_GAP, SHIFT_MAX = 4.0, 1.0         # metres between track centres that two passing trains need; furthest a track is moved
+
+
+def spread(tracks):
+    """OSM draws many neighbouring tracks less than a train's width (3.66 m) apart, so passing trains would run through
+    each other. Move such tracks apart, half each and at most SHIFT_MAX metres, fading out towards the switches that
+    join them. tracks: [[(lon, lat), ...]]. Returns {node: (lon, lat)} of the nodes moved."""
+    edges = list({tuple(sorted(e)) for t in tracks for e in zip(t, t[1:]) if e[0] != e[1]})
+    xy_ = {n: xy(*n) for e in edges for n in e}
+    adj, grid, C = collections.defaultdict(set), collections.defaultdict(list), 30.0
+    for i, (a, b) in enumerate(edges):
+        adj[a].add(b); adj[b].add(a)
+        n = max(1, int(math.dist(xy_[a], xy_[b]) // 20))
+        for k in {(int((xy_[a][0] + (xy_[b][0] - xy_[a][0]) * t / n) // C), int((xy_[a][1] + (xy_[b][1] - xy_[a][1]) * t / n) // C)) for t in range(n + 1)}:
+            grid[k].append(i)
+
+    def reach(n):                                            # nodes within 120 m along the tracks
+        d, todo = {n: 0.0}, [n]
+        while todo:
+            a = todo.pop()
+            for c in adj[a]:
+                z = d[a] + math.dist(xy_[a], xy_[c])
+                if z < min(120, d.get(c, 1e9)):
+                    d[c] = z; todo.append(c)
+        return d.keys()
+
+    near, pairs = {}, []                                     # (node, edge of another track beside it)
+    for n in adj:
+        cx, cy = int(xy_[n][0] // C), int(xy_[n][1] // C)
+        for i in {i for gx in (-1, 0, 1) for gy in (-1, 0, 1) for i in grid[cx + gx, cy + gy]}:
+            u, v = edges[i]
+            if n in (u, v) or not 0 <= seg_proj(*xy_[n], *xy_[u], *xy_[v])[1] < TRACK_GAP:
+                continue
+            L, w = math.dist(xy_[u], xy_[v]), next(iter(adj[n]))
+            M = math.dist(xy_[n], xy_[w])
+            if not L or not M or abs((xy_[v][0] - xy_[u][0]) * (xy_[w][0] - xy_[n][0]) + (xy_[v][1] - xy_[u][1]) * (xy_[w][1] - xy_[n][1])) < 0.95 * L * M:
+                continue
+            for k in (n, u, v):
+                if k not in near:
+                    near[k] = reach(k)
+            if not (near[n] & near[u] or near[n] & near[v]):
+                pairs.append((n, u, v))
+    off = {n: (0.0, 0.0) for n in adj}
+    at = lambda n: (xy_[n][0] + off[n][0], xy_[n][1] + off[n][1])
+    for _ in range(40):
+        push = collections.defaultdict(list)
+        for n, u, v in pairs:
+            p, a, b = at(n), at(u), at(v)
+            t, d = seg_proj(*p, *a, *b)
+            if d >= TRACK_GAP or d < 0.3:
+                continue
+            m = (TRACK_GAP - d) / 2 / d
+            dx, dy = (p[0] - a[0] - t * (b[0] - a[0])) * m, (p[1] - a[1] - t * (b[1] - a[1])) * m
+            push[n].append((dx, dy)); push[u].append((-dx * (1 - t), -dy * (1 - t))); push[v].append((-dx * t, -dy * t))
+        for n, ps in push.items():
+            x, y = off[n][0] + sum(p[0] for p in ps) / len(ps), off[n][1] + sum(p[1] for p in ps) / len(ps)
+            s = min(1.0, SHIFT_MAX / (math.hypot(x, y) or 1))
+            off[n] = (x * s, y * s)
+        new = {}
+        for n, (x, y) in off.items():                        # keep each track smooth
+            w = [(1 / max(5.0, math.dist(xy_[n], xy_[c])), off[c]) for c in adj[n]]
+            s = sum(q for q, _ in w)
+            new[n] = (0.8 * x + 0.2 * sum(q * o[0] for q, o in w) / s, 0.8 * y + 0.2 * sum(q * o[1] for q, o in w) / s)
+        off = new
+    return {n: (round(at(n)[0] / KX, 7), round(at(n)[1] / KY, 7)) for n, o in off.items() if math.hypot(*o) > 0.02}
+
+
 class RailGraph:
     """OSM railway=rail ways as a graph, for putting each train pattern on real tracks."""
     CELL = 60.0
@@ -165,7 +232,21 @@ class RailGraph:
         data = json.load(gzip.open(path))
         self.xy, self.edges, self.adj = {}, [], collections.defaultdict(list)
         self.grid = collections.defaultdict(list)
-        self.pf_cache = {}
+        self.pf_cache, self.memo, self.along, self.onto = {}, {}, {}, {}
+        # OSM draws a few centimetre-long kinks, which would read as a reversal and close the line: make each one point
+        same = {}
+        def one(k):
+            while k in same:
+                k = same[k]
+            return k
+        for w in data['elements']:
+            ks = [(round(p['lon'], 7), round(p['lat'], 7)) for p in w.get('geometry') or ()]
+            for a, b in zip(ks, ks[1:]):
+                a, b = one(a), one(b)
+                if a != b and math.dist(xy(*a), xy(*b)) < 0.6:
+                    same[b] = a
+        line = lambda w: [one((round(p['lon'], 7), round(p['lat'], 7))) for p in w.get('geometry') or ()]
+        self.moved = moved = spread([line(w) for w in data['elements'] if 'service' not in w.get('tags', {})])
         self.ways = []                                      # [(service tag or None, [(lon, lat), ...])] for data/rails.json
         for w in data['elements']:
             g = w.get('geometry')
@@ -175,12 +256,12 @@ class RailGraph:
             svc = tags.get('service')
             pdir = tags.get('railway:preferred_direction')
             dirv = 1 if pdir == 'forward' else -1 if pdir == 'backward' else 0   # one-way track (OSM), else 0
-            mult = 1.0 if not svc else 1.6 if svc == 'crossover' else 8.0
+            mult = 1.0 if not svc else CROSSOVER if svc == 'crossover' else 8.0
             if tags.get('usage') in ('industrial', 'freight') or 'Freight Corridor' in tags.get('name', ''):
                 mult = max(mult, 8.0)
             keys = []
-            for p in g:
-                k = (round(p['lon'], 7), round(p['lat'], 7))
+            for k in line(w):
+                k = moved.get(k, k)
                 self.xy[k] = xy(*k)
                 keys.append(k)
             self.ways.append((svc, keys))
@@ -195,6 +276,56 @@ class RailGraph:
                     for cy in range(int(min(ay, by) // self.CELL), int(max(ay, by) // self.CELL) + 1):
                         self.grid[(cx, cy)].append(e)
 
+    def split(self, e, x, y):
+        """Node on edge e at (x, y) metres: the edge becomes two. Used to start and end trains at a platform's middle."""
+        a, b, _, *rest = self.edges[e]
+        n = (round(x / KX, 7), round(y / KY, 7))
+        if n in self.xy:
+            return n
+        self.xy[n] = xy(*n)
+        self.onto.clear()
+        ends = []
+        for u, v in ((a, n), (n, b)):
+            i = len(self.edges)
+            self.edges.append((u, v, math.dist(self.xy[u], self.xy[v]), *rest))
+            ends.append(i)
+        for u in (a, b):
+            self.adj[u].remove(e)
+        for i in ends:
+            for u in self.edges[i][:2]:
+                self.adj[u].append(i)
+            for c in self.cells(i):
+                self.grid[c].append(i)
+        for c in self.cells(e):
+            self.grid[c].remove(e)
+        return n
+
+    def cells(self, e):
+        (ax, ay), (bx, by) = self.xy[self.edges[e][0]], self.xy[self.edges[e][1]]
+        return [(cx, cy) for cx in range(int(min(ax, bx) // self.CELL), int(max(ax, bx) // self.CELL) + 1)
+                for cy in range(int(min(ay, by) // self.CELL), int(max(ay, by) // self.CELL) + 1)]
+
+    def onward(self, prev, node, metres):
+        """Nodes straight on from prev -> node for up to `metres`: the rest of a platform track beyond a berth."""
+        out = []
+        while metres > 0:
+            best, bc = None, 0.9
+            for e in self.adj[node]:
+                v = self.edges[e][1] if self.edges[e][0] == node else self.edges[e][0]
+                if v == prev or v in out:
+                    continue
+                ax, ay = self.xy[node][0] - self.xy[prev][0], self.xy[node][1] - self.xy[prev][1]
+                bx, by = self.xy[v][0] - self.xy[node][0], self.xy[v][1] - self.xy[node][1]
+                c = (ax * bx + ay * by) / (math.hypot(ax, ay) * math.hypot(bx, by) or 1)
+                if c > bc:
+                    best, bc = v, c
+            if best is None:
+                break
+            metres -= math.dist(self.xy[node], self.xy[best])
+            prev, node = node, best
+            out.append(node)
+        return out
+
     def near_rail(self, x, y, r):
         cx, cy = int(x // self.CELL), int(y // self.CELL)
         for gx in (cx - 1, cx, cx + 1):
@@ -205,6 +336,18 @@ class RailGraph:
                         return True
         return False
 
+    def moves(self, p, u):
+        """[(next node, edge, cost factor against a one-way track)] for a train that came to u from p."""
+        got = self.onto.get((p, u))
+        if got is None:
+            got = self.onto[(p, u)] = []
+            for e in self.adj[u]:
+                a, b, dv = self.edges[e][0], self.edges[e][1], self.edges[e][7]
+                v = b if a == u else a
+                if self.turn_ok(p, u, v):
+                    got.append((v, e, DIRW if dv and (dv == 1) != (u == a) else 1.0))
+        return got
+
     def turn_ok(self, p, u, v, min_cos=0.5):
         """False where p -> u -> v turns more than 60 degrees: a reversal, which a train cannot make at a switch."""
         if p is None:
@@ -214,11 +357,56 @@ class RailGraph:
         la, lb = math.hypot(ax, ay), math.hypot(bx, by)
         return la < 0.05 or lb < 0.05 or (ax * bx + ay * by) / (la * lb) >= min_cos
 
-    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None, plat=None, stops_xy=(), want=(), start=None, wide=False, reach=80):
+    def route(self, pts, corridor=40.0, line=None, fast=False, used=None, group=None, plat=None, stops_xy=(), want=(), start=None, wide=False, reach=80,
+              srcs=None, dsts=None, memo=None):
         if line:
             corridor = 220.0 if wide else 90.0               # wide enough to see every track of a 10-track approach
         """Path over real tracks that follows a shape [(lon, lat, km)], preferring tracks on the left of the
-        corridor centre (Indian Railways run on the left). Returns [(lon, lat, km)] or None."""
+        corridor centre (Indian Railways run on the left). Returns [(lon, lat, km)] or None.
+        srcs, dsts: {node: extra cost} to start from / end at, instead of the track nearest the shape's ends.
+        memo: key under which the track costs are kept for a later search along the same shape."""
+        self.why = None
+        if (memo, wide) not in self.memo:
+            self.memo[memo, wide] = self.track_costs(pts, corridor, line, fast, plat, stops_xy, want)
+        cost, nodes = self.memo[memo, wide]
+        if memo is None:
+            self.memo.clear() if len(self.memo) == 1 else self.memo.pop((None, wide))
+        if not cost:
+            self.why = 'no track near the shape'
+            return None
+        return self.search(pts, cost, nodes, used, group, start, wide, reach, srcs, dsts)
+
+    def track_costs(self, pts, corridor, line, fast, plat, stops_xy, want):
+        """({edge: cost}, nodes) of the tracks along a shape, before what other trains use."""
+        key = (tuple(pts), corridor, line, fast)
+        if key not in self.along:
+            self.along[key] = self.base_costs(pts, corridor, line, fast)
+        base, nodes = self.along[key]
+        cost = {e: a + b for e, (a, b) in base.items()}
+        if plat is None:
+            return cost, nodes
+        r = int(600 // self.CELL)                           # grid cells within ~600 m of a stop
+        near = {(int(sx // self.CELL) + i, int(sy // self.CELL) + j) for sx, sy in stops_xy for i in range(-r, r + 1) for j in range(-r, r + 1)}
+        for e in {e for c in near for e in self.grid.get(c, ()) if e in base}:
+            a, b = self.edges[e][0], self.edges[e][1]
+            mx = (self.xy[a][0] + self.xy[b][0]) / 2; my = (self.xy[a][1] + self.xy[b][1]) / 2
+            if (int(mx // self.CELL), int(my // self.CELL)) not in near:
+                continue
+            # at a station the train stops at: a track with a platform face beside it, not the through lines
+            if e not in self.pf_cache:
+                self.pf_cache[e] = (plat.nearest(mx, my, plat.BESIDE)[0], plat.track_nums(mx, my))
+            pd, have = self.pf_cache[e]
+            mult = 0.6 if pd <= plat.FACE else 2.2 if pd <= plat.BESIDE else 1.0
+            # the timetable's platform number (m-Indicator) for the stop this platform belongs to
+            if pd <= plat.FACE and want:
+                wx, wy, nums = min(want, key=lambda w: (w[0] - mx) ** 2 + (w[1] - my) ** 2)
+                if nums and (wx - mx) ** 2 + (wy - my) ** 2 < 450 ** 2:
+                    mult *= PFG if nums & have else PFB
+            cost[e] = base[e][0] * mult + base[e][1]
+        return cost, nodes
+
+    def base_costs(self, pts, corridor, line, fast):
+        """({edge: (cost a platform scales, fixed cost)}, nodes) of the tracks along a shape."""
         sxy = [xy(lon, lat) for lon, lat, _ in pts]
         cand = {}
         for i in range(len(sxy) - 1):
@@ -232,10 +420,6 @@ class RailGraph:
                         if d <= corridor and (e not in cand or d < cand[e][0]):
                             side = (bx - ax) * (my - ay) - (by - ay) * (mx - ax)
                             cand[e] = (d, d if side >= 0 else -d, i)
-        self.why = None
-        if not cand:
-            self.why = 'no track near the shape'
-            return None
         # local corridor centre per shape segment: median lateral offset of nearby main tracks
         # left/right is judged from the centre of the train's OWN line's tracks (not the whole bundle), so that e.g.
         # Harbour trains keep left on the Harbour pair even where Central tracks lie alongside
@@ -252,11 +436,6 @@ class RailGraph:
             v = sorted(set(round(x, 1) for x in near_own[i])) if len(near_own.get(i, ())) >= 2 else sorted(near_any.get(i, [0.0]))
             centre[i] = (v[0] + v[-1]) / 2 if v else 0.0
         cost = {}
-        stop_cells = set()
-        for sx, sy in stops_xy:                             # grid cells within ~600 m of a stop
-            r = int(600 // self.CELL)
-            cx, cy = int(sx // self.CELL), int(sy // self.CELL)
-            stop_cells.update((cx + i, cy + j) for i in range(-r, r + 1) for j in range(-r, r + 1))
         for e, (d, sd, i) in cand.items():
             L, mult, owner, lane = self.edges[e][2], self.edges[e][3], self.edges[e][5], self.edges[e][6]
             if line:
@@ -267,24 +446,15 @@ class RailGraph:
                     mult *= 1.8
                 elif lane:
                     mult *= 0.9 if lane == ('fast' if fast else 'slow') else 1.6
-            rel = sd - centre.get(i, 0.0)
-            # at a station the train stops at: a track with a platform face beside it, not the through lines
-            if plat is not None and stop_cells:
-                a, b = self.edges[e][0], self.edges[e][1]
-                mx = (self.xy[a][0] + self.xy[b][0]) / 2; my = (self.xy[a][1] + self.xy[b][1]) / 2
-                if (int(mx // self.CELL), int(my // self.CELL)) in stop_cells:
-                    if e not in self.pf_cache:
-                        self.pf_cache[e] = plat.nearest(mx, my, plat.BESIDE)
-                    pd, pid = self.pf_cache[e]
-                    mult *= 0.6 if pd <= plat.FACE else 2.2 if pd <= plat.BESIDE else 1.0
-                    # the timetable's platform number (m-Indicator) for the stop this platform belongs to
-                    if PFW and pd <= plat.FACE and pid is not None and want:
-                        wx, wy, nums = min(want, key=lambda w: (w[0] - mx) ** 2 + (w[1] - my) ** 2)
-                        if nums and (wx - mx) ** 2 + (wy - my) ** 2 < 450 ** 2:
-                            mult *= PFG if nums & plat.nums(pid) else PFB
-            cost[e] = L * mult * (1.0 + (0.8 if rel < -0.8 else 0.0)) + L * 0.004 * d
+            # a track whose direction is known needs no guess: on four tracks slow and fast pairs alternate
+            rel = 0.0 if self.edges[e][7] else sd - centre.get(i, 0.0)
+            cost[e] = (L * mult * (1.0 + (0.8 if rel < -0.8 else 0.0)), L * 0.004 * d)
 
-        nodes = {n for e in cand for n in self.edges[e][:2]}
+        return cost, {n for e in cand for n in self.edges[e][:2]}
+
+    def search(self, pts, cost, nodes, used, group, start, wide, reach, srcs, dsts):
+        """Cheapest path over the costed tracks; tracks other trains use the other way (used) cost far more."""
+        sxy = [xy(pts[0][0], pts[0][1]), xy(pts[-1][0], pts[-1][1])]
 
         def pick(x0, y0):
             best, bd = None, 1e18
@@ -294,38 +464,40 @@ class RailGraph:
                     best, bd = n, d
             return best if bd < max(120, reach) else None
 
-        a, b = (start if start in nodes else pick(*sxy[0])), pick(*sxy[-1])
+        if any(want and not nodes & want.keys() for want in (srcs, dsts)):
+            self.why = 'no track to the platform'
+            return None
+        srcs, dsts = ({n: c for n, c in (want or {}).items() if n in nodes} for want in (srcs, dsts))
+        a, b = start if start in nodes else srcs or pick(*sxy[0]), dsts or pick(*sxy[-1])
         # a wide retry may end on any track near the end point: the nearest node can be on a parallel line
-        ends = {n for n in nodes if math.dist(self.xy[n], sxy[-1]) < reach} if (start is not None or wide) else {b}
+        ends = dsts or ({n for n in nodes if math.dist(self.xy[n], sxy[-1]) < reach} if (start is not None or wide) else {b})
         if a is None or b is None:
             self.why = 'no track at an end'
             return None
-        srcs = {a} | ({n for n in nodes if math.dist(self.xy[n], sxy[0]) < reach} if (wide and start is None) else set())
+        srcs = srcs or dict.fromkeys({a} | ({n for n in nodes if math.dist(self.xy[n], sxy[0]) < reach} if (wide and start is None) else set()), 0.0)
+        ends = dsts or dict.fromkeys(ends, 0.0)
         # search over (node, the node it came from): a train cannot turn back at a switch (the V a plain node search
         # draws when it runs past a crossover and reverses onto the other track)
-        dist, prev = {(n, None): 0.0 for n in srcs}, {}
-        pq = [(0.0, n, None) for n in srcs]
-        goal = None
+        dist, prev = {(n, None): c for n, c in srcs.items()}, {}
+        pq = [(c, n, None) for n, c in srcs.items()]
+        heapq.heapify(pq)
+        goal, best = None, 1e18
         while pq:
             d, u, pu = heapq.heappop(pq)
-            if u in ends:
-                b, goal = u, (u, pu)
+            if d >= best:
                 break
             if d > dist[(u, pu)]:
                 continue
-            for e in self.adj[u]:
+            if u in ends and pu is not None and d + ends[u] < best:
+                goal, best = (u, pu), d + ends[u]
+            for v, e, against in self.moves(pu, u):
                 if e not in cost:
                     continue
-                v = self.edges[e][1] if self.edges[e][0] == u else self.edges[e][0]
-                if not self.turn_ok(pu, u, v):
-                    continue
-                w = cost[e]
-                dv = self.edges[e][7]
-                if DIRW and dv and (dv == 1) != (u == self.edges[e][0]):
-                    w *= DIRW                               # against a one-way track's direction (OSM)
+                w = cost[e] * against
                 if used is not None:
-                    if (v, u) in used:
-                        w *= 10.0                           # a track already used the other way: head-on, avoid
+                    if (v, u) in used:                      # a track already used the other way: head-on, avoid;
+                        same = sum(used[(u, v)].values()) if (u, v) in used else 0   # the direction with fewer trains moves
+                        w *= HEAD_ON if sum(used[(v, u)].values()) >= same else HEAD_ON_MAJOR
                     elif (u, v) in used and group not in used[(u, v)]:
                         w *= 1.4                            # another service's track, same way: allowed, not preferred
                 nd = d + w
@@ -335,6 +507,7 @@ class RailGraph:
         if goal is None:
             self.why = 'no connected path'
             return None
+        self.last_cost = best
         st, path = goal, [goal[0]]
         while st in prev:
             st = prev[st]
@@ -414,6 +587,69 @@ class Platforms:
     def nums(self, pid):
         return set(self.polys[pid]['ref'].split(' · ')) - {''}
 
+    def track_nums(self, x, y):
+        """Platform number of the track at (x, y), as a set: every number of the island beside it if OSM leaves it open.
+        A track with an edge on both sides ('1 · 2' and '2 · 3') is platform 2. Where two tracks lie between islands
+        '4 · 5' and '6 · 7', the one beside '4 · 5' is platform 5."""
+        near, other = {}, 99.0                              # distance to platforms with numbers, and to the nearest without
+        cx, cy = int(x // self.CELL), int(y // self.CELL)
+        for gx in range(cx - 1, cx + 2):
+            for gy in range(cy - 1, cy + 2):
+                for si in self.grid.get((gx, gy), ()):
+                    a, b, p = self.segs[si]
+                    d = seg_proj(x, y, *a, *b)[1]
+                    if self.nums(p) and d < near.get(p, 14.0):
+                        near[p] = d
+                    elif not self.nums(p):
+                        other = min(other, d)
+        if not near or min(near.values()) > self.FACE or other < min(near.values()) - 1:
+            return set()
+        first = min(near, key=near.get)
+        nums = self.nums(first)
+        rank = lambda n: int(''.join(ch for ch in n if ch.isdigit()))
+        for p in sorted(near, key=near.get):
+            both = nums & self.nums(p)
+            if p != first and both and near[p] < near[first] + 2 and both != nums:
+                return both
+            if p != first and not both and len(nums) > 1:
+                if rank(min(self.nums(p), key=rank)) > rank(max(nums, key=rank)):
+                    return {max(nums, key=rank)}
+                if rank(max(self.nums(p), key=rank)) < rank(min(nums, key=rank)):
+                    return {min(nums, key=rank)}
+        return nums
+
+    def berths(self, graph, x, y, reach=420.0):
+        """{node: platform numbers} for every track beside a platform near (x, y): the point level with its middle."""
+        out = {}
+        for p in self.polys:
+            px, py = zip(*p['xy'])
+            i, j = max(((i, j) for i in range(len(px)) for j in range(i)), key=lambda q: math.dist(p['xy'][q[0]], p['xy'][q[1]]))
+            mx, my = (px[i] + px[j]) / 2, (py[i] + py[j]) / 2
+            if math.dist((mx, my), (x, y)) > reach:
+                continue
+            cx, cy = int(mx // graph.CELL), int(my // graph.CELL)
+            for e in {e for gx in (-1, 0, 1) for gy in (-1, 0, 1) for e in graph.grid.get((cx + gx, cy + gy), ())}:
+                (ax, ay), (bx, by) = graph.xy[graph.edges[e][0]], graph.xy[graph.edges[e][1]]
+                t, d = seg_proj(mx, my, ax, ay, bx, by)
+                fx, fy = ax + t * (bx - ax), ay + t * (by - ay)
+                if d > 30 or self.nearest(fx, fy, self.FACE)[1] is None:
+                    continue
+                if any(math.dist(graph.xy[n], (fx, fy)) < 260 and self.track_of(graph, n, fx, fy) for n in out):
+                    continue                                # the same track, from the platform on its other side
+                n = graph.split(e, fx, fy) if 0 < t < 1 else graph.edges[e][t == 1]
+                out[n] = self.track_nums(fx, fy)
+        return out
+
+    @staticmethod
+    def track_of(graph, n, x, y):
+        """Is (x, y) on the track through node n (within 260 m)?"""
+        for e in graph.adj[n]:
+            v = graph.edges[e][1] if graph.edges[e][0] == n else graph.edges[e][0]
+            run = [n, v] + graph.onward(n, v, 260)
+            if any(seg_proj(x, y, *graph.xy[a], *graph.xy[b])[1] < 0.5 for a, b in zip(run, run[1:])):
+                return True
+        return False
+
     def nearest(self, x, y, reach):
         """(metres, platform id) of the platform edge nearest (x, y) within reach, else (inf, None)."""
         best, pid = float('inf'), None
@@ -490,7 +726,7 @@ def calendar_row(c):
 class Out:
     def __init__(self):
         self.lines, self.stations, self.st_index = [], [], {}
-        self.shapes, self.shape_line = [], []
+        self.shapes, self.shape_line, self.tracks = [], [], []
         self.tpls, self.tpl_index, self.trips = [], {}, []
         self.services, self.calendar, self.exceptions = [], {}, []
         self.headsigns, self.hs_index = [], {}
@@ -509,8 +745,10 @@ class Out:
         p = [(*xy(lon, lat), (lon, lat, km)) for lon, lat, km in src]
         s = simplify(p, 0.3 if on_track else 2.5)          # on track: within 0.3 m, so rakes sit on their rails in curves
         self.shapes.append({'e': encode([(q[2][0], q[2][1]) for q in s]),
-                            'd': [round(q[2][2], 4) for q in s], 't': 1 if on_track else 0})
+                            'k': encode_km([q[2][:2] for q in s], [q[2][2] for q in s]), 't': 1 if on_track else 0})
         self.shape_line.append(line)
+        if on_track:
+            self.tracks.append((len(self.shapes) - 1, src))
         return len(self.shapes) - 1, [(q[0], q[1], q[2][2]) for q in s]
 
     def service(self, sid):
@@ -570,6 +808,162 @@ def mi_platforms(rows):
     return {k: v.most_common(1)[0][0] for k, v in votes.items()}, car15
 
 
+def calendar_days():
+    """{service id: set of weekdays}."""
+    return {c['service_id']: {i for i, d in enumerate(DAYS) if c[d] == '1'} for c in rd(RAW, 'calendar.txt')}
+
+
+def assign_berths(trips, routes, berths, find, days):
+    """Give every trip a platform track to start from and to end at, so that no two trains stand on one at a time.
+
+    An arrival is paired with the next departure of the same line and kind of rake (it waits, then goes back). Each stay
+    takes the free berth that costs least to reach; the platform the timetable names, if any, costs least."""
+    SHUNT = 40000                                           # metres of extra cost worth avoiding by a shunt
+    CLEAR, TURN, LONE = 45, (150, 1800), (120, 45)          # seconds: before and after a stay; turnaround; an unpaired train
+    n_pat, reach = collections.Counter(t['pat'] for t in trips), {}
+
+    def cost(t, side):
+        """{berth: metres of extra cost} at one end of a trip, tried once per station, line, speed, platform number and
+        side the train comes from or leaves to."""
+        key = (t['ends'][side], t['pat'][1][-2 if side else 1], side, t['line'], t['fast'], t['pf'][-side])
+        if key not in reach:
+            pat = max((p for p in n_pat if p[0] == t['shape_id'] and p[2] == t['pf']), key=n_pat.get)
+            got = {}
+            for b, extra in find.ends(t['line'], t['ends'][side], t['pf'][-side]).items():
+                hit = find(pat[:3] + ((b, None) if side == 0 else (None, b)), strict=True)
+                if hit:
+                    got[b] = hit[3] + extra
+            low = min(got.values(), default=0)
+            reach[key] = {b: c - low for b, c in got.items()}
+        return reach[key]
+
+    busy = collections.defaultdict(list)                    # berth -> [(from, to, weekdays)]
+    where = {b: c for c, bs in berths.items() for b in bs}
+    for t in trips:                                         # trains that call there on their way
+        for b in {n for e in routes[t['pat']][0] for n in e if n in where}:
+            if where[b] in t['pat'][1][1:-1]:
+                at = t['times'][t['pat'][1].index(where[b])]
+                busy[b].append((at - 45, at + 15, days[t['service_id']]))
+    kind = lambda t, code: (code, t['line'], t['route_id'] in AC_ROUTES, t['trip_short_name'] in MI_15)
+    waiting = collections.defaultdict(list)
+    for t in sorted(trips, key=lambda t: t['times'][0]):
+        waiting[kind(t, t['ends'][0])].append(t)
+    stays, paired = [], set()
+    for a in sorted(trips, key=lambda t: t['times'][-1]):
+        nxt = None
+        for d in waiting[kind(a, a['ends'][1])]:
+            gap = d['times'][0] - a['times'][-1]
+            if gap > TURN[1]:
+                break
+            if gap >= TURN[0] and d['trip_id'] not in paired and days[a['service_id']] <= days[d['service_id']] \
+                    and '' in (a['pf'][-1], d['pf'][0], '' if a['pf'][-1] == d['pf'][0] else 'x'):
+                nxt = d
+                break
+        if nxt:
+            paired.add(nxt['trip_id'])
+        stays.append((a, nxt))
+    stays += [(None, d) for d in trips if d['trip_id'] not in paired]
+
+    def best(a, d):
+        """(score, seconds shared, berth, from, to) of the best berth for an arrival, a departure or a turnaround."""
+        t0 = a['times'][-1] if a else d['times'][0] - LONE[0]
+        t1 = d['times'][0] if d else a['times'][-1] + LONE[1]
+        ca, cd = cost(a, 1) if a else None, cost(d, 0) if d else None
+        on = days[(a or d)['service_id']]
+        out = None
+        for b in (ca if cd is None else cd if ca is None else [x for x in ca if x in cd]):
+            shared = sum(max(0, min(t1 + CLEAR, y) - max(t0 - CLEAR, x)) for x, y, w in busy[b] if w & on)
+            score = 300 * shared + (ca[b] if a else 0) + (cd[b] if d else 0)
+            if out is None or score < out[0]:
+                out = (score, shared, b, t0, t1)
+        return out
+
+    named = lambda s: bool((s[0] and s[0]['pf'][-1]) or (s[1] and s[1]['pf'][0]))
+    stays.sort(key=lambda s: (not named(s), s[0]['times'][-1] if s[0] else s[1]['times'][0] - LONE[0]))
+    clash = shunts = 0
+    for a, d in stays:
+        one = best(a, d)
+        parts = [(a, d, one)]
+        if a and d and (one is None or one[0] > SHUNT):
+            # no platform free that long, or none both can reach without running against the traffic: the rake is shunted
+            two = [(a, None, best(a, None)), (None, d, best(None, d))]
+            if one is None or sum(q[2][0] for q in two if q[2]) + SHUNT < one[0]:
+                parts, shunts = two, shunts + 1
+        for x, y, got in parts:
+            if got is None:
+                continue
+            clash += got[1]
+            busy[got[2]].append((got[3], got[4], days[(x or y)['service_id']]))
+            for t, side in ((x, 1), (y, 0)):
+                if t:
+                    t['berth'][side] = got[2]
+    for t in trips:
+        t['pat'] = t['pat'][:3] + tuple(t['berth'])
+    print(f"suburban: {len(paired)} of {len(trips)} trips start with the rake of an arrival; "
+          f"{len(stays) - sum(1 for s in stays if s[0] and s[1])} stays unpaired, {shunts} pairs shunted, platform tracks double-booked for {clash / 3600:.1f} h of {len(stays)} stays (with {CLEAR} s clearances)")
+
+
+def learn_tracks(graph, plat, kept, at):
+    """Fill in the direction and lane (fast, slow) of running tracks that OSM leaves open, from the platforms trains use:
+    a platform nearly all of whose trains go one way gives its track a direction, and so does the track between two such
+    platforms. Returns {(line, station): platform numbers on the line's own tracks}."""
+    tally = collections.defaultdict(lambda: [0, 0, 0.0, 0.0])      # trains, fast trains, heading
+    for t in kept:
+        codes = t['pat'][1]
+        for i, (c, n) in enumerate(zip(codes, t['pf'])):
+            (ax, ay), (bx, by) = at[codes[max(0, i - 1)]], at[codes[min(len(codes) - 1, i + 1)]]
+            L = math.hypot(bx - ax, by - ay)
+            if n and L:
+                q = tally[t['line'], c, n]
+                q[0] += 1; q[1] += t['fast']; q[2] += (bx - ax) / L; q[3] += (by - ay) / L
+    known, numbers = {}, collections.defaultdict(set)
+    level = {c: plat.berths(graph, *at[c]) for c in sorted({k[1] for k in tally})}      # each track at its platform's middle
+    for line, c in sorted({k[:2] for k in tally}):
+        claims = collections.Counter(tuple(nums) for nums in level[c].values())
+        for node, nums in level[c].items():
+            for e in graph.adj[node]:
+                a, b, L, _, main, owner = graph.edges[e][:6]
+                if not main or owner not in (line, '') or not L:
+                    continue
+                if owner == line:
+                    numbers[line, c] |= nums
+                n, fast, hx, hy = tally.get((line, c, *nums), (0, 0, 0, 0)) if len(nums) == 1 == claims[tuple(nums)] else (0, 0, 0, 0)
+                along = ((graph.xy[b][0] - graph.xy[a][0]) * hx + (graph.xy[b][1] - graph.xy[a][1]) * hy) / L
+                if n >= 5 and abs(along) > 0.8 * n:
+                    known[e] = (1 if along > 0 else -1, 'fast' if fast > 0.8 * n else 'slow' if fast < 0.2 * n else '', line)
+    index = {}
+    for e, ed in enumerate(graph.edges):
+        index[ed[0], ed[1]], index[ed[1], ed[0]] = (e, 1), (e, -1)
+    for e, ed in enumerate(graph.edges):                     # where OSM's own directions stop, carry on from there
+        if ed[7] and ed[4] and e not in known and any(not graph.edges[f][7] for n in ed[:2] for f in graph.adj[n]):
+            known[e] = (ed[7], ed[6], ed[5])
+    found = dict(known)
+    for e, (d, lane, line) in known.items():
+        prev, node = graph.edges[e][:2] if d == 1 else graph.edges[e][1::-1]
+        way, walked = [], 0.0
+        while walked < 12000:
+            nxt = graph.onward(prev, node, 0.01)
+            if not nxt:
+                break
+            f, fd = index[node, nxt[0]]
+            if f in known:
+                if known[f][0] == fd and known[f][2] == line:
+                    for g, gd in way:
+                        found.setdefault(g, (gd, lane if lane == known[f][1] else '', line))
+                break
+            way.append((f, fd))
+            walked += graph.edges[f][2]
+            prev, node = node, nxt[0]
+    new = 0.0
+    for e, (d, lane, line) in found.items():
+        ed = graph.edges[e]
+        new += 0 if ed[7] else ed[2] / 1000
+        graph.edges[e] = (*ed[:6], ed[6] or lane, ed[7] or d)
+    graph.onto.clear()
+    print(f'suburban: direction of {new:.1f} km of track learned from platform use')
+    return numbers
+
+
 def suburban(o):
     stops = {s['stop_id']: s for s in rd(RAW, 'stops.txt')}
     trips = rd(RAW, 'trips.txt')
@@ -591,6 +985,15 @@ def suburban(o):
     for r in rd(RAW, 'stop_times.txt'):
         st[r['trip_id']].append((int(r['stop_sequence']), r['stop_id'], secs(r['departure_time']),
                                  float(r['shape_dist_traveled'] or 0)))
+
+    # Source-feed bug: 91039 is at Prabhadevi at 12:28 between 00:25 and 24:30. No local takes three hours to its next stop.
+    for rows in st.values():
+        rows.sort()
+        early = 0
+        for i in range(1, len(rows)):
+            while rows[i][2] - early - rows[i - 1][2] > 10800:
+                early += 43200
+            rows[i] = (*rows[i][:2], rows[i][2] - early, rows[i][3])
 
     # Source-feed bug (msr-20261128.6): Harbour CSMT/Panvel-Goregaon trains printed in the WR sheet come out as
     # extra WR_WESTERN trips with wrong stations. Drop any WR trip whose number is also a Harbour trip.
@@ -627,7 +1030,7 @@ def suburban(o):
 
     graph = RailGraph()
     plat = Platforms(graph)
-    o.platforms = plat
+    o.platforms, o.graph = plat, graph
     o.rails = graph.ways
     shape_stops = collections.defaultdict(set)                # stations any trip of a shape stops at
     shape_pf = collections.defaultdict(lambda: collections.defaultdict(collections.Counter))   # its platform numbers
@@ -638,48 +1041,129 @@ def suburban(o):
                 n = MI_PF.get((t['trip_short_name'], r[1]))
                 if n:
                     shape_pf[t['shape_id']][r[1]][n] += 1
-    routed_n, use_old, use_new = 0, collections.defaultdict(set), collections.defaultdict(set)
-    n_trips = collections.Counter(t['shape_id'] for t in trips if t['trip_id'] not in dupes)
-    paths = {}
-    for sid in sorted(raw_shapes, key=lambda x: (-n_trips[x], x)):   # busiest patterns pick their tracks first
-        line, fast = shape_line.get(sid), shape_fast.get(sid, False)
+    # A pattern is a shape with the platforms its trains use. Trains start and end at a berth: the middle of a platform
+    # track. First every pattern takes its cheapest berths, then assign_berths() spreads the trains over the platforms by
+    # time, and the patterns are routed again. Each pass moves patterns off tracks that are busier the other way.
+    kept = [t for t in trips if t['trip_id'] not in dupes and len(st[t['trip_id']]) > 1]
+    berths, routes, use_new, rows_of = {}, {}, {}, {}
+    for t in kept:
+        rows = rows_of[t['trip_id']] = sorted(st[t['trip_id']])
+        t['pf'] = tuple(MI_PF.get((t['trip_short_name'], r[1]), '') for r in rows)
+        t['ends'], t['times'], t['berth'] = (rows[0][1], rows[-1][1]), [r[2] for r in rows], [None, None]
+        t['line'], t['fast'] = shape_line[t['shape_id']], shape_fast.get(t['shape_id'], False)
+        t['pat'] = (t['shape_id'], tuple(r[1] for r in rows), t['pf'], None, None)
+        for c in t['ends']:
+            if c not in berths:
+                berths[c] = plat.berths(graph, *xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])))
+
+    numbers = learn_tracks(graph, plat, kept, {c: xy(float(s['stop_lon']), float(s['stop_lat'])) for c, s in stops.items()})
+
+    def end_costs(line, code, number):
+        """{berth: extra cost} where a train of a line may start or end at a station."""
+        only = LINE_PLATFORMS.get((code, line))
+        out = {}
+        for n, nums in berths[code].items():
+            owners = {graph.edges[e][5] for e in graph.adj[n]}
+            if (only and not nums & only) or not (owners & {line, ''} or (owners | {line} <= HARBOUR)):
+                continue                                    # another railway's platform
+            out[n] = 0.0 if not number or number in nums else 10000.0 if not nums else 20000.0
+        return out
+
+    def drop(pat):
+        for e in routes[pat][0] if pat in routes else ():
+            use_new[e][routes[pat][1]] -= routes[pat][2]
+            if use_new[e][routes[pat][1]] <= 0:
+                del use_new[e][routes[pat][1]]
+            if not use_new[e]:
+                del use_new[e]
+
+    def find(pat, strict=False):
+        """(edges, group, turn km, cost) of a pattern's best route given the other patterns' tracks, or None.
+        strict: only a route between its berths."""
+        sid, codes, pf, src, dst = pat
+        line, fast = shape_line[sid], shape_fast.get(sid, False)
         group = (line, 'fast' if fast else 'slow')
-        if graph.route(shape_pts[sid]) is not None:          # the old rule, only to report how much it shared
-            for a, b in zip(graph.last_path, graph.last_path[1:]):
-                use_old[(a, b)].add(group)
-        codes_s = [c for c in sorted(shape_stops[sid]) if c in stops]
-        sxy = [xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes_s]
-        want = [(x, y, {shape_pf[sid][c].most_common(1)[0][0]} if shape_pf[sid][c] else set()) for (x, y), c in zip(sxy, codes_s)]
+        sxy = [xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes]
+        want = [(x, y, {n_} & numbers.get((line, c), {n_}) - {''}) for (x, y), n_, c in zip(sxy, pf, codes)]
+        srcs = {src: 0.0} if src else end_costs(line, codes[0], pf[0])
+        dsts = {dst: 0.0} if dst else end_costs(line, codes[-1], pf[-1])
+        opts = dict(line=line, fast=fast, used=use_new, group=group, plat=plat, stops_xy=sxy, want=want, srcs=srcs, dsts=dsts, memo=(sid, codes, pf))
         guide = shape_pts[sid]
-        opts = dict(line=line, fast=fast, used=use_new, group=group, plat=plat, stops_xy=sxy, want=want)
-        routed = graph.route(guide, **opts)
-        wide = not routed
-        if wide:
-            routed = graph.route(guide, wide=True, **opts)
-        turn = None
-        if not routed and line == 'HB' and {'GMN', 'PNVL'} <= shape_stops[sid]:
+        routed = None
+        for loose in ({},) if strict else ({}, {'srcs': None}, {'dsts': None}, {'srcs': None, 'dsts': None}):
+            # a berth the line's tracks do not reach (its own platform is missing in OSM): end on the nearest track instead
+            routed = routed or graph.route(guide, **opts | loose) or graph.route(guide, wide=True, **opts | loose)
+        turn, nodes = None, routed and list(graph.last_path)
+        if not routed and line == 'HB' and {'GMN', 'PNVL'} <= set(codes):
             # Goregaon–Panvel changes ends at Wadala. Route outward from the same platform
             # track in both directions, never allow a reversal at an arbitrary switch.
-            pivot = (72.85817, 19.0151246)   # OSM track node at the south end of the platform
+            pivot = graph.moved.get((72.85817, 19.0151246), (72.85817, 19.0151246))   # OSM track node at the south end of the platform
             j = min(range(len(guide)), key=lambda i: math.dist(guide[i][:2], pivot))
-            def leg(seq):
-                return graph.route([(*pivot, 0)] + [(x, y, abs(k - guide[j][2])) for x, y, k in seq],
-                                   start=pivot, wide=True, line=line)
-            left, right = leg(guide[:j][::-1]), leg(guide[j + 1:])
-            if left and right and left[0][:2] == right[0][:2] == pivot:
-                turn = left[-1][2]
-                routed = [(x, y, turn - k) for x, y, k in reversed(left)] + [(x, y, turn + k) for x, y, k in right[1:]]
-        if not routed:
-            raise ValueError(f'No connected OSM track for {sid}: {graph.why}')
-        if not wide:
-            paths[sid] = (list(graph.last_path), [p[2] for p in routed])
-            for a, b in zip(graph.last_path, graph.last_path[1:]):
-                use_new[(a, b)].add(group)
-        routed_n += 1
-        shape_idx[sid], disp_xy[sid] = o.shape(line, routed, on_track=True)
-        if turn is not None:
-            o.shapes[shape_idx[sid]]['turn'] = round(turn, 4)
-    print(f'suburban: {routed_n}/{len(raw_shapes)} shapes put on real OSM tracks')
+            def leg(seq, ends, side):
+                seq = [(x, y, abs(k - guide[j][2])) for x, y, k in seq]
+                seq = [(*pivot, 0)] + seq if side else [(x, y, seq[0][2] - k) for x, y, k in seq] + [(*pivot, seq[0][2])]
+                for to in (ends,) if strict else (ends, None):
+                    at = {'srcs': {pivot: 0.0}, 'dsts': to} if side else {'srcs': to, 'dsts': {pivot: 0.0}}
+                    got = graph.route(seq, wide=True, line=line, used=use_new, group=group, memo=(sid, codes, pf, side), **at)
+                    if got:
+                        return got, list(graph.last_path)
+            left, right = leg(guide[:j], srcs, 0), leg(guide[j + 1:], dsts, 1)
+            # both on the platform track, which lies north of the pivot
+            if left and right and left[1][-2] == right[1][1]:
+                turn = left[0][-1][2]
+                routed = left[0] + [(x, y, turn + k) for x, y, k in right[0][1:]]
+                nodes = left[1] + right[1][1:]
+        return (list(zip(nodes, nodes[1:])), group, turn, graph.last_cost) if routed else None
+    find.ends = end_costs
+
+    def put(pat, n):
+        drop(pat)
+        got = find(pat)
+        if not got:
+            raise ValueError(f'No connected OSM track for {pat}: {graph.why}')
+        edges, group, turn, _ = got
+        for e in edges:
+            use_new.setdefault(e, collections.Counter())[group] += n
+        routes[pat] = (edges, group, n, turn)
+
+    def passes(times):
+        n_pat = collections.Counter(t['pat'] for t in kept)
+        for pat in [p for p in routes if p not in n_pat]:
+            drop(pat); del routes[pat]
+        order = sorted(n_pat, key=lambda p: (-n_pat[p], p[0], p[2], str(p[3:])))   # busiest patterns pick their tracks first
+        for i in range(times):
+            for pat in order:
+                if i and pat in routes and not any(e[::-1] in use_new for e in routes[pat][0]):
+                    continue                                # shares no track with trains the other way
+                put(pat, n_pat[pat])
+            pairs = [(math.dist(graph.xy[a], graph.xy[b]) / 1000, sum(use_new[a, b].values()), sum(use_new[b, a].values()))
+                     for a, b in use_new if a < b and (b, a) in use_new]
+            print(f'  pass {i + 1}: {len(order)} patterns, {sum(q[0] for q in pairs):.1f} km used both ways, '
+                  f'{sum(q[0] * min(q[1:]) for q in pairs):.0f} trip-km against the busier direction', flush=True)
+
+    passes(2)
+    assign_berths(kept, routes, berths, find, calendar_days())
+    passes(3)
+
+    paths, km_of, by_nodes = {}, {}, {}
+    o.use = use_new
+    for pat, (edges, group, n, turn) in routes.items():
+        nodes = [edges[0][0]] + [b for _, b in edges]
+        # carry the line on past both berths, so that the whole rake stands on the platform track
+        head, tail = graph.onward(nodes[1], nodes[0], REACH_M)[::-1], graph.onward(nodes[-2], nodes[-1], REACH_M)
+        full, km, line_pts = head + nodes + tail, 0.0, []
+        for i, q in enumerate(full):
+            km += math.dist(graph.xy[q], graph.xy[full[i - 1]]) / 1000 if i else 0
+            line_pts.append((*q, km))
+        paths[pat] = (full, [q[2] for q in line_pts])
+        km_of[pat] = (line_pts[len(head)][2], line_pts[len(head) + len(nodes) - 1][2])
+        key = (group[0], tuple(full))
+        if key not in by_nodes:
+            by_nodes[key] = o.shape(group[0], line_pts, on_track=True)
+            if turn is not None:
+                o.shapes[by_nodes[key][0]]['turn'] = round(turn + line_pts[len(head)][2], 4)
+        shape_idx[pat], disp_xy[pat] = by_nodes[key]
+    print(f'suburban: {len(routes)} patterns on {len(by_nodes)} real OSM track paths')
     eix = {}
     for e, ed in enumerate(graph.edges):
         eix[(ed[0], ed[1])] = e; eix[(ed[1], ed[0])] = e
@@ -692,37 +1176,21 @@ def suburban(o):
                 and (a_ == nodes[0] or graph.edges[eix[(nodes[nodes.index(a_) - 1], a_)]][4]))
         hops.append((n / max(1, kms[-1]) * 10, n, sid))
     hops.sort(reverse=True)
-    print(f'suburban: track switches (entries onto non-running track) per 10 km, worst:', [(round(h, 1), n, sid[-22:]) for h, n, sid in hops[:6]])
+    print('suburban: track switches (entries onto non-running track) per 10 km, worst:', [(round(h, 1), n, pat[0][-22:]) for h, n, pat in hops[:6]])
     pf_ok = [0, 0]
-    for sid, (nodes, _) in paths.items():
-        for c in shape_stops[sid]:
-            if c not in stops or not shape_pf[sid][c]:
+    for pat, (nodes, _) in paths.items():
+        for c, n in zip(pat[1], pat[2]):
+            if not n:
                 continue
-            n = shape_pf[sid][c].most_common(1)[0][0]
             sx, sy = xy(float(stops[c]['stop_lon']), float(stops[c]['stop_lat']))
-            got = None
+            got = set()
             for a, b in zip(nodes, nodes[1:]):
                 mx, my = (graph.xy[a][0] + graph.xy[b][0]) / 2, (graph.xy[a][1] + graph.xy[b][1]) / 2
                 if (mx - sx) ** 2 + (my - sy) ** 2 < 400 ** 2:
-                    d, pid = plat.nearest(mx, my, plat.FACE)
-                    if pid is not None and plat.nums(pid):
-                        got = got or set()
-                        got |= plat.nums(pid)
+                    got |= plat.track_nums(mx, my)
             if got:
                 pf_ok[1] += 1; pf_ok[0] += n in got
     print(f'suburban: {pf_ok[0]} of {pf_ok[1]} pattern stops (with OSM platform numbers) use the timetable platform')
-    # stretches still shared head-on: the map draws trains there offset to their left, so they pass side by side
-    for sid, (nodes, kms) in paths.items():
-        ranges = []
-        for j in range(len(nodes) - 1):
-            if (nodes[j + 1], nodes[j]) in use_new:
-                k0, k1 = round(kms[j], 3), round(kms[j + 1], 3)
-                if ranges and k0 - ranges[-1][1] < 0.15:
-                    ranges[-1][1] = k1
-                else:
-                    ranges.append([k0, k1])
-        if ranges:
-            o.shapes[shape_idx[sid]]['h'] = [[max(0, a - 0.1), b + 0.1] for a, b in ranges]
     # where does head-on sharing happen, and is there a second track alongside?
     ho = [(a, b) for (a, b) in use_new if (b, a) in use_new and a < b]
     eid = {}
@@ -732,7 +1200,7 @@ def suburban(o):
     for a, b in ho:
         ed = graph.edges[eid[(a, b)]]
         L = ed[2] / 1000
-        by_owner[(ed[5] or '-', ', '.join(sorted({x[0] for x in use_new[(a, b)] | use_new[(b, a)]})))] += L
+        by_owner[(ed[5] or '-', ', '.join(sorted({x[0] for x in [*use_new[(a, b)], *use_new[(b, a)]]})))] += L
         mx, my = (graph.xy[a][0] + graph.xy[b][0]) / 2, (graph.xy[a][1] + graph.xy[b][1]) / 2
         cx, cy = int(mx // graph.CELL), int(my // graph.CELL)
         other = False
@@ -750,12 +1218,8 @@ def suburban(o):
     print(f'  head-on: {sum(by_owner.values()):.1f} km, of which {lone:.1f} km has NO second track within 12 m in OSM')
     for k, v in by_owner.most_common(8):
         print('    ', k, f'{v:.1f} km')
-    for label, use in (('before', use_old), ('after', use_new)):
-        km = lambda pred: sum(math.dist(graph.xy[a], graph.xy[b]) for (a, b), g in use.items() if pred(g)) / 1000
-        headon = sum(math.dist(graph.xy[a], graph.xy[b]) for (a, b) in use if (b, a) in use) / 2000
-        print(f'  track sharing {label}: {headon:.1f} km used in BOTH directions (head-on),'
-              f' {km(lambda g: len({x[0] for x in g}) > 1):.1f} km by two lines one way,'
-              f' {km(lambda g: len(g) > 1):.1f} km by two services one way')
+    km = lambda pred: sum(math.dist(graph.xy[a], graph.xy[b]) for (a, b), g in use_new.items() if pred(g)) / 1000
+    print(f'  one way, by two lines: {km(lambda g: len({x[0] for x in g}) > 1):.1f} km, by two services: {km(lambda g: len(g) > 1):.1f} km')
 
     for c in rd(RAW, 'calendar.txt'):
         o.calendar[c['service_id']] = calendar_row(c)
@@ -763,10 +1227,8 @@ def suburban(o):
 
     fast_n = collections.Counter()
     pf_km, pf_moved = {}, [0, 0]
-    for t in trips:
-        rows = sorted(st[t['trip_id']])
-        if t['trip_id'] in dupes or len(rows) < 2:
-            continue
+    for t in kept:
+        rows, pat = rows_of[t['trip_id']], t['pat']
         line = ROUTE_LINE[t['route_id']]
         codes = [r[1] for r in rows]
         k0, k1 = rows[0][3], rows[-1][3]
@@ -775,26 +1237,26 @@ def suburban(o):
         sidx = [o.station(c, stops[c]['stop_name'], float(stops[c]['stop_lon']), float(stops[c]['stop_lat']), line)
                 for c in codes]
         start = rows[0][2]
-        kms = project_stops(disp_xy[t['shape_id']], [(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes],
-                            [r[3] for r in rows])
-        if o.shapes[shape_idx[t['shape_id']]]['t']:          # on real track: stop at the middle of the platform it runs past
-            key = (t['shape_id'], tuple(codes))
-            if key not in pf_km:
-                adj, prev = [], -1e9
-                for k in kms:
-                    c = max(plat.centre_km(disp_xy[t['shape_id']], k), prev)
-                    adj.append(c); prev = c
-                pf_km[key] = adj
-                pf_moved[0] += sum(1 for a, b in zip(kms, adj) if abs(a - b) > 0.005); pf_moved[1] += len(kms)
-            kms = pf_km[key]
-            turn = o.shapes[shape_idx[t['shape_id']]].get('turn')
+        if pat not in pf_km:                                 # stop at the middle of the platform the track runs past
+            kms = project_stops(disp_xy[pat], [(float(stops[c]['stop_lon']), float(stops[c]['stop_lat'])) for c in codes],
+                                [r[3] for r in rows])
+            adj, prev = [], -1e9
+            for pos, k in enumerate(kms):
+                k0_, k1_ = km_of[pat]
+                c = k0_ if pos == 0 and pat[3] else k1_ if pos == len(kms) - 1 and pat[4] else plat.centre_km(disp_xy[pat], k)
+                prev = max(c, prev)
+                adj.append(prev)
+            pf_moved[0] += sum(1 for a, b in zip(kms, adj) if abs(a - b) > 0.005); pf_moved[1] += len(kms)
+            turn = o.shapes[shape_idx[pat]].get('turn')
             if turn is not None:
-                kms[codes.index('VDLR')] = turn
-        tpl = o.template(sidx, [r[2] - start for r in rows], kms, shape_idx[t['shape_id']])
+                adj[codes.index('VDLR')] = turn
+            pf_km[pat] = adj
+        kms = pf_km[pat]
+        tpl = o.template(sidx, [r[2] - start for r in rows], kms, shape_idx[pat])
         ac = 2 if t['route_id'] in AC_ROUTES else 0
         num = t['trip_short_name']
         car15 = 4 if num in MI_15 else 0
-        pf = ','.join(MI_PF.get((num, c), '') for c in codes)
+        pf = ','.join(t['pf'])
         o.trips.append([line, o.service(t['service_id']), num, o.headsign(t['trip_headsign']),
                         tpl, start, fast | ac | car15, pf if pf.strip(',') else ''])
     print(f'suburban: {pf_moved[0]} of {pf_moved[1]} stops (per pattern) moved to the middle of their platform')
@@ -834,7 +1296,7 @@ def metro(o):
     shape_line = {t['shape_id']: METRO_LINES[t['route_id']][0] for t in trips}
     # Overpass: [out:json];way[railway=subway](18.89,72.80,19.305,73.13);out geom;
     subway = RailGraph(os.path.join(METRO_RAW, 'subway_overpass.json.gz'))
-    used = collections.defaultdict(set)
+    used = collections.defaultdict(collections.Counter)
     shape_xy, shape_idx = {}, {}
     for sid, pts in raw_shapes.items():
         pts = sorted(pts)
@@ -849,7 +1311,7 @@ def metro(o):
             if not out:
                 raise ValueError(f'No OSM subway path for {sid}: {subway.why}')
             for a, b in zip(subway.last_path, subway.last_path[1:]):
-                used[a, b].add(lid)
+                used[a, b][lid] += 1
         shape_idx[sid], shape_xy[sid] = o.shape(lid, out, on_track=lid != 'MONO')
 
     n = 0
@@ -878,7 +1340,7 @@ def metro(o):
 
 
 def vasai_line(o):
-    graph = RailGraph()
+    graph = o.graph
     sts = []
     for r in rd(RAW, 'vasai_roha_stations.csv'):
         if float(r['lat']) < 18.72:  # the OSM extract stops at 18.70 N; Pen is the last station inside it
@@ -889,7 +1351,7 @@ def vasai_line(o):
     # forced trains to double back. Use the actual corridors in both directions.
     vd_st = {s['station_code']: o.station(s['station_code'], s['name'], float(s['lon']), float(s['lat']), 'VD') for s in sts}
     corridors = {}
-    used = collections.defaultdict(set)
+    used = o.use                                            # keeps off tracks that locals use the other way
     for origin, dest in [('BSR', 'PNVL'), ('DIVA', 'PEN'), ('BSR', 'DIVA')]:
         codes = list(vd_st)
         codes = codes[codes.index(origin):codes.index(dest) + 1]
@@ -906,7 +1368,7 @@ def vasai_line(o):
             if not pts:
                 raise ValueError(f'No OSM track for {order}: {graph.why}')
             for a, b in zip(graph.last_path, graph.last_path[1:]):
-                used[a, b].add('VD')
+                used.setdefault((a, b), collections.Counter())['VD', 'slow'] += 1
             idx, route = o.shape('VD', pts, on_track=True)
             corridors[idx] = {c: project_km(route, x, y)[1] for c, (x, y, _) in zip(order, guide)}
     o.lines.append(VDP | {'source': VDP['note']})
@@ -948,6 +1410,136 @@ def vasai_line(o):
     print('Vasai-Diva-Panvel:', len(sts), 'stations,', n, 'MEMU trips from m-Indicator')
 
 
+FOUL_M = 150.0                          # how far from a switch two tracks may still be too close
+
+
+def single_lines(tracks, shapes):
+    """Mark where trains run both ways on one track: shape['x'] = [[from km, to km, +-section], ...].
+
+    A section is a stretch used by the same shapes throughout; the sign tells its two directions apart. The map lets
+    trains into a section from one end at a time (app.js takeRun). A level crossing of two tracks is a section of no
+    length, and the sign tells the two tracks apart."""
+    way = collections.defaultdict(set)
+    for i, pts in tracks:
+        for a, b in zip(pts, pts[1:]):
+            way[a[:2], b[:2]].add(i)
+    section, n = {}, 0
+    for i, pts in tracks:
+        out, last = [], None
+        for a, b in zip(pts, pts[1:]):
+            e = (a[:2], b[:2])
+            if e[::-1] not in way:
+                last = None
+                continue
+            users = (way[e], way[e[::-1]])
+            if e not in section:
+                if last is None or users != last[0]:
+                    n += 1
+                    section[e], section[e[::-1]] = n, -n
+                else:
+                    section[e], section[e[::-1]] = last[1], -last[1]
+            if last is not None and section[e] == last[1]:
+                out[-1][1] = round(b[2], 4)
+            else:
+                out.append([round(a[2], 4), round(b[2], 4), section[e]])
+            last = (users, section[e])
+        if out:
+            shapes[i]['x'] = out
+    through, crossing = collections.defaultdict(lambda: collections.defaultdict(list)), set()
+    for i, pts in tracks:
+        for a, b, c in zip(pts, pts[1:], pts[2:]):
+            if len({a[:2], b[:2], c[:2]}) == 3:
+                through[b[:2]][min(a[:2], c[:2]), max(a[:2], c[:2])].append((i, b[2]))
+    for ways in through.values():
+        for (e, us), (f, vs) in itertools.combinations(sorted(ways.items()), 2):
+            if set(e) & set(f):
+                continue
+            n += 1
+            crossing.add(n)
+            for side, runs in ((n, us), (-n, vs)):
+                for i, km in runs:
+                    shapes[i].setdefault('x', []).append([round(km, 4), round(km, 4), side])
+    # A section starts where the two tracks come within a train's width of each other, short of the switch itself.
+    line = dict(tracks)
+    def tail(i, km, step):                                   # the track of shape i beyond km, up to FOUL_M, in metres
+        pts = line[i]
+        end = km + step * FOUL_M / 1000
+        out = [p for p in pts if 0 < (p[2] - km) * step < FOUL_M / 1000]
+        for p, q in zip(pts, pts[1:]):                       # straight track has few points: end the tail between two
+            if p[2] < end <= q[2]:
+                f = (end - p[2]) / (q[2] - p[2])
+                out.insert(len(out) if step > 0 else 0, (p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f, end))
+                break
+        out = [min(pts, key=lambda p: abs(p[2] - km))] + (out if step > 0 else out[::-1])
+        return tuple(xy(p[0], p[1]) for p in out)
+    tails = collections.defaultdict(set)
+    for i, _ in tracks:
+        for a, b, n_ in shapes[i].get('x', ()):
+            tails[n_, 'from'].add(tail(i, a, -1)); tails[n_, 'to'].add(tail(i, b, 1))
+    for n_ in crossing:                                      # a crossing track fouls on both sides
+        for n_ in (n_, -n_):
+            tails[n_, 'from'] = tails[n_, 'to'] = tails[n_, 'from'] | tails[n_, 'to']
+    def foul(mine, others):
+        need = 0.0
+        for pts in others:
+            gone, clear = 0.0, 0.0
+            for p, q in zip(mine, mine[1:]):
+                n_ = max(1, int(math.dist(p, q) // 5))
+                for k in range(1, n_ + 1):
+                    c = (p[0] + (q[0] - p[0]) * k / n_, p[1] + (q[1] - p[1]) * k / n_)
+                    if min((seg_proj(*c, *u, *v)[1] for u, v in zip(pts, pts[1:])), default=99) >= TRACK_GAP:
+                        break
+                    clear = gone + math.dist(p, c)
+                else:
+                    gone += math.dist(p, q)
+                    continue
+                break
+            need = max(need, clear)
+        return need / 1000
+    memo = {}
+    for i, _ in tracks:
+        for x in shapes[i].get('x', ()):
+            for end, km, step in (('from', x[0], -1), ('to', x[1], 1)):
+                key = (tail(i, km, step), x[2], end)
+                if key not in memo:
+                    memo[key] = foul(key[0], tails[-x[2], 'to' if end == 'from' else 'from'])
+                x[end == 'to'] = round(km + step * memo[key], 4)
+        shapes[i].get('x', []).sort()
+    print(f'both-way track: {n} sections ({len(crossing)} level crossings), {sum(1 for s in shapes if s.get("x"))} of {len(shapes)} shapes use one')
+
+
+def flyovers(tracks, shapes):
+    """Mark where a track passes over another: shape['f'] = [[km, crossing], ...], +n on one track and -n on the other.
+    Where tracks cross on the level OSM gives them a common node; where they cross without one, one is on a bridge."""
+    C, runs, grid = 60.0, collections.defaultdict(list), collections.defaultdict(set)
+    for i, pts in tracks:
+        for a, b in zip(pts, pts[1:]):
+            if a[:2] != b[:2]:
+                runs[min(a[:2], b[:2]), max(a[:2], b[:2])].append((i, a, b))
+    for e in runs:
+        (x, y), (u, v) = xy(*e[0]), xy(*e[1])
+        for gx in range(int(min(x, u) // C), int(max(x, u) // C) + 1):
+            for gy in range(int(min(y, v) // C), int(max(y, v) // C) + 1):
+                grid[gx, gy].add(e)
+    found = set()
+    for es in grid.values():
+        es = sorted(es)
+        for i, e in enumerate(es):
+            for f in es[:i]:
+                if len({*e, *f}) < 4 or (f, e) in found:
+                    continue
+                p, q, u, v = xy(*e[0]), xy(*e[1]), xy(*f[0]), xy(*f[1])
+                d, g = (q[0] - p[0], q[1] - p[1]), (v[0] - u[0], v[1] - u[1])
+                w = d[0] * g[1] - d[1] * g[0]
+                if w and 0 < ((u[0] - p[0]) * g[1] - (u[1] - p[1]) * g[0]) / w < 1 and 0 < ((u[0] - p[0]) * d[1] - (u[1] - p[1]) * d[0]) / w < 1:
+                    found.add((f, e))
+    for n, (e, f) in enumerate(sorted(found), 1):
+        for side, runs_on in ((n, runs[e]), (-n, runs[f])):
+            for i, a, b in runs_on:
+                shapes[i].setdefault('f', []).append([round((a[2] + b[2]) / 2, 2), side])
+    print(f'flyovers: {len(found)} places where one track passes over another')
+
+
 def encode(pts, f=1e6):
     """Google polyline encoding of [(lon, lat)] (lat first), at precision f."""
     out, plat, plon = [], 0, 0
@@ -959,6 +1551,22 @@ def encode(pts, f=1e6):
                 out.append(chr((0x20 | (d & 0x1f)) + 63)); d >>= 5
             out.append(chr(d + 63))
         plat, plon = round(lat * f), round(lon * f)
+    return ''.join(out)
+
+
+def encode_km(pts, kms):
+    """Distances along a line [(lon, lat)], as what each adds to the straight distance between its points: tenths of a
+    metre, one number after another in the same characters as encode(). decodeKm() in app.js undoes it."""
+    out, last, at = [], 0, None
+    for (lon, lat), km in zip(pts, kms):
+        q = (round(lon * 1e6) / 1e6 * KX, round(lat * 1e6) / 1e6 * KY)
+        v = round(km * 1e4)
+        d = v - last - (math.floor(math.dist(at, q) * 10 + 0.5) if at else 0)
+        last, at = v, q
+        d = ~(d << 1) if d < 0 else d << 1
+        while d >= 0x20:
+            out.append(chr((0x20 | (d & 0x1f)) + 63)); d >>= 5
+        out.append(chr(d + 63))
     return ''.join(out)
 
 
@@ -990,9 +1598,13 @@ def write_track_detail(o):
 
 
 MI_ROWS, MI_PF, MI_15, MI_CODE = [], {}, set(), None
+CROSSOVER = 6.0         # cost x on a crossover: trains stay on their track unless they have a reason to change
 DIRW = 25.0             # cost x for running against an OSM one-way track (railway:preferred_direction)
+REACH_M = 170.0         # half a 15-car rake and a little more
+HARBOUR = {'HB', 'TH', 'PT'}                           # these share platforms at Panvel, Vashi, Nerul and Belapur
+LINE_PLATFORMS = {('CSMT', 'CR'): {'3', '4', '5', '6', '7'}, ('CSMT', 'HB'): {'1', '2'}, ('CCG', 'WR'): {'1', '2', '3', '4'}}
 PFG, PFB = 0.7, 1.45    # cost x at a stop for the platform the timetable names / another platform
-PFW = True
+HEAD_ON, HEAD_ON_MAJOR = 30.0, 1.3   # cost x on a track used the other way, for the direction with fewer / more trains
 
 
 def main():
@@ -1007,6 +1619,8 @@ def main():
     write_track_detail(o)
     vasai_line(o)
     metro(o)
+    single_lines(o.tracks, o.shapes)
+    flyovers(o.tracks, o.shapes)
     order = [l['id'] for l in o.lines]
     for s in o.stations:
         s['lines'].sort(key=order.index)
@@ -1024,6 +1638,7 @@ def main():
     print('templates', len(o.tpls), 'trips', len(o.trips), 'stations', len(o.stations), 'shapes', len(o.shapes))
     for n in ('network.json', 'trips.json'):
         print(n, os.path.getsize(os.path.join(OUT, n)) // 1024, 'KB')
+    return o
 
 
 if __name__ == '__main__':

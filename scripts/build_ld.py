@@ -3,11 +3,12 @@
 
 Each train is put on real OSM track (the same graph build.py routes locals on) from the platform RailRadar gives at its
 Mumbai terminus, through every station of its route inside the map, onto the platform RailRadar gives at each halt.
-Running against an OSM one-way track costs 25x, so a train keeps to its own direction's line. A train that starts in
+Running against a one-way track or the way locals use it costs 25x or more, so a train keeps to its own direction's
+line. Where it still shares a track with trains the other way, both get single-line sections. A train that starts in
 Mumbai stands at its platform before departure, from when the previous train on that platform left (at most 30 min).
 Coaches come from RailRadar's coach order (ENG-LPR-B1-...): each code becomes a texture kind cut from the user's sheets.
 
-app.js merges the file into the suburban timetable at load. Run after build.py (needs raw/trackside).
+app.js merges the file into the suburban timetable at load. Runs build.py first: the two share tracks and sections.
 """
 import collections, glob, heapq, json, math, os, sys
 
@@ -76,9 +77,8 @@ def kinds(train):
 
 
 class Router:
-    def __init__(self):
-        self.g = build.RailGraph()
-        self.plat = build.Platforms(self.g)
+    def __init__(self, o):
+        self.g, self.plat, self.use = o.graph, o.platforms, o.use      # the locals' tracks, and which way they use them
 
     def edge_cost(self, e, u):
         a, b, L, mult, main, owner, lane, dv = self.g.edges[e]
@@ -87,6 +87,9 @@ class Router:
             m *= 2.5                                        # suburban-only lines
         if dv and (dv == 1) != (u == a):
             m *= 25.0
+        there, back = (sum(self.use.get(k, {}).values()) for k in ((u, b if u == a else a), (b if u == a else a, u)))
+        if back:
+            m *= build.HEAD_ON if back > there else build.HEAD_ON_MAJOR
         return L * m
 
     def near_nodes(self, x, y, r, main_only=True):
@@ -127,7 +130,7 @@ class Router:
                     st = prev[st]
                     p.append(st[0])
                 return p[::-1]
-            if d > dist[(u, pu)] or d > 60000:
+            if d > dist[(u, pu)] or d > 1e6:
                 continue
             for e in self.g.adj[u]:
                 ed = self.g.edges[e]
@@ -146,13 +149,15 @@ def inbox(s):
 
 
 def main():
-    R = Router()
+    o = build.main()
+    R = Router(o)
     files = sorted(glob.glob(os.path.join(SRC, 'trains_*.json')))
     trains = [json.load(open(f))['data'] for f in files]
     out = {'line': {'id': 'LD', 'name': 'Long distance', 'color': '#9B2C2C', 'mode': 'ld', 'running': True,
                     'source': 'RailRadar timetable (test set)'},
            'stations': [], 'shapes': [], 'tpl': [], 'trips': [], 'services': [], 'calendar': {}, 'headsigns': []}
     st_ix, svc_ix, hs_ix, shape_ix = {}, {}, {}, {}
+    tracks = []                                              # [[(lon, lat, km)]] per shape
     pf_deps = collections.defaultdict(list)                 # (station, platform) -> departure seconds
     plans = []
     for tr in trains:
@@ -185,7 +190,7 @@ def main():
                 continue
             p = R.path(nodes[-1], tgt, nodes[-2] if len(nodes) > 1 else None)
             back = 0
-            while p is None and back < 3 and len(reach) > 1:
+            while p is None and back < 8 and len(reach) > 1:
                 # the last leg ended on a track that cannot go on without reversing: undo it and come here direct
                 j = max(k for k in reach if k < i)
                 if j == 0:
@@ -205,6 +210,8 @@ def main():
             reach[i] = len(nodes) - 1
         if not ok or len(nodes) < 2:
             continue
+        for a, b in zip(nodes, nodes[1:]):
+            R.use.setdefault((a, b), collections.Counter())['LD', 'fast'] += 1
         xyk, km = [], 0.0
         for j, n in enumerate(nodes):
             if j:
@@ -246,6 +253,7 @@ def main():
             keep = [p[2] for p in build.simplify([(x, y, j) for j, (x, y, _) in enumerate(xyk)], 0.5)]   # within 0.5 m of OSM
             out['shapes'].append({'c': [[round(nodes[j][0], 6), round(nodes[j][1], 6)] for j in keep],
                                   'd': [round(xyk[j][2], 4) for j in keep], 't': 1})
+            tracks.append([(*n, xyk[j][2]) for j, n in enumerate(nodes)])
         sidx = shape_ix[key]
         loc = []
         for s, *_ in stops:
@@ -277,6 +285,16 @@ def main():
         pf = ','.join(s.get('platform') or '' for s, *_ in stops)
         out['trips'].append(['LD', svc_ix[sid], t['number'], hs_ix[dest], len(out['tpl']) - 1, t0 % 86400, 0, pf,
                              park, ','.join(kinds(t)), short(t), t['type'], t['name']])
+    # single-line sections and flyovers of locals and long-distance trains together
+    n = len(o.shapes)
+    for sh in o.shapes:
+        sh.pop('x', None); sh.pop('f', None)
+    every = o.tracks + [(n + i, tr) for i, tr in enumerate(tracks)], o.shapes + out['shapes']
+    build.single_lines(*every)
+    build.flyovers(*every)
+    net = json.load(open(os.path.join(build.OUT, 'network.json')))
+    net['shapes'] = o.shapes
+    json.dump(net, open(os.path.join(build.OUT, 'network.json'), 'w'), separators=(',', ':'))
     path = os.path.join(build.OUT, 'longdist.json')
     json.dump(out, open(path, 'w'), separators=(',', ':'))
     cars = collections.Counter(k for tr in out['trips'] for k in tr[9].split(','))

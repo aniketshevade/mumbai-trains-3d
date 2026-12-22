@@ -45,7 +45,9 @@
     if (lv === LIVERY.bombardier) return 'bombardier';
     return id === 'WR' ? 'siemens_wr' : 'siemens_cr';
   }
+  const rakeFrom = new Map();       // trip -> the trip its rake came in as (linkTurnarounds): it keeps that livery
   function liveryOf(tr) {
+    tr = rakeFrom.get(tr) || tr;
     const id = tr[0];
     if (id === 'M1') return LIVERY.m1;
     if (id === 'M2A' || id === 'M2B' || id === 'M7') return LIVERY.beml;
@@ -150,18 +152,16 @@
   // at the far end so it fills the platform: move the head forward by half the rake's length, never past the track's end.
   // Compute each platform berth before interpolation. Clamping after interpolation
   // makes trains stick at a terminus and then depart at cruising speed.
+  // berthOf: where the head stands at stop i, on arrival or (Wadala, where the trailing cab leads after the stop) to depart.
+  const lenOf = (tr) => carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000;
+  function berthOf(tr, tp, i, departing) {
+    const sh = net.shapes[tp[3]], len = lenOf(tr), km = tp[2][i];
+    if (sh.turn != null && Math.abs(km - sh.turn) <= 0.00051) return sh.turn + (departing ? len : 0);
+    return Math.min(sh.d.at(-1), Math.max(sh.d[0] + len, km + len / 2));
+  }
   function headAtPlatformEnd(tr, tp, loc) {
-    const sh = net.shapes[tp[3]], dir = dirOf(tp);
-    const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000;
-    const berth = (i, departing) => {
-      const km = tp[2][i];
-      // At Wadala the trailing cab becomes the leading cab after the dwell.
-      if (sh.turn != null && Math.abs(km - sh.turn) <= 0.00051) return sh.turn + (departing ? len : 0);
-      const lo = sh.d[0] + (dir > 0 ? len : 0), hi = sh.d.at(-1) - (dir < 0 ? len : 0);
-      return Math.min(hi, Math.max(lo, km + dir * len / 2));
-    };
-    loc.km = berth(loc.i, loc.phase === 'run');
-    if (loc.phase === 'run') loc.km += (berth(loc.i + 1, false) - loc.km) * loc.progress;
+    loc.km = berthOf(tr, tp, loc.i, loc.phase === 'run');
+    if (loc.phase === 'run') loc.km += (berthOf(tr, tp, loc.i + 1, false) - loc.km) * loc.progress;
     return loc;
   }
 
@@ -183,11 +183,10 @@
     return out;
   }
 
-  const dirOf = (tp) => (tp[2][tp[2].length - 1] >= tp[2][0] ? 1 : -1);
   // Reserve the full length of each rake, including its tail. Test the actual
   // polyline segments so the result doesn't depend on the spacing of samples.
   function occupied(x) {
-    const a = x.r.loc.km, b = a - x.dir * x.len, lo = Math.min(a, b), hi = Math.max(a, b);
+    const lo = x.km - x.len, hi = x.km + x.look;
     const { c, d } = x.sh;
     let i = 0, j = d.length;
     while (i < j) { const mid = (i + j) >> 1; if (d[mid] <= lo) i = mid + 1; else j = mid; }
@@ -219,71 +218,224 @@
     }
     return false;
   }
-  let lastRun = new Map(), lastTime = -Infinity;
-  function separate(list, time) {
-    // Debug snapshots, time jumps and midnight start with fresh reservations.
-    const dt = time - lastTime, continuous = dt >= 0 && dt < 3;
-    const positions = new Map();
-    const grid = new Map(), cell = 800;
-    const place = (x) => {
-      const p = shapePoint(x.sh, x.r.loc.km - x.dir * x.len / 2);
-      x.x = p[0] * KX; x.y = p[1] * KY; x.pts = null;
-      x.cell = Math.floor(x.x / cell) * 100000 + Math.floor(x.y / cell);
-    };
-    const conflict = (x) => {
-      for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
-        const g = grid.get(x.cell + i * 100000 + j);
-        if (g) for (const o of g) if (overlaps(x, o)) return true;
+
+  /* ---------- how trains move ---------- */
+  // The timetable says where a train should be; here it drives there. A train never runs ahead of its times, only moves
+  // onto free track, brakes for what is in its way and makes up lost time at a normal speed. As nobody ever enters
+  // occupied track, a train that is on the map stays on it, whole, for as long as it runs.
+  const ACC = 0.0006, BRK = 0.0008, VMAX = 0.028, GAP = 0.012, MIN_DWELL = 15;   // km, seconds: 0.6 m/s2, 0.8 m/s2, 100 km/h, 12 m
+  const ROOM = 0.4;                 // km to spare for a train to wait between two single-line sections
+  const STUCK = 900;                // seconds without moving before a late train gives up its place and rejoins its timetable
+  const CELL = 800;
+  let sim = new Map(), simTime = -Infinity, simGrid = new Map(), holders = new Map(), simVisible = '';
+  const gridKey = (x) => Math.floor(x.x / CELL) * 100000 + Math.floor(x.y / CELL);
+  // x: a train's body from its tail to `look` km ahead of its head, for overlaps()
+  function body(q, km, look = 0) {
+    const x = { q, sh: q.sh, len: q.len, z: q.z, km, look, radius: (q.len + look) * 500 + 3 };
+    const p = shapePoint(q.sh, km + (look - q.len) / 2);
+    x.x = p[0] * KX; x.y = p[1] * KY;
+    return x;
+  }
+  // OSM draws some neighbouring tracks less than a train's width apart. Trains side by side are in each other's way only
+  // near a place where their tracks join or cross on the level, not at a flyover (net.shapes[].f, build.py). Opposite metro
+  // tracks that cross are one above the other.
+  const JOIN = 0.1;                                          // km to look either side of where they touch
+  function meets(x, o) {
+    const known = (x.sh.near ||= new Map()).get(o.sh) || x.sh.near.set(o.sh, new Map()).get(o.sh);
+    const other = occupied({ sh: o.sh, km: o.km + 2 * JOIN, len: o.len + 4 * JOIN, look: o.look });
+    const to = (other, km, limit, metro) => {
+      const [lon, lat] = shapePoint(x.sh, km), px = lon * KX, py = lat * KY;
+      for (let i = 1; i < other.length; i++) {
+        const u = other[i - 1], ex = other[i][0] - u[0], ey = other[i][1] - u[1], m2 = ex * ex + ey * ey;
+        if (!m2) continue;
+        const t = Math.max(0, Math.min(1, ((px - u[0]) * ex + (py - u[1]) * ey) / m2));
+        if ((px - u[0] - t * ex) ** 2 + (py - u[1] - t * ey) ** 2 >= limit * limit) continue;
+        if (!metro) return true;
+        const b = shapePoint(x.sh, km + 0.005), a = shapePoint(x.sh, km - 0.005);
+        if ((b[0] - a[0]) * KX * ex + (b[1] - a[1]) * KY * ey > 0) return true;
       }
       return false;
     };
-    // Keep the selected train and departures with little track behind them
-    // first. Idle trains take the remaining platforms.
-    const idle = (r) => r.loc.phase === 'wait' || r.loc.phase === 'end';
-    const priority = (r) => r.key === selTrain ? -1 : idle(r) ? 2 : r.loc.i === 0 ? 0 : 1;
-    const kept = [];
-    for (const r of [...list].sort((a, b) => priority(a) - priority(b) || (tripStart[a.ti] + a.off) - (tripStart[b.ti] + b.off))) {
-      const tr = trips[r.ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]], dir = dirOf(tp);
-      const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000;
-      const x = { r, sh, dir, len, radius: len * 500 + 3, z: ELEV[tr[0]] || 0 };
-      const scheduled = r.loc, target = scheduled.km;
-      let prev = continuous && lastRun.get(r.key);
-      const marker = prev?.marker;
-      if (marker) prev = null;
-      if (prev && sh.turn && prev.km <= sh.turn && target > sh.turn) prev = null;
-      // Restart a held rake progressively. Never rewind it to make space or
-      // teleport it to its timetable position when the line clears.
-      const speed = prev ? Math.min(0.035, prev.speed + dt * 0.001) : 0.035;
-      if (prev && prev.late && (target - prev.km) * dir > speed * dt) {
-        r.loc = { ...scheduled, km: prev.km + dir * speed * dt, catchingUp: true };
+    for (let b = Math.floor((x.km - x.len) * 100); b <= Math.ceil((x.km + x.look) * 100); b++) {
+      if (!to(o.pts, b / 100, 4)) continue;
+      let joined = known.get(b);
+      if (joined === undefined) {
+        joined = false;
+        const over = x.sh.f?.some(([km, n]) => Math.abs(km - b / 100) < JOIN && o.sh.f?.some((y) => y[1] === -n));
+        if (!over) for (let e = -JOIN; e <= JOIN && !joined; e += 0.005) joined = to(other, b / 100 + e, 1, x.q.metro);
+        known.set(b, joined);
       }
-      place(x);
-      if (conflict(x)) {
-        if (idle(r)) continue;
-        const limit = prev ? prev.km : dir > 0 ? (sh.turn && target > sh.turn ? sh.turn : sh.d[0]) + len : sh.d.at(-1) - len;
-        const start = r.loc.km;
-        let free = false;
-        for (let back = 1; !marker && back <= 40; back++) {
-          const km = start - dir * Math.min(back * 0.03, (start - limit) * dir);
-          r.loc = { ...scheduled, km, held: true };
-          place(x);
-          if (!conflict(x)) { free = true; break; }
-          if (Math.abs(km - limit) < 1e-6) break;
-        }
-        if (!free) {
-          // No full train fits. Keep a selectable timetable marker while blocked.
-          r.loc = { ...scheduled, marker: true };
-          positions.set(r.key, r.loc);
-          kept.push(r);
-          continue;
-        }
-      }
-      positions.set(r.key, { km: r.loc.km, late: r.loc.held || r.loc.catchingUp, speed: r.loc.held ? 0 : speed });
-      let g = grid.get(x.cell); if (!g) grid.set(x.cell, g = []);
-      g.push(x); kept.push(r);
+      if (joined) return true;
     }
-    if (time != null) { lastRun = positions; lastTime = time; }
-    return kept;
+    return false;
+  }
+  function blocked(x, pass) {
+    const cx = Math.floor(x.x / CELL), cy = Math.floor(x.y / CELL);
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      const g = simGrid.get((cx + i) * 100000 + cy + j);
+      if (g) for (const o of g) if (o.q !== x.q && !pass?.(o.q) && overlaps(x, o) && meets(x, o)) return o.q;
+    }
+    return null;
+  }
+  function settle(q, x) {                                    // the train now stands at x
+    if (q.x) { const g = simGrid.get(gridKey(q.x)); g.splice(g.indexOf(q.x), 1); }
+    q.x = x;
+    if (!x) return;
+    q.km = x.km;
+    const k = gridKey(x), g = simGrid.get(k);
+    if (g) g.push(x); else simGrid.set(k, [x]);
+  }
+  // Single-line sections (net.shapes[].x, build.py): [from km, to km, +-section] where trains also run the other way.
+  // A train takes every section up to the next place it can wait clear of them before it enters the first.
+  const heldBy = (id) => { let h = holders.get(id); if (!h) holders.set(id, h = new Map()); return h; };
+  const hold = (q, x) => { heldBy(Math.abs(x[2])).set(q, Math.sign(x[2])); q.held.add(x); };
+  const release = (q, x) => { q.held.delete(x); if (![...q.held].some((y) => Math.abs(y[2]) === Math.abs(x[2]))) heldBy(Math.abs(x[2])).delete(q); };
+  // from: first section to take, as an index into the shape's list. Takes the run or returns the section that is not free.
+  function takeRun(q, from) {
+    const S = q.sh.x, run = [];
+    for (let i = from; i < S.length && (i === from || S[i][0] < S[i - 1][1] + q.len + ROOM); i++) run.push(S[i]);
+    const berth = q.stops.at(-1)[0];
+    for (const x of run) {
+      const last = x[1] > berth - q.len && x[0] < berth;     // the platform it ends at: nobody else may be bound for it
+      for (const [o, dir] of heldBy(Math.abs(x[2]))) if (o !== q && (last || dir !== Math.sign(x[2]))) return x;
+    }
+    // and no train may stand in the way, all along the run and a train's length beyond, unless it leaves by the same way
+    const end = Math.min(run.at(-1)[1] + q.len + 0.03, berth), CHUNK = 0.4;
+    const ahead = (o) => [...o.held].some((y) => run.some((x) => x[2] === y[2]));
+    for (let a = q.km; a < end; a += CHUNK) {
+      const b = Math.min(a + CHUNK, end);
+      const p = { q, sh: q.sh, z: q.z, km: b, len: b - a, look: 0, radius: (b - a) * 500 + 3 }, c = shapePoint(q.sh, (a + b) / 2);
+      p.x = c[0] * KX; p.y = c[1] * KY;
+      if (blocked(p, ahead)) return run[0];
+    }
+    for (const x of run) hold(q, x);
+    return null;
+  }
+  function removeTrain(q) {
+    settle(q, null);
+    for (const x of [...q.held]) release(q, x);
+    sim.delete(q.key);
+  }
+  // put a train where its timetable has it, if there is room for all of it
+  function enter(q, km) {
+    const x = body(q, km);
+    if (blocked(x)) return false;
+    const S = q.sh.x || [], under = S.filter((y) => y[1] > km - q.len && y[0] < km);
+    if (under.some((y) => [...heldBy(Math.abs(y[2]))].some(([o, dir]) => o !== q && dir !== Math.sign(y[2])))) return false;
+    for (const y of under) hold(q, y);
+    settle(q, x);
+    return true;
+  }
+  function newTrain(r) {
+    const tr = trips[r.ti], tp = tpls[tr[4]], n = tp[2].length, start = tripStart[r.ti] + r.off;
+    const stops = tp[2].map((_, i) => [berthOf(tr, tp, i, false), berthOf(tr, tp, i, true), start + tp[1][i]]);   // arrive km, depart km, departure
+    return { key: r.key, r, sh: net.shapes[tp[3]], len: lenOf(tr), z: ELEV[tr[0]] || 0, metro: lineById[tr[0]].mode === 'metro', stops, n, held: new Set(), v: 0, late: false, next: 0, leave: null, still: 0, x: null, km: 0 };
+  }
+  // drive one train for dt seconds; loc is where the timetable has it
+  function drive(q, loc, t, dt) {
+    const target = loc.km;
+    if (!q.late) {                                           // on time: the timetable knows which stop it is at or bound for
+      q.next = loc.phase === 'run' ? loc.i + 1 : loc.i;
+      q.leave = loc.phase === 'run' ? null : q.stops[loc.i][2];
+    } else if (q.next < q.n - 1 && q.stops[q.next][0] - q.km < 0.0004) {     // late, and standing at a stop
+      if (q.leave === null) q.leave = Math.max(q.stops[q.next][2], t + MIN_DWELL);
+      if (t >= q.leave) {
+        q.leave = null;
+        if (q.stops[q.next][1] > q.stops[q.next][0] + 0.001) settle(q, body(q, q.stops[q.next][1]));   // change of ends
+        q.next++;
+      }
+    }
+    // change of ends on time (Wadala): same place, other cab
+    if (!q.late && q.sh.turn != null && q.km <= q.sh.turn + 1e-6 && target > q.sh.turn) settle(q, body(q, q.sh.turn + q.len));
+    const stop = q.stops[q.next][0], S = q.sh.x || [];
+    for (const x of q.held) if (x[1] < q.km - q.len) release(q, x);
+    let goal = Math.min(target, q.late ? stop : Infinity);
+    if (goal - q.km < 1e-7) { q.v = 0; q.still = goal < target - 1e-6 && q.leave === null ? q.still + dt : 0; return; }
+    const vt = q.late || !q.target ? 0 : Math.max(0, (target - q.target) / dt);   // the timetable's own speed
+    // when late, start and brake like a train; close in on a moving timetable position gently
+    let v = q.late ? Math.min(q.v + ACC * dt, VMAX, (goal === target ? Math.max(0, (target - (q.target ?? target)) / dt) : 0) + Math.sqrt(2 * BRK * (goal - q.km))) : VMAX * 1.3;
+    v = Math.min(v, (goal - q.km) / dt);
+    const reach = (u) => u * u / (2 * BRK) + GAP;            // braking distance and a margin
+    // sections ahead: ask in good time, and stop short of the first until the whole run is free
+    let end = Infinity;
+    const ask = q.km + reach(Math.max(v, q.v)) + 0.05;
+    for (let i = 0; i < S.length && S[i][0] < ask; i++) {
+      if (S[i][1] <= q.km - q.len || q.held.has(S[i])) continue;
+      if (takeRun(q, i)) { end = Math.max(q.km, S[i][0] - 0.005); break; }
+    }
+    if (end < Infinity) v = Math.min(v, Math.sqrt(2 * BRK * Math.max(0, end - q.km)), Math.max(0, end - q.km) / dt);
+    const clear = (u) => {
+      const km = Math.min(goal, q.km + u * dt);
+      return !blocked(body(q, km, Math.max(0, Math.min(reach(u), Math.max(stop, km) - km, q.sh.d.at(-1) - km))));
+    };
+    if (v > 0 && !clear(v)) {                                // something ahead: brake, and never touch it
+      v = Math.min(v, Math.max(0, q.v - BRK * dt));
+      while (v > 0 && blocked(body(q, q.km + v * dt))) v = v < 0.0005 ? 0 : v / 2;
+      if (v < 0.0005 && !clear(v)) v = 0;
+    }
+    if (v > 0) settle(q, body(q, q.km + v * dt));
+    q.still = v > 0 ? 0 : q.still + dt;
+    q.v = v;
+    if (target - q.km > 0.003) q.late = true;
+    else if (q.late && target - q.km < 0.0005) q.late = false;
+  }
+  // advance every train to time t; list: where the timetable has them (runningTrains)
+  function step(list, t, dt) {
+    const seen = new Map(list.map((r) => [r.key, r]));
+    for (const q of [...sim.values()]) {
+      let r = seen.get(q.key);
+      if (!r) {                                              // its timetable is over, but it may still be on its way
+        if (q.x && q.next < q.n && q.stops[q.n - 1][0] - q.km > 0.0004 && dt < 60 && visible.has(trips[q.r.ti][0])) {
+          r = { key: q.key, ti: q.r.ti, off: q.r.off, loc: { km: q.stops[q.n - 1][0], i: q.n - 1, phase: 'end' } };
+        } else { removeTrain(q); continue; }
+      }
+      q.r = r;
+    }
+    for (const r of list) {
+      let q = sim.get(r.key);
+      if (q?.x) continue;
+      const before = r.off === 0 ? sim.get(`${prevRake[r.ti]}:0`) : null;
+      if (before?.x) {                                       // the same rake, about to go back: only once it has arrived
+        if (before.stops[before.n - 1][0] - before.km > 0.0004) continue;
+        removeTrain(before);
+      }
+      if (!q) q = newTrain(r);
+      const wait = t - q.stops[0][2];
+      // due: it starts at its first platform, late if that was not free (or its rake not back) in time
+      if (q.due === undefined) q.due = !!before?.x || wait < 120;
+      const late = q.due && wait > 0;
+      if (enter(q, late ? q.stops[0][0] : r.loc.km)) { q.late = late; q.next = 0; }
+      else if (wait > STUCK) q.due = false;
+      q.target = r.loc.km;
+      sim.set(r.key, q);
+    }
+    for (const q of [...sim.values()].sort((a, b) => a.stops[0][2] - b.stops[0][2])) {
+      if (!q.x) continue;
+      drive(q, q.r.loc, t, dt);
+      q.target = q.r.loc.km;
+      if (q.still > STUCK) { const r = q.r; removeTrain(q); sim.set(q.key, Object.assign(newTrain(r), { due: false })); }
+    }
+  }
+  // list: runningTrains(time). Small time steps carry on from the last frame. After a jump (page load, a tab left in the
+  // background) the last few minutes are replayed, so that trains are where they would have been.
+  const REPLAY = 480, REPLAY_STEP = 2;
+  function separate(list, time) {
+    const lines = [...visible].join();
+    const from = time - simTime;
+    if (!(from >= 0 && from < REPLAY) || lines !== simVisible) {
+      sim = new Map(); simGrid = new Map(); holders = new Map(); simVisible = lines;
+      simTime = time - REPLAY;
+      step(runningTrains(simTime), simTime, REPLAY_STEP);
+    }
+    while (time - simTime > REPLAY_STEP * 1.5) { simTime += REPLAY_STEP; step(runningTrains(simTime), simTime, REPLAY_STEP); }
+    if (time > simTime) { step(list, time, time - simTime); simTime = time; }
+    const out = [];
+    for (const q of sim.values()) {
+      const { loc } = q.r, idle = loc.phase === 'wait' || loc.phase === 'end';
+      if (q.x) out.push({ ...q.r, loc: { ...loc, km: q.km, held: q.late && q.v === 0 && q.leave === null, catchingUp: q.late, at: q.leave === null ? q.next - 0.5 : q.next } });
+      else if (!idle && !q.due) out.push({ ...q.r, loc: { ...loc, marker: true } });
+    }
+    return out;
   }
 
   /* ---------- trains in 3D ---------- */
@@ -437,7 +589,12 @@
     return { center: shapePoint(sh, r.loc.km), trackBearing: tb };   // the engine (front cab) is the follow point
   }
   const wrap = (d) => ((d % 360) + 540) % 360 - 180;
-  function chase(r, ease) { chaseTo(chaseView(r), ease); }
+  let glide = null;                                          // [d lon, d lat, since]: what is left of a change of ends
+  function chase(r, ease) {
+    const v = chaseView(r), k = glide ? Math.max(0, 1 - (performance.now() - glide[2]) / 2500) : 0;
+    if (k && !reduceMotion) { const f = k * k * (3 - 2 * k); v.center = [v.center[0] + glide[0] * f, v.center[1] + glide[1] * f]; } else glide = null;
+    chaseTo(v, ease);
+  }
   // v: { center, trackBearing, zoom?, h? }: the camera stays on center at its angle to the heading, turning smoothly.
   // h: height of the followed vehicle (aircraft) in metres. The view aims at it in the air, and zoom in stops while the
   // camera would drop below it (MapLibre's camera is 1.5 x canvas height from the centre, field of view 36.87 degrees).
@@ -686,10 +843,10 @@
     else if (loc.phase === 'dwell') status = loc.i === st.length - 1 ? `Arriving at ${name(st[loc.i])}.` : `At ${name(st[loc.i])}, departs ${hhmm(s0 + rel[loc.i])}.`;
     else status = `Between ${name(st[loc.i])} and ${name(st[loc.i + 1])}. Next stop ${name(st[loc.i + 1])} at ${hhmm(s0 + rel[loc.i + 1])} (${mins(s0 + rel[loc.i + 1])}).`;
     const plotted = running.find((r) => r.key === selTrain);
-    if (plotted?.loc.held) status = 'Held on the map for track clearance. Scheduled times below.';
-    if (plotted?.loc.catchingUp) status = 'Moving again after a simulated hold. Scheduled times below.';
+    if (plotted?.loc.catchingUp) status = `${plotted.loc.held ? 'Waiting for the track ahead to clear' : 'Catching up with the timetable'} on this map, not a reported delay. Scheduled times below.`;
+    if (!plotted && loc.phase === 'run') status = `Waiting for its platform at ${name(st[0])} on this map, not a reported delay. Scheduled times below.`;
     $('t-status').textContent = status;
-    const cur = loc.phase === 'run' ? loc.i + 0.5 : t - s0 < 0 ? -1 : loc.i;
+    const cur = plotted?.loc.catchingUp ? plotted.loc.at : loc.phase === 'run' ? loc.i + 0.5 : t - s0 < 0 ? -1 : loc.i;   // where it is drawn
     if (cur === lastStopIdx) return;
     lastStopIdx = cur;
     $('t-stops').innerHTML = st.map((si, i) => {
@@ -867,6 +1024,17 @@
       pts.push([lo / f, la / f]);
     }
     return pts;
+  }
+  function decodeKm(s, c) {                                  // distance along the line at each point (build.py encode_km)
+    const out = []; let i = 0, km = 0;
+    for (let n = 0; n < c.length; n++) {
+      let r = 0, sh = 0, b;
+      do { b = s.charCodeAt(i++) - 63; r |= (b & 0x1f) << sh; sh += 5; } while (b >= 0x20);
+      km += r & 1 ? ~(r >> 1) : r >> 1;
+      if (n) km += Math.floor(Math.hypot((c[n][0] - c[n - 1][0]) * KX, (c[n][1] - c[n - 1][1]) * KY) * 10 + 0.5);
+      out.push(km / 1e4);
+    }
+    return out;
   }
   // Close up, roads at their real width the same way: asphalt by road class (OSM via the base tiles), a pavement each side,
   // white edge lines and a dashed centre line on two-way roads. Bridges and tunnels are left out: bridges.js draws decks.
@@ -1131,7 +1299,7 @@
     if (new URLSearchParams(location.search).has('debug')) {
       window.__map = map;
       window.__app = { get running() { return running; }, get net() { return net; }, get trips() { return trips; }, get tpls() { return tpls; },
-        shapePoint, carsOf, lineById, CAR_M, KX, KY, runningTrains, separate, dirOf, get follow() { return follow; } };
+        shapePoint, carsOf, lineById, CAR_M, KX, KY, runningTrains, separate, get follow() { return follow; } };
     }
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY,
@@ -1319,7 +1487,7 @@
 
   // At a terminus a local's rake waits a few minutes and leaves again the other way: the timetable lists that as two
   // trips, and drawing both put an arriving train onto the one waiting to leave. Each of today's arrivals is joined to
-  // the earliest unclaimed departure of the same rake kind and length from the same platform (rake centres within
+  // the earliest unclaimed departure of the same railway, AC or not, and length from the same platform (rake centres within
   // 15 m, both ends within 3 m) between TURN_MIN and TURN_MAX later, with no intervening stop (else the rake
   // has gone to a siding: both trips keep their short waits). That rake is then drawn as one train throughout.
   const TURN_MIN = 90, TURN_MAX = 30 * 60, TURN_M = 15, TURN_CELL = 30;
@@ -1330,7 +1498,7 @@
       const tr = trips[ti], tp = tpls[tr[4]], sh = net.shapes[tp[3]];
       const loc = headAtPlatformEnd(tr, tp, locate(tp, last ? tp[1].at(-1) : 0));
       const len = carsOf(tr) * CAR_M[lineById[tr[0]].mode] / 1000;
-      const p = shapePoint(sh, loc.km), q = shapePoint(sh, loc.km - dirOf(tp) * len);
+      const p = shapePoint(sh, loc.km), q = shapePoint(sh, loc.km - len);
       return [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, p, q];
     };
     const sameTrack = (a, b) => {
@@ -1338,7 +1506,7 @@
       return (near(a[2], b[3]) && near(a[3], b[2])) || (near(a[2], b[2]) && near(a[3], b[3]));
     };
     const cellKey = (p, dx = 0, dy = 0) => `${Math.floor(p[0] * KX / TURN_CELL) + dx},${Math.floor(p[1] * KY / TURN_CELL) + dy}`;
-    const kind = (tr) => `${lineById[tr[0]].mode}|${rakeTypeOf(tr)}|${carsOf(tr)}`;
+    const kind = (tr) => `${lineById[tr[0]].mode === 'rail' ? tr[0] === 'WR' || tr[0] === 'VD' ? tr[0] : 'CR' : tr[0]}|${tr[6] & 2}|${carsOf(tr)}`;
     trips.forEach((tr, ti) => {
       if (tr[0] === 'LD' || !today.has(tr[1])) return;
       const p = at(ti, false), k = `${kind(tr)}|${cellKey(p)}`;
@@ -1368,7 +1536,7 @@
         if (busy(p, e, d[0], ti, d[1])) break;               // the platform is used before this departure: no later one either
         best = d;
       }
-      if (best) { nextRake[ti] = best[1]; prevRake[best[1]] = ti; n++; }
+      if (best) { nextRake[ti] = best[1]; prevRake[best[1]] = ti; rakeFrom.set(trips[best[1]], rakeFrom.get(trips[ti]) || trips[ti]); n++; }
     }
     if (location.search.includes('debug')) {
       console.log('turnarounds linked:', n, 'of', arrs.length, 'trips');
@@ -1376,7 +1544,7 @@
       ext.dbgOverlap = (t, linked = true) => {
         const nx = nextRake, pv = prevRake;
         if (!linked) { nextRake = new Int32Array(trips.length).fill(-1); prevRake = nextRake; }
-        const raw = runningTrains(t), kept = separate(raw);
+        const raw = runningTrains(t), kept = separate(raw, t);
         nextRake = nx; prevRake = pv;
         const ks = new Set(kept.map((r) => r.key)), at = (r) => { const tp = tpls[trips[r.ti][4]]; return shapePoint(net.shapes[tp[3]], r.loc.km).map((v) => +v.toFixed(4)); };
         return { raw: raw.length, dropped: raw.length - kept.length, held: kept.filter((r) => r.loc.held).length,
@@ -1386,9 +1554,14 @@
   }
   // the followed rake reaches its terminus and becomes its next trip: keep following it
   function handOver(key) {
-    const keep = follow, rb = relBearing;
+    const keep = follow, from = map.getCenter(), bearing = map.getBearing();
     selectTrain(key, false);
-    if (keep) { startFollow(); relBearing = rb; }
+    if (!keep) return;
+    startFollow();
+    map.stop();                                              // no fly-in: same view, gliding from the old front cab to the new
+    const v = chaseView(running.find((x) => x.key === key));
+    glide = [from.lng - v.center[0], from.lat - v.center[1], performance.now()];
+    relBearing = wrap(bearing - v.trackBearing);
   }
 
   /* ---------- boot ---------- */
@@ -1402,7 +1575,7 @@
       $('summary').textContent = 'Could not load the timetable. Reload the page to try again.';
       return;
     }
-    net.shapes.forEach((sh) => { if (sh.e) { sh.c = decodeP(sh.e, 1e6); delete sh.e; } });   // build.py ships them encoded
+    net.shapes.forEach((sh) => { if (sh.e) { sh.c = decodeP(sh.e, 1e6); sh.d = decodeKm(sh.k, sh.c); delete sh.e; delete sh.k; } });   // build.py ships them encoded
     await mergeLongDistance(ldPending);
     net.lines.forEach((l) => { lineById[l.id] = l; visible.add(l.id); });
     tripStart = trips.map((tr) => tr[5]);

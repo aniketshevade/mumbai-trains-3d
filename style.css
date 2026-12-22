@@ -246,3 +246,12 @@ button.line .lname .muted { font-weight: 500; }
 /* Sunlight mode toggle (sun.js): pressed state */
 .sun-toggle[aria-pressed="true"] { background: #f5b301; color: #16191d; }
 .sun-toggle[aria-pressed="true"]:hover { background: #e0a300; }
+
+/* places (landmarks.js) */
+.places { display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--s3); }
+.places button { width: 100%; min-height: 44px; padding: 4px 0; font: 500 15px/1.2 var(--sans); color: var(--ink); background: none; border: 0; border-bottom: 1px solid var(--line); text-align: left; cursor: pointer; }
+.places button:hover { background: var(--board); }
+.l-fact { margin: var(--s3) 0; font-size: 16px; line-height: 1.5; }
+#l-fly { width: 100%; }
+#l-near button { grid-template-columns: 1fr auto; }
+.l-note { margin-top: var(--s2); }

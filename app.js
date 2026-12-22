@@ -1328,7 +1328,9 @@
     }
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
     Object.assign(ext, { map, $, esc, show, setSheet, moveTo, overview, hhmm, istDate, nowSec, isPhone, reduceMotion, KX, KY,
-      startFollowExt, stopFollow, following: () => follow });
+      startFollowExt, stopFollow, following: () => follow, selectStation, selectTrain,
+      nearestStations: (lon, lat, n) => net.stations.map((s, si) => ({ si, name: s.name, km: Math.hypot((s.lon - lon) * KX, (s.lat - lat) * KY) / 1000,
+        run: s.lines.some((id) => lineById[id].running), lines: s.lines.map((id) => lineById[id].name).join(', ') })).filter((s) => s.run).sort((a, b) => a.km - b.km).slice(0, n) });
     if (!mobile) map.setPadding({ left: 400, top: 0, right: 0, bottom: 0 });   // keep the centre clear of the panel
     map.on('load', () => {
       const firstSymbol = map.getStyle().layers.find((l) => l.type === 'symbol')?.id;

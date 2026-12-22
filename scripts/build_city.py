@@ -139,6 +139,16 @@ def main():
             q = np.arange(0, d[-1], step); out.append(np.c_[np.interp(q, d, p[:, 0]), np.interp(q, d, p[:, 1])])
         return np.concatenate(out)
     shed = inside(along([decode(e) for _, e in data('rails.json')], 4)) >= 3
+    # footprints drawn from satellite pictures lean over the line: cut them back to 4.5 m from the middle of any track
+    near = np.array([shapely.LineString(decode(e) * [KX, KY]).buffer(4.5, quad_segs=2) for _, e in data('rails.json')])
+    q = tree.query(near, predicate='intersects'); order = np.argsort(q[1], kind='stable'); cut = 0
+    for i, js in zip(*(lambda b, at: (b, np.split(q[0][order], at[1:])))(*np.unique(q[1][order], return_index=True))):
+        if shed[i] or not ok[i]: continue
+        r = shapely.difference(s[i], shapely.union_all(near[js])); parts = [x for x in getattr(r, 'geoms', [r]) if x.geom_type == 'Polygon']
+        r = max(parts, key=lambda x: x.area, default=None); r = r and shapely.Polygon(shapely.simplify(r, .4).exterior)
+        if r is None or r.area < 11 or len(r.exterior.coords) > 250: ok[i] = False
+        else: s[i] = r; area[i] = r.area; cut += 1
+    say('cut back from the tracks', cut)
     plats = shapely.union_all(shapely.make_valid([shapely.Polygon(decode(e) * [KX, KY]) for e, _ in data('platforms.json')]))
     q = tree.query(plats.geoms, predicate='intersects')
     roof = np.zeros(len(s)); np.add.at(roof, q[1], shapely.area(shapely.intersection(np.array(plats.geoms)[q[0]], s[q[1]])))

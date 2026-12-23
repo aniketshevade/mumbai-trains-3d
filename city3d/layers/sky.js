@@ -45,7 +45,7 @@ function fadeShadowEdge() {
 
 let sun, hemi, clouds, mats, pmrem, probe, probeRT, envRT, probeScene, flat, post;
 const probedSun = new THREE.Vector3(), fitted = { x: NaN, z: 0, half: 0, map: 0, dir: new THREE.Vector3() };
-const look = { ao: 0, bloom: 0, knee: 1.5, samples: 4, contrast: 0.14, meter: false };
+const look = { ao: 0, bloom: 0, knee: 1.5, samples: 4, contrast: 0.14, adapt: 0, dt: 0 };
 const right = new THREE.Vector3(), upv = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), c = new THREE.Vector3();
 
 function light(ctx) {
@@ -99,28 +99,15 @@ function fit(ctx) {
   const back = half * 6 + 1500;
   sun.position.copy(c).addScaledVector(dir, back); sun.target.position.copy(c); sun.target.updateMatrixWorld();
   cam.left = cam.bottom = -half; cam.right = cam.top = half; cam.near = 1; cam.far = back * 2; cam.updateProjectionMatrix();
+  const box = ctx.shadowBox; box.c.copy(c); box.right.copy(right); box.up.copy(upv); box.half = half;
   sh.bias = -texel * 0.6 / (back * 2); sh.normalBias = texel * 1.6; sh.radius = 1;
   ctx.shadowsChanged();
-}
-
-/* The eye opens up in shade and closes in sun: at most a stop between the two, over a second or so, and it ignores
-   small changes so walking does not make it pump. KEY is the metered brightness that is left as it is. */
-const KEY = 0.16;
-let eyeNow = 1, eyeGoal = 1, seen = false;
-function adapt(amount, dt) {
-  const L = post.level;
-  if (amount <= 0 || !L) { seen = false; eyeNow = eyeGoal = 1; return 1; }
-  const want = clamp((KEY / L) ** 0.5, 0.85, 1.7);
-  if (Math.abs(want / eyeGoal - 1) > 0.08 || !seen) eyeGoal = want;
-  eyeNow = seen ? eyeNow + (eyeGoal - eyeNow) * (1 - Math.exp(-dt / 1.1)) : eyeGoal; seen = true;
-  return 1 + (eyeNow - 1) * amount;
 }
 
 export default {
   id: 'sky',
   shadowBox: fitted,                          // { x, z, half } metres: where shadows are drawn now
   get noise() { return mats.uniforms.uNoise.value; },
-  get eye() { return { level: post.level, exposure: eyeNow }; },
   async init(ctx) {
     const { renderer, scene, camera } = ctx;
     fadeShadowEdge();
@@ -152,10 +139,9 @@ export default {
     scene.environmentIntensity = 1 + street * (0.55 + 0.65 * night);
     hemi.color.copy(FILL.day[0]).lerp(FILL.night[0], night); hemi.groundColor.copy(FILL.day[1]).lerp(FILL.night[1], night);
     hemi.intensity = street * (0.55 + 0.05 * night);
-    renderer.toneMappingExposure *= adapt(ctx.quality.post ? street * (1 - night) : 0, dt);
     look.ao = 0.85 * smooth(1500, 500, view.alt) * (1 - 0.4 * time.dark) * (1 - 0.4 * street);
     look.contrast = 0.14 - 0.1 * street;
-    look.meter = street > 0 && night < 1;
+    look.adapt = street * (1 - night); look.dt = dt;
     look.bloom = 0.15 * time.dark + 0.05 * time.warm;
     look.samples = ctx.quality.level > 2 ? 4 : 2;
     look.knee = 2.4 - 1.65 * time.dark;

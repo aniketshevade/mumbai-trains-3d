@@ -305,17 +305,23 @@
     const dist = (edge < ramp ? edge * edge / (2 * ramp) : edge - ramp / 2) / (1 - ramp);
     return { km: km[i] + (km[i + 1] - km[i]) * (f > 0.5 ? 1 - dist : dist), i, phase: 'run' };
   }
+  let soon = null, soonAt = null, soonOf = null;                        // trips that run at some time in this minute, as [k, off]
   function schedRunning(t) {
     const out = [];
     if (!data) return out;
-    for (let k = 0; k < data.trips.length; k++) {
+    const m = Math.floor(t / 60);
+    if (m !== soonAt || soonOf !== data.trips.length) {
+      soon = []; soonAt = m; soonOf = data.trips.length;
+      for (let k = 0; k < data.trips.length; k++) {
+        const t0 = data.trips[k][2], rel = data.tpl[data.trips[k][0]][2], end = rel[rel.length - 1];
+        for (const off of [0, -86400]) if (m * 60 + 60 - t0 - off >= -PRE && m * 60 - t0 - off <= end) soon.push([k, off]);
+      }
+    }
+    for (const [k, off] of soon) {
       const [ti, ri, t0] = data.trips[k], tp = data.tpl[ti];
       if (!visible.has(data.routes[ri][0])) continue;
-      const end = tp[2][tp[2].length - 1];
-      for (const off of [0, -86400]) {
-        const rel = t - (t0 + off);
-        if (rel >= -PRE && rel <= end) out.push({ key: `s${k}:${off}`, k, ri, tp, loc: locateSched(tp, rel), t0: t0 + off });
-      }
+      const rel = t - (t0 + off);
+      if (rel >= -PRE && rel <= tp[2][tp[2].length - 1]) out.push({ key: `s${k}:${off}`, k, ri, tp, loc: locateSched(tp, rel), t0: t0 + off });
     }
     return out;
   }
@@ -434,9 +440,9 @@
   let stopRoute = null;
   function shelters(b) {
     if (!stopRoute) { stopRoute = new Map(); stops.route_stops.forEach((list, ri) => (list || []).forEach((si) => { let g = stopRoute.get(si); if (!g) stopRoute.set(si, g = []); g.push(ri); })); }
-    const out = [];
+    const out = [], w = b.getWest(), e = b.getEast(), so = b.getSouth(), n = b.getNorth();
     stops.stops.forEach(([, lon, lat], si) => {
-      if (out.length > 400 || !b.contains([lon, lat])) return;
+      if (lon < w || lon > e || lat < so || lat > n || out.length > 400) return;
       const ag = (stops.ids[si].split('_')[0] || '').toUpperCase();
       if (AG[ag] && !visible.has(ag)) return;
       let s = shelterAt.get(si);

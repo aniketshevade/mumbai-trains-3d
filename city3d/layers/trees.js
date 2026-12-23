@@ -146,7 +146,7 @@ export default {
       const m = new THREE.InstancedMesh(geo, mats.m, cap);
       geo.setAttribute('aTint', new THREE.InstancedBufferAttribute(new Uint8Array(cap * 4), 4, true));
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage); geo.attributes.aTint.setUsage(THREE.DynamicDrawUsage);
-      m.count = 0; m.visible = false; m.frustumCulled = false; m.castShadow = m.receiveShadow = true; m.customDepthMaterial = mats.depth; this.group.add(m); return m;
+      m.count = 0; m.visible = false; m.frustumCulled = false; m.castShadow = m.receiveShadow = true; m.customDepthMaterial = mats.depth; m.userData.cast = 0; ctx.castFirst(m); this.group.add(m); return m;
     };
     this.near = SPECIES.map((s, sp) => (TWO.has(sp) ? [0, 1] : [0]).map((v) => inst(nearTree(THREE, sp, v), NEAR_MAX)));
     this.mid = SPECIES.map((s, sp) => inst(midTree(THREE, sp), MID_MAX));
@@ -193,7 +193,8 @@ export default {
 
   // pick the trees for the two near levels round the camera
   rebuild(ctx) {
-    const cam = ctx.camera.position, far = ctx.quality.far, nearR = NEAR_R * far, midR = MID_R * far * (ctx.view.alt > 150 ? .7 : 1), BIN = 20, bins = new Int32Array(Math.ceil(midR * 1.2 / BIN) + 1);
+    const cam = ctx.camera.position, far = ctx.quality.far, eye = ctx.view.alt < 30;   // from the street the nearest trees and houses hide the rest
+    const nearR = NEAR_R * far * (eye ? .6 : 1), midR = MID_R * far * (eye ? .45 : ctx.view.alt > 150 ? .7 : 1), BIN = 20, bins = new Int32Array(Math.ceil(midR * 1.2 / BIN) + 1);
     const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse)), sph = new THREE.Sphere();
     const runs = [];
     for (const T of this.tiles.values()) {
@@ -219,6 +220,7 @@ export default {
     for (let i = 0; i < bins.length; i++) { sum += bins[i]; if (sum <= NEAR_MAX) tn = (i + 1) * BIN; if (sum <= MID_MAX + NEAR_MAX * .5) tm = (i + 1) * BIN; }
     tn = Math.min(tn, nearR); tm = Math.max(tn, Math.min(tm, midR));
     const near = this.near.map((v) => v.map(() => 0)), mid = this.mid.map(() => 0);
+    for (const m of this.group.children) if (m.isInstancedMesh) m.userData.cast = 0;
     for (const [T, a, b] of runs) {
       const { p, meta, tint } = T.data;
       for (let i = a; i < b; i++) {
@@ -228,26 +230,32 @@ export default {
         let mesh, k;
         if (d < tn) { const v = this.near[sp].length > 1 ? rot & 1 : 0; mesh = this.near[sp][v]; k = near[sp][v]; if (k >= NEAR_MAX) continue; near[sp][v]++; }
         else { mesh = this.mid[sp]; k = mid[sp]; if (k >= MID_MAX) continue; mid[sp]++; }
+        const t = mesh.geometry.attributes.aTint.array;
+        if (ctx.casts(x, y, z, p[i * 4 + 3])) {                       // those that throw a shadow into view come first: the one in the way moves to the end
+          const e = mesh.userData.cast++, I = mesh.instanceMatrix.array;
+          if (e < k) { I.copyWithin(k * 16, e * 16, e * 16 + 16); t.copyWithin(k * 4, e * 4, e * 4 + 4); k = e; }
+        }
         const s = p[i * 4 + 3] / SPECIES[sp].h, w = s * (.9 + (rot * 7 % 32) / 140) * (meta[i * 4 + 3] ? 1.28 : 1), th = rot / 255 * 6.2832, c = Math.cos(th) * w, sn = Math.sin(th) * w, m = mesh.instanceMatrix.array, o = k * 16;
         m[o] = c; m[o + 1] = 0; m[o + 2] = -sn; m[o + 3] = 0; m[o + 4] = 0; m[o + 5] = s; m[o + 6] = 0; m[o + 7] = 0;
         m[o + 8] = sn; m[o + 9] = 0; m[o + 10] = c; m[o + 11] = 0; m[o + 12] = x; m[o + 13] = y; m[o + 14] = z; m[o + 15] = 1;
-        const t = mesh.geometry.attributes.aTint.array; t[k * 4] = tint[i * 4]; t[k * 4 + 1] = tint[i * 4 + 1]; t[k * 4 + 2] = tint[i * 4 + 2]; t[k * 4 + 3] = tint[i * 4 + 3];
+        t[k * 4] = tint[i * 4]; t[k * 4 + 1] = tint[i * 4 + 1]; t[k * 4 + 2] = tint[i * 4 + 2]; t[k * 4 + 3] = tint[i * 4 + 3];
       }
     }
     const send = (mesh, n) => {
-      mesh.count = n; mesh.visible = n > 0; if (!n) return;
+      mesh.count = n; mesh.visible = n > 0; mesh.castShadow = mesh.userData.cast > 0; if (!n) return;
       for (const [attr, k] of [[mesh.instanceMatrix, 16], [mesh.geometry.attributes.aTint, 4]]) { attr.clearUpdateRanges(); attr.addUpdateRange(0, n * k); attr.needsUpdate = true; }
     };
+    this.half = ctx.shadowBox.half;
     this.near.forEach((v, sp) => v.forEach((mesh, i) => send(mesh, near[sp][i])));
     this.mid.forEach((mesh, sp) => send(mesh, mid[sp]));
-    this.uEye.value.copy(cam); this.band[0].set(tm, FULL_R * far, 1.4); this.band[1].set(Math.max(tm, FULL_R * far), FAR_R * far, 2.2);
+    this.uEye.value.copy(cam); const full = FULL_R * far * (eye ? .6 : 1); this.band[0].set(tm, full, 1.4); this.band[1].set(Math.max(tm, full), FAR_R * far * (eye ? .65 : 1), 2.2);
     ctx.shadowsChanged();
   },
 
   update(ctx) {
     if (this.tick++ % 8 === 0) this.stream(ctx);
     const cam = ctx.camera.position, now = performance.now();
-    const moved = cam.distanceTo(this.last) > Math.max(6, ctx.view.alt * .025) || Math.abs(ctx.view.bearing - this.lastB) > 4;
+    const moved = cam.distanceTo(this.last) > Math.max(6, ctx.view.alt * .025) || Math.abs(ctx.view.bearing - this.lastB) > 4 || this.half !== ctx.shadowBox.half;
     if ((moved || this.dirty) && now - this.lastT > (this.dirty && !moved ? 350 : 130)) {
       this.rebuild(ctx); this.last.copy(cam); this.lastB = ctx.view.bearing; this.lastT = now; this.dirty = false;
     }

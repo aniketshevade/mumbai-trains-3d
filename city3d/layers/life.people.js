@@ -690,7 +690,7 @@ const CAPS = { near: 70, mid: [700, 350], far: [2200, 900], shade: 900 };
 
 export class People {
   constructor(ctx, group) {
-    this.ctx = ctx;
+    this.ctx = ctx; this.looks = Array.from({ length: 6 }, () => new Map());
     const mat = material(ctx);
     const inst = (geo, cap) => {
       const m = new THREE.InstancedMesh(geo, mat, cap);
@@ -713,19 +713,13 @@ export class People {
   begin() {
     const T = this.ctx.time, d = new Date(T.ms + 19800000), m = d.getUTCMonth(), h = T.sec / 3600;
     this.rainy = m >= 5 && m <= 8; this.school = (h > 6.5 && h < 8.5) || (h > 12 && h < 14.5) || (h > 16 && h < 18.5);
+    const key = `${this.rainy}${this.school}${this.ctx.reduceMotion}`; if (key !== this.lookKey) { this.lookKey = key; for (const c of this.looks) c.clear(); }
     for (const mesh of [...this.near, ...this.mid, ...this.far, this.shade]) mesh.count = 0;
   }
 
-  // mode 0 standing, 1 walking, 2 sitting, 3 talking; s is metres walked, so the feet keep pace with the ground
-  add(seed, x, y, z, fx, fz, mode = 0, s = 0, as = -1) {
-    const ctx = this.ctx, cam = ctx.camera.position, fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
-    let dx = x - cam.x, dz = z - cam.z, flat = Math.hypot(dx, dz);
-    if (flat < 2.6 && Math.abs(cam.y - y - 1.3) < 2) {            // somebody in the way steps round the viewer
-      const along = dx * fx + dz * fz, lat = dz * fx - dx * fz, way = lat >= 0 ? 1 : -1, room = 1.3 * Math.min(1, (2.6 - Math.abs(along)) / 1.4);
-      if (Math.abs(lat) < room) { x += -fz * way * (room - Math.abs(lat)); z += fx * way * (room - Math.abs(lat)); dx = x - cam.x; dz = z - cam.z; flat = Math.hypot(dx, dz); }
-      if (flat < 1.2) return;
-    }
-    const d = Math.hypot(dx, y + 1 - cam.y, dz); if (d > FAR) return;
+  // how somebody looks never changes: worked out once from the seed, then kept
+  look(seed, mode, as) {
+    const cache = this.looks[mode], key = seed * 16 + as + 1, had = cache.get(key); if (had) return had;
     const r = (k) => mix(seed, k), pick = (list, k) => list[r(k) % list.length];
     const roll = r(1) % 100;
     let kind = roll < 24 ? OFFICE : roll < 45 ? CASUAL : roll < 56 ? KURTA : roll < 72 ? SAREE : roll < 85 ? SALWAR : roll < 89 ? BURQA : roll < 95 ? SCHOOL : ELDER;
@@ -735,7 +729,7 @@ export class People {
     const woman = girl || kind === SAREE || kind === SALWAR || kind === BURQA;
     const scale = (kind === SCHOOL ? .66 + (r(3) % 100) / 600 : woman ? .9 : .975) * (kind === ELDER ? .97 : 1) + ((r(4) % 101) - 50) / 800;
     const old = kind === ELDER || (kind !== SCHOOL && r(5) % 100 < 8);
-    if (mode === 1 && ctx.reduceMotion) mode = 0;
+    if (mode === 1 && this.ctx.reduceMotion) mode = 0;
     if ((mode === 2 || mode === 5) && (kind === BURQA || kind === ELDER)) mode = 0;
     const stride = STRIDE[kind];
     let flags = 0; const f = r(6) % 100, g = r(7) % 100;
@@ -764,22 +758,35 @@ export class People {
     const w01 = (r(26) % 1000) / 1000, build = child ? (w01 - .5) * .012 : (w01 * w01 - .22) * (w01 > .5 ? .034 : .055);
     const paunch = !child && r(27) % 100 < (woman ? 12 : old ? 40 : 22) ? .012 + (r(28) % 100) / 3200 : 0;
     if (kind === KURTA || kind === SALWAR || kind === ELDER) flags |= TUNIC;
-    const phase = mode === 1 ? (s / (stride * scale) % 1) * 6.28318 : (r(12) % 628) / 100;
+    const ti = r(13) % WEAR[kind][0].length, top = WEAR[kind][0][ti], low = kind === BURQA ? top : kind === SAREE ? BLOUSE[MATCH[ti][r(14) % 3]] : pick(WEAR[kind][1], 14);
+    // a skin tone between two of the list, warmer or cooler by a little
+    const s0 = pick(SKINS, 15), s1 = pick(SKINS, 29), t = (r(30) % 100) / 100, warm = ((r(31) % 100) - 50) / 800;
+    for (let k = 0; k < 3; k++) SKIN_[k] = (s0[k] + (s1[k] - s0[k]) * t * .5) * (1 + warm * (1 - k));
+    const hair = old ? pick(GREYS, 16) : pick(HAIRS, 16), acc = kind === SAREE || kind === SALWAR ? pick(DUPATTA, 17) : pick(ACCS, 17);
+    const L = { kind, robed: ROBED[kind] ? 1 : 0, scale, mode, stride, flags, phase: (r(12) % 628) / 100, wear: new Float32Array([...top, seed01, ...low, paunch, ...SKIN_, feat, ...hair, build, ...acc, 0]) };
+    if (cache.size > 6000) cache.clear();
+    cache.set(key, L); return L;
+  }
 
-    const robed = ROBED[kind] ? 1 : 0;
+  // mode 0 standing, 1 walking, 2 sitting, 3 talking; s is metres walked, so the feet keep pace with the ground
+  add(seed, x, y, z, fx, fz, mode = 0, s = 0, as = -1) {
+    const ctx = this.ctx, cam = ctx.camera.position, fl = Math.hypot(fx, fz) || 1; fx /= fl; fz /= fl;
+    let dx = x - cam.x, dz = z - cam.z, flat = Math.hypot(dx, dz);
+    if (flat < 2.6 && Math.abs(cam.y - y - 1.3) < 2) {            // somebody in the way steps round the viewer
+      const along = dx * fx + dz * fz, lat = dz * fx - dx * fz, way = lat >= 0 ? 1 : -1, room = 1.3 * Math.min(1, (2.6 - Math.abs(along)) / 1.4);
+      if (Math.abs(lat) < room) { x += -fz * way * (room - Math.abs(lat)); z += fx * way * (room - Math.abs(lat)); dx = x - cam.x; dz = z - cam.z; flat = Math.hypot(dx, dz); }
+      if (flat < 1.2) return;
+    }
+    const d = Math.hypot(dx, y + 1 - cam.y, dz); if (d > FAR) return;
+    const L = this.look(seed, mode, as), phase = L.mode === 1 ? (s / (L.stride * L.scale) % 1) * 6.28318 : L.phase, kind = L.kind, robed = L.robed;
     const put = (mesh, fade) => {
       const i = mesh.count; if (i >= mesh.userData.cap) return false; mesh.count++;
-      const a = mesh.geometry.attributes, M = mesh.instanceMatrix.array, o = i * 16;
-      M[o] = fx * scale; M[o + 1] = 0; M[o + 2] = fz * scale; M[o + 3] = 0; M[o + 4] = 0; M[o + 5] = scale; M[o + 6] = 0; M[o + 7] = 0;
-      M[o + 8] = -fz * scale; M[o + 9] = 0; M[o + 10] = fx * scale; M[o + 11] = 0; M[o + 12] = x; M[o + 13] = y; M[o + 14] = z; M[o + 15] = 1;
-      const ti = r(13) % WEAR[kind][0].length, top = WEAR[kind][0][ti], low = kind === BURQA ? top : kind === SAREE ? BLOUSE[MATCH[ti][r(14) % 3]] : pick(WEAR[kind][1], 14);
-      // a skin tone between two of the list, warmer or cooler by a little
-      const s0 = pick(SKINS, 15), s1 = pick(SKINS, 29), t = (r(30) % 100) / 100, warm = ((r(31) % 100) - 50) / 800;
-      for (let k = 0; k < 3; k++) SKIN_[k] = (s0[k] + (s1[k] - s0[k]) * t * .5) * (1 + warm * (1 - k));
-      const four = (attr, c, w) => { attr.array.set(c, i * 4); attr.array[i * 4 + 3] = w; };
-      four(a.aTint, top, seed01); four(a.aTint2, low, paunch); four(a.aSkin, SKIN_, feat); four(a.aHair, old ? pick(GREYS, 16) : pick(HAIRS, 16), build);
-      a.aAcc.array.set(kind === SAREE || kind === SALWAR ? pick(DUPATTA, 17) : pick(ACCS, 17), i * 4); a.aAcc.array[i * 4 + 3] = fade;
-      a.aAnim.array.set([phase, mode, stride, flags], i * 4);
+      const a = mesh.geometry.attributes, M = mesh.instanceMatrix.array, o = i * 16, q = i * 4, W = L.wear, k = L.scale;
+      M[o] = fx * k; M[o + 1] = 0; M[o + 2] = fz * k; M[o + 3] = 0; M[o + 4] = 0; M[o + 5] = k; M[o + 6] = 0; M[o + 7] = 0;
+      M[o + 8] = -fz * k; M[o + 9] = 0; M[o + 10] = fx * k; M[o + 11] = 0; M[o + 12] = x; M[o + 13] = y; M[o + 14] = z; M[o + 15] = 1;
+      const A = a.aTint.array, B = a.aTint2.array, C = a.aSkin.array, D = a.aHair.array, E = a.aAcc.array, F = a.aAnim.array;
+      for (let n = 0; n < 4; n++) { A[q + n] = W[n]; B[q + n] = W[4 + n]; C[q + n] = W[8 + n]; D[q + n] = W[12 + n]; E[q + n] = W[16 + n]; }
+      E[q + 3] = fade; F[q] = phase; F[q + 1] = L.mode; F[q + 2] = L.stride; F[q + 3] = L.flags;
       return true;
     };
     const [[a0, a1], [b0, b1]] = BANDS;
@@ -787,7 +794,7 @@ export class People {
     else if (d < b1) { const t = d < b0 ? 0 : (d - b0) / (b1 - b0); put(this.mid[robed], 1 - t); if (t > 0) put(this.far[robed], -(1 - t)); }
     else put(this.far[robed], 1);
     if (d < 60 && this.shade.count < CAPS.shade) {
-      const i = this.shade.count++, M = this.shade.instanceMatrix.array, o = i * 16, w = scale * (mode === 2 ? 1.2 : 1);
+      const i = this.shade.count++, M = this.shade.instanceMatrix.array, o = i * 16, w = L.scale * (L.mode === 2 ? 1.2 : 1);
       M.fill(0, o, o + 16); M[o] = w; M[o + 5] = 1; M[o + 10] = w; M[o + 12] = x; M[o + 13] = y + .012; M[o + 14] = z; M[o + 15] = 1;
     }
   }

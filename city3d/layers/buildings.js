@@ -304,7 +304,7 @@ export default {
     pool.update(ctx);
     for (const g of far) faceCamera(g.userData.far, ctx.camera.position, g.userData.cell);
     // close-up things by distance, block by block: everything, then the larger ones, then the largest
-    const cam = ctx.camera.position, reach = ctx.quality.far; let changed = false;
+    const cam = ctx.camera.position, reach = ctx.quality.far * (ctx.view.alt < 30 ? .7 : 1); let changed = false;
     frustum.setFromProjectionMatrix(view.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse));
     for (const s of skyline) trimSkyline(s, ctx.camera.position);
     for (const g of live) {

@@ -340,8 +340,8 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     }
     for (const [key, T] of this.tiles) if (T.data && dist(T.ox, T.oz) > R * 1.3) this.tiles.delete(key);
   },
-  walksNear(T, cam, r) {
-    const out = [], S = T.walks; for (let j = 0; j * 4 < S.length; j++) if (Math.hypot(S[j * 4] - cam.x, S[j * 4 + 1] - cam.y, S[j * 4 + 2] - cam.z) - S[j * 4 + 3] < r) out.push(j); return out;
+  linesNear(S, cam, r) {
+    const out = []; for (let j = 0; j * 4 < S.length; j++) if (Math.hypot(S[j * 4] - cam.x, S[j * 4 + 1] - cam.y, S[j * 4 + 2] - cam.z) - S[j * 4 + 3] < r) out.push(j); return out;
   },
   // is this point on a carriageway?
   onRoad(x, z) {
@@ -436,11 +436,11 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
         if (room > 0 && Math.abs(lat) < room) { x += -fz / l * way * (room - Math.abs(lat)); z += fx / l * way * (room - Math.abs(lat)); }
       }
       this.sph.center.set(x, y + 1, z); this.sph.radius = 2.5; if (this.frustum.intersectsSphere(this.sph)) folk.add(seed, x, y, z, fx, fz, mode, walked, as);
-    }, inView = { add: (...a) => { a[8] ??= -1; person(...a); } };              // sellers and buyers stand where their stall puts them
+    }, inView = { add: (seed, x, y, z, fx, fz, mode, walked = 0, as = -1) => person(seed, x, y, z, fx, fz, mode, walked, as) };              // sellers and buyers stand where their stall puts them
     // what stands still is looked through only when the viewer has moved a little; SLACK is what may come into reach before that
     const old = this.stillAt, SLACK = 12;
     const fresh = !old || old.tiles !== this.arrived || old.reach !== mid || Math.hypot(old.x - cam.x, old.y - cam.y, old.z - cam.z) > SLACK;
-    const turned = Math.abs(ctx.view.bearing - this.bearing) > 4, whole = fresh || turned || this.frame % 3 === 0;   // whole: far traffic and lamps too
+    const turned = Math.abs(ctx.view.bearing - this.bearing) > 4, whole = fresh || turned || this.frame % (up < 30 ? 6 : 3) === 0;   // whole: far traffic and lamps too
     if (whole) this.bearing = ctx.view.bearing;
     if (fresh) this.gather(ctx, cam);
     if (fresh) this.stillAt = { x: cam.x, y: cam.y, z: cam.z, tiles: this.arrived, reach: mid };
@@ -470,8 +470,10 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       const d0 = Math.hypot(Math.max(T.ox - cam.x, 0, cam.x - T.ox - T.size), Math.max(T.oz - cam.z, 0, cam.z - T.oz - T.size), up);
       if (d0 > reach) continue;
       const { pts: P, lanes: L, walks: W, parked, stalls, folk: F } = T.data, C = T.cum;
-      for (let i = 0, j = 0; i < L.length; i += 8, j++) {
-        const cls = L[i + 5]; if (!seen(T.lanes, j, !whole ? near : cls < 5 ? reach : mid)) continue;
+      if (fresh || !T.still) { const all = close(parked, 7, mid * .5), rr = (near + SLACK) ** 2; T.still = { lanes: this.linesNear(T.lanes, cam, near + SLACK), walks: this.linesNear(T.walks, cam, PEOPLE + SLACK), folk: close(F, 6, PEOPLE + 40), parked: all, parkedNear: all.filter((i) => (parked[i] - cam.x) ** 2 + (parked[i + 2] - cam.z) ** 2 < rr), stalls: close(stalls, 6, 600) }; }
+      const nl8 = whole ? L.length / 8 : T.still.lanes.length;
+      for (let w = 0; w < nl8; w++) {
+        const j = whole ? w : T.still.lanes[w], i = j * 8, cls = L[i + 5]; if (!seen(T.lanes, j, !whole ? near : cls < 5 ? reach : mid)) continue;
         const a = L[i], n = L[i + 1], len = L[i + 2], v = L[i + 3], count = Math.floor(len / L[i + 4] + (L[i + 7] % 100) / 100); if (!count) continue;
         const junction = L[i + 6], seed = L[i + 7], gap = len / count;
         const share = busy * (cls < 3 ? 1 : .9), speed = v * (1.5 - .6 * busy);
@@ -488,7 +490,6 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
           vehicle(type, r, out[0], out[1], out[2], out[3], out[4], out[5], d, true, s, cls > 0 && Math.sin((s - junction) / 41) < -.3);
         }
       }
-      if (fresh || !T.still) T.still = { walks: this.walksNear(T, cam, PEOPLE + SLACK), folk: close(F, 6, PEOPLE + 40), parked: close(parked, 7, mid * .5), stalls: close(stalls, 6, 600) };
       if (d0 < PEOPLE * 1.2) for (const j of T.still.walks) {
         const i = j * 5; if (!seen(T.walks, j, PEOPLE)) continue;
         const a = W[i], n = W[i + 1], len = W[i + 2], seed = W[i + 3], cls = W[i + 4], count = Math.floor(len / (cls <= 4 ? 9 : 17));
@@ -504,14 +505,15 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       }
       // twos and threes talking at the back of a wide footpath
       if (d0 < PEOPLE) for (const i of T.still.folk) if (Math.hypot(F[i] - cam.x, F[i + 2] - cam.z) < PEOPLE && (F[i + 5] & 255) / 255 < busy + .1) person(F[i + 5], F[i], F[i + 1], F[i + 2], F[i + 3], F[i + 4], 3);
-      if (d0 < mid * .6) for (const i of T.still.parked) {
+      if (d0 < mid * .6) for (const i of whole ? T.still.parked : T.still.parkedNear) {
         const x = parked[i], y = parked[i + 1], z = parked[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > mid * .5) continue;
         this.sph.center.set(x, y, z); this.sph.radius = 4; if (!this.frustum.intersectsSphere(this.sph)) continue;
         vehicle(parked[i + 5], hash(parked[i + 6], 3), x, y, z, parked[i + 3], 0, parked[i + 4], d, false);
       }
       if (d0 < 700) for (const i of T.still.stalls) {      // each with its seller and buyers (life.stalls.js)
         const x = stalls[i], y = stalls[i + 1], z = stalls[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > 600) continue;
-        if (stock || d < PEOPLE) this.stalls.add(x, y, z, stalls[i + 3], stalls[i + 4], stalls[i + 5], d, d < PEOPLE ? inView : null, stock);
+        let folk = d < PEOPLE; if (folk) { this.sph.center.set(x, y + 1, z); this.sph.radius = 5; folk = this.frustum.intersectsSphere(this.sph); }
+        if (stock || folk) this.stalls.add(x, y, z, stalls[i + 3], stalls[i + 4], stalls[i + 5], d, folk ? inView : null, stock);
       }
     }
     // people who have somewhere to be still: beaches, maidans, station fronts

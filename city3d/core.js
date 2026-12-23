@@ -60,6 +60,15 @@ export async function start({ canvas, view, now, asset = (p) => p, layers, quali
     wake() { shadowDirty = true; }, get shadowDirty() { return shadowDirty; },
     render: null,                            // the sky layer may put its own render(dt) here (post-processing)
     shadowsChanged() { shadowDirty = true; },
+    // the shadow map as the light sees it (set by the sky): its middle, its two axes and half its width
+    shadowBox: { c: new THREE.Vector3(), right: new THREE.Vector3(1, 0, 0), up: new THREE.Vector3(0, 0, 1), half: 1e6 },
+    // does something h metres tall, standing here, fall on it? With room for how far the box moves before things are sorted again
+    casts(x, y, z, h) {
+      const { c, right: r, up: u, half } = ctx.shadowBox, dx = x - c.x, dy = y - c.y, dz = z - c.z, room = half * 1.15 + 6 + h * .6, b = dx * u.x + dy * u.y + dz * u.z;
+      return Math.abs(dx * r.x + dy * r.y + dz * r.z) < room && b < room && b + h * u.y > -room;
+    },
+    // an instanced mesh whose first userData.cast instances are the ones that throw shadows
+    castFirst(m) { m.onBeforeShadow = () => { m.userData.all = m.count; m.count = m.userData.cast; }; m.onAfterShadow = () => { m.count = m.userData.all; }; },
   };
   let shadowDirty = true;
 
@@ -156,17 +165,28 @@ export async function start({ canvas, view, now, asset = (p) => p, layers, quali
   const nothingLeft = () => scan > 30 && !queued && !inflight && !ready.length && !ctx.pending && !ctx.pool.busy;
   let prev = performance.now(), running = true, raf = 0, size = '', slow = 0, fast = 0; const times = [];
   function resize() {
-    const w = canvas.clientWidth, h = canvas.clientHeight, r = Math.min(devicePixelRatio || 1, QUALITY[qName].ratio), k = `${w}x${h}x${r}`;
+    const w = canvas.clientWidth, h = canvas.clientHeight, r = Math.min(devicePixelRatio || 1, QUALITY[qName].ratio) * sharp, k = `${w}x${h}x${r}`;
     if (k === size || !w || !h) return; size = k;
     renderer.setPixelRatio(r); renderer.setSize(w, h, false); for (const L of Object.values(ctx.layers)) if (L.resize) L.resize(ctx, w, h, r);
   }
-  function setQuality(name) { if (!QUALITY[name] || name === qName) return; qName = name; size = ''; shadowDirty = true; for (const L of Object.values(ctx.layers)) if (L.quality) L.quality(ctx); }
+  function setQuality(name) { if (!QUALITY[name] || name === qName) return; qName = name; sharp = 1; tried = null; size = ''; shadowDirty = true; for (const L of Object.values(ctx.layers)) if (L.quality) L.quality(ctx); }
   const fails = {};
+  /* When frames come late the picture is drawn a little smaller, before anything is left out. If that does not help (the
+     browser holds a steady 30, or the processor is the slow one) it goes back to full and stays there for five minutes. */
+  let sharp = 1, late = 0, early = 0, tried = null, holdUntil = 0;
+  function sharpen(a, now) {
+    if (tried && now - tried.at > 1800) { if (a > tried.was * .93) { sharp = tried.from; holdUntil = now + 300000; } tried = null; late = early = 0; return; }
+    if (tried) return;
+    late = a > 19.5 ? late + 1 : 0; early = a < 17.2 ? early + 1 : 0;
+    if (late > 40 && sharp > .72 && now > holdUntil) { tried = { at: now, was: a, from: sharp }; sharp = sharp > .9 ? .85 : .7; late = 0; times.length = 0; }
+    else if (early > 600 && sharp < 1) { sharp = sharp < .8 ? .85 : 1; holdUntil = now + 20000; early = 0; times.length = 0; }
+  }
   function tune(ms) {                         // auto quality: two seconds of slow frames step down, ten of fast ones step up, unless that level has failed twice
     times.push(ms); if (times.length > 90) times.shift();
     if (!auto || document.hidden || ms > 400) return;
     if (!settled) { settled = performance.now() - born > 45000 || nothingLeft(); times.length = slow = fast = 0; return; }   // the first load is slow for everyone and says nothing about this computer
     const a = times.reduce((s, v) => s + v, 0) / times.length, names = ['low', 'medium', 'high']; const i = names.indexOf(qName);
+    if (times.length > 60) sharpen(a, performance.now());
     slow = a > 36 ? slow + 1 : 0;                // browsers hold a laptop on battery saver to a steady 30: that is not slow
     fast = a < 17.5 && queued === 0 ? fast + 1 : 0;
     if (slow > 120 && i > 0) { fails[qName] = (fails[qName] || 0) + 1; setQuality(names[i - 1]); slow = fast = 0; times.length = 0; } else if (fast > 600 && i < 2 && (fails[names[i + 1]] || 0) < 2) { setQuality(names[i + 1]); slow = fast = 0; times.length = 0; }
@@ -204,7 +224,7 @@ export async function start({ canvas, view, now, asset = (p) => p, layers, quali
     pause() { running = false; cancelAnimationFrame(raf); }, resume() { if (!running) { running = true; settled = false; prev = born = performance.now(); raf = requestAnimationFrame(frame); } },
     // nothing left to load at this view
     get idle() { return nothingLeft(); },
-    stats() { const i = renderer.info, a = times.reduce((s, v) => s + v, 0) / (times.length || 1); return { fps: Math.round(1000 / a), calls: i.render.calls, tris: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, quality: qName, queued, inflight, cells: Object.fromEntries([...cells].map(([k, m]) => [k, m.size])) }; },
+    stats() { const i = renderer.info, a = times.reduce((s, v) => s + v, 0) / (times.length || 1); return { fps: Math.round(1000 / a), calls: i.render.calls, tris: i.render.triangles, geometries: i.memory.geometries, textures: i.memory.textures, quality: qName, sharp, queued, inflight, cells: Object.fromEntries([...cells].map(([k, m]) => [k, m.size])) }; },
     // screen position of a local point, or null behind the camera
     project(x, y, z) { const v = new THREE.Vector3(x, y, z).project(camera); return v.z > 1 ? null : { x: (v.x + 1) / 2 * canvas.clientWidth, y: (1 - v.y) / 2 * canvas.clientHeight }; },
   };

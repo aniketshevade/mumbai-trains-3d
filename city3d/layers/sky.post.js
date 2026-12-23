@@ -46,11 +46,12 @@ const UP = `uniform sampler2D tSrc; uniform vec2 uPx; varying vec2 vUv;
 void main() { vec3 c = vec3(0.0);
   for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) c += texture2D(tSrc, vUv + vec2(i, j) * uPx).rgb * float((2 - abs(i)) * (2 - abs(j)));
   gl_FragColor = vec4(c / 16.0 * .7, 1.0); }`;
-const FINAL = `uniform sampler2D tScene, tAO, tBloom; uniform float uAO, uBloom, uContrast; varying vec2 vUv;
+const FINAL = `uniform sampler2D tScene, tAO, tBloom; uniform float uAO, uBloom, uContrast, uAdapt; uniform sampler2D tEye; varying vec2 vUv;
 void main() {
   vec3 c = texture2D(tScene, vUv).rgb;
   if (uAO > 0.0) c *= mix(1.0, texture2D(tAO, vUv).r, uAO);
   if (uBloom > 0.0) c += texture2D(tBloom, vUv).rgb * uBloom;
+  if (uAdapt > 0.0) c *= 1.0 + (texture2D(tEye, vec2(.5)).r - 1.0) * uAdapt;
   gl_FragColor = vec4(c, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -74,6 +75,26 @@ void main() {
   gl_FragColor = vec4(w > 0.0 ? (s / w + 8.0) / 10.0 : 0.0, w / 9.0, 0.0, 1.0);
 }`;
 
+/* The eye opens up in shade and closes in sun: at most a stop between the two, over a second or so, and it ignores
+   small changes so walking does not make it pump. One pixel, r = how open it is, g = where it is going, b = 1 once it has
+   seen something. It stays on the graphics chip: reading the brightness back held up the page for 20 ms and more.
+   KEY is the metered brightness that is left as it is. */
+const EYE = `uniform sampler2D tMeter, tWas; uniform float uDt;
+const float KEY = 0.16;
+void main() {
+  float s = 0.0, w = 0.0;
+  for (int j = 0; j < 16; j++) for (int i = 0; i < 24; i++) {          // the middle of the view counts most
+    vec2 m = texelFetch(tMeter, ivec2(i, j), 0).rg;
+    float k = m.g * (1.5 - abs(float(i) - 11.5) / 12.0) * (1.5 - abs(float(j) - 7.0) / 12.0);
+    s += (m.r * 10.0 - 8.0) * k; w += k;
+  }
+  vec3 was = texelFetch(tWas, ivec2(0), 0).rgb;
+  if (w <= 0.0) { gl_FragColor = vec4(1.0, 1.0, 0.0, 1.0); return; }
+  float want = clamp(sqrt(KEY / exp2(s / w)), .85, 1.7), goal = was.g;
+  if (was.b < .5 || abs(want / goal - 1.0) > .08) goal = want;
+  gl_FragColor = vec4(was.b < .5 ? goal : mix(was.r, goal, 1.0 - exp(-uDt / 1.1)), goal, 1.0, 1.0);
+}`;
+
 export function makePost(renderer) {
   const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(), tri = new THREE.Mesh(screenTriangle()); tri.frustumCulled = false; scene.add(tri);
   const mat = (fragmentShader, uniforms, extra) => new THREE.ShaderMaterial({ vertexShader: VERT, fragmentShader, uniforms, depthTest: false, depthWrite: false, ...extra });
@@ -83,21 +104,15 @@ export function makePost(renderer) {
   const blur = mat(BLUR, { tSrc: u(null), uPx: u(new THREE.Vector2()) });
   const down = mat(DOWN, { tSrc: u(null), uPx: u(new THREE.Vector2()), uKnee: u(0) });
   const up = mat(UP, { tSrc: u(null), uPx: u(new THREE.Vector2()) }, { blending: THREE.AdditiveBlending, transparent: true });
-  const out = mat(FINAL, { tScene: u(null), tAO: u(null), tBloom: u(null), uAO: u(0), uBloom: u(0.1), uContrast: u(0.14) });
+  const out = mat(FINAL, { tScene: u(null), tAO: u(null), tBloom: u(null), uAO: u(0), uBloom: u(0.1), uContrast: u(0.14), uAdapt: u(0), tEye: u(null) });
   const meter = mat(METER, { tScene: u(null), tDepth: depth });
-  const small = new THREE.WebGLRenderTarget(24, 16, { depthBuffer: false }), px = new Uint8Array(24 * 16 * 4);
-  let frame = 0, reading = false, level = 0;
-  function measure() {
-    if (reading || frame++ % 12) return;
-    meter.uniforms.tScene.value = main.texture; pass(meter, small); reading = true;
-    renderer.readRenderTargetPixelsAsync(small, 0, 0, 24, 16, px).then(() => {
-      let s = 0, w = 0;
-      for (let j = 0, i = 0; j < 16; j++) for (let x = 0; x < 24; x++, i += 4) {     // the middle of the view counts most
-        const k = px[i + 1] * (1.5 - Math.abs(x - 11.5) / 12) * (1.5 - Math.abs(j - 7) / 12);
-        s += (px[i] / 255 * 10 - 8) * k; w += k;
-      }
-      level = w > 0 ? 2 ** (s / w) : 0; reading = false;
-    }, () => { reading = false; });
+  const small = new THREE.WebGLRenderTarget(24, 16, { depthBuffer: false }), spot = () => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+  const eye = mat(EYE, { tMeter: u(small.texture), tWas: u(null), uDt: u(0) }); let now = spot(), was = spot(), frame = 0, looking = false;
+  small.texture.minFilter = small.texture.magFilter = THREE.NearestFilter;
+  function adapt(dt) {
+    if (!looking) for (const t of [now, was]) { renderer.setRenderTarget(t); renderer.clear(); }   // a new view starts with fresh eyes
+    if (!looking || frame % 12 === 0) { meter.uniforms.tScene.value = main.texture; pass(meter, small); }
+    frame++; looking = true; [now, was] = [was, now]; eye.uniforms.tWas.value = was.texture; eye.uniforms.uDt.value = dt; pass(eye, now);
   }
   let main = null, aoA, aoB, mips = [], W = 0, H = 0, S = 0;
   const size = new THREE.Vector2();
@@ -112,8 +127,7 @@ export function makePost(renderer) {
   const pass = (m, target) => { tri.material = m; renderer.setRenderTarget(target); renderer.render(scene, cam); };
   return {
     free,
-    get level() { return level; },              // metered brightness of the city in view, 0 = not known
-    // look: { ao 0..1, bloom, knee, samples, contrast, meter }
+    // look: { ao 0..1, bloom, knee, samples, contrast, adapt 0..1 (how far the eye adjusts), dt }
     render(world, camera, look) {
       renderer.getDrawingBufferSize(size); if (size.x !== W || size.y !== H || look.samples !== S) alloc(size.x, size.y, look.samples);
       renderer.setRenderTarget(main); renderer.render(world, camera);
@@ -135,8 +149,9 @@ export function makePost(renderer) {
       out.uniforms.tScene.value = main.texture; out.uniforms.tAO.value = aoB.texture; out.uniforms.tBloom.value = mips[0].texture;
       out.uniforms.uAO.value = look.ao > 0.01 ? look.ao : 0; out.uniforms.uBloom.value = n ? look.bloom : 0;
       out.uniforms.uContrast.value = look.contrast;
+      if (look.adapt > 0) adapt(look.dt); else looking = false;
+      out.uniforms.uAdapt.value = look.adapt; out.uniforms.tEye.value = now.texture;
       pass(out, null);
-      if (look.meter) measure(); else level = 0;
     },
   };
 }

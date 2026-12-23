@@ -3,9 +3,7 @@ Updated 2026-12-23
 
 ## Goal
 Live 3D map of Mumbai trains, metro, buses, ferries and aircraft, placed from timetables and live feeds on real tracks and roads, smooth on phones. Finish P0 (trains, buses, bridges and tunnels, aircraft, performance) before new features.
-Live: https://aniketshevade.github.io/mumbai-trains-live/ runs f6c6ffb (aircraft gaps and follow, 23 Dec; checked in Chrome on the live site at 390x844, following a real landing at 60 fps). The relay on Vercel was deployed on 22 Dec, without OpenSky.
-
-Not released: the local commits after f6c6ffb's state (3D city, landmarks, 591 long-distance trains, time bar, ride cameras, trips, sharing) wait for the user's OK to push.
+Live: https://aniketshevade.github.io/mumbai-trains-live/ runs a3b06ae, assets stamped 726ad57 (3D city, places, 591 long-distance trains, time bar, ride cameras, trips; released 23 Dec with the user's OK). Checked there in Chrome at 1280x715: city and Gateway drawn, live check of a real train through Loko, no failed files. The relay on Vercel was deployed on 22 Dec, without OpenSky.
 
 ## Done (verified)
 - 3D city for the whole region (city.js, city-worker.js, scripts/build_city.py; data/city, 40 MB in 1,741 tiles loaded near the view): 1.88 million buildings, 2.15 million trees, lit windows, night roads. Seen at 1440x900: Fort, Marine Lines, Dadar, Matunga, Kalwa, Nerul by day; CSMT, Parel by night. Footprints are cut back 4.5 m from any track.
@@ -27,15 +25,15 @@ Not released: the local commits after f6c6ffb's state (3D city, landmarks, 591 l
 - `node scripts/test_gaps.cjs` (real reports of 22 and 23 Dec), `node scripts/test_routes.cjs` (20 s), `node scripts/test_airside.cjs` and `python3 scripts/test_bus_roads.py` pass.
 
 ## Unverified
-- Frame rate of the new version: the laptop was busy (load 10), Chrome gave 11 fps at Dadar for it and 12 for the released one, so no slower, but no clean number. Layers drawn by three.js cost 5 ms of a 73 ms frame.
-- Loko from the public address (only localhost tried); the page with data/city missing; share sheet on a phone; cameras on buses and aircraft; fetch_city.py's footprints, heights and picture steps were not run again after being merged from the scripts used (land cover and the list of height tiles match exactly).
+- The page with data/city missing; share sheet on a phone; cameras on buses and aircraft; fetch_city.py's footprints, heights and picture steps were not run again after being merged from the scripts used (land cover and the list of height tiles match exactly).
 - Pinch zoom while following an aircraft (only the wheel was tried); physical phone; Vashi station close up (only its approach was viewed); a real NMI take-off on an estimated path; Navi Mumbai's 13 jet bridges are guesses (OSM has none).
 
 ## Next
+0. Frame rate on the desktop: the live site gives 12 fps at the Gateway and 15 at Dadar in Chrome (1280x715, laptop load 4.7); Dadar was 43 on 17 Dec. The version before this one gave 12 against 11 on the same busy machine, so the city is not the known cause. First step: measure both versions with nothing else running. In a profile of a 73 ms frame, map sources took 14 ms, three.js layers 5, label placement 3. The first view also shows no trains or buses yet 10 s after opening.
 1. Buses: the 66 gaps left (VVMT trips that touch a gap rose 6 -> 80, for seconds only); 142 + 218 hops against one-ways; then lanes, junctions, queues in bus.js. VVMT route 130: 24 trips stand still (all stops at one km) and its line is 101 km long.
 2. Tunnel entrances and clearances (bridges.js); Sea Link, Coastal Road, Vashi, rail crossings.
 3. Aircraft: some still hang for a second or two when a report has no speed or a landing is first estimated (56 half-second samples in 25 min). FlyItalyADSB, which Tiny BLR uses, might hear more; it needs a free key from the user, and its coverage here is untested. Most NMI flights are never heard (22 Dec 17:46 to 18:05: 4 due, 0 heard; IGO2155, due 18:20, was). Only a timetable would fill the airport; see Dead ends for sources ruled out. Refresh air_routes.json now and then (`scripts/build_air_routes.py --fetch`).
-4. Performance: 60 fps on desktop, lazy-load bus.json (2.6 MB) and bus_stops.json (0.9 MB).
+4. Performance: lazy-load bus.json (2.6 MB) and bus_stops.json (0.9 MB).
 5. Trains left over: 0 to 2 stuck trains vanish per two hours; brief overlaps near Bandra; some run 5 to 20 km late; about 2,900 of 14,452 pattern stops off their timetable platform; 22538 has no path to Thane.
 
 ## Dead ends

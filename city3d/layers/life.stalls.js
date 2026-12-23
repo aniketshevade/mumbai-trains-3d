@@ -574,10 +574,10 @@ export class Stalls {
   begin() { this.list.length = 0; }
 
   // (fx, fz) towards the road; d metres from the camera; folk: where to put the seller and buyers, or null
-  add(x, y, z, fx, fz, seed, d, folk) {
+  add(x, y, z, fx, fz, seed, d, folk, stock = true) {
     const l = Math.hypot(fx, fz) || 1; fx /= l; fz /= l;
     const kind = pick(seed), S = STALLS[kind];
-    this.list.push({ x, y: y + LIFT, z, fx, fz, kind, d });
+    if (stock) this.list.push({ x, y: y + LIFT, z, fx, fz, kind, d });
     if (!folk) return;
     const at = (lx, lz) => [x - fz * lx - fx * lz, y + LIFT, z + fx * lx - fz * lz];
     const [sx, sz, f] = S.seller, c = Math.cos(f), s = Math.sin(f), r = mix(seed, 1);

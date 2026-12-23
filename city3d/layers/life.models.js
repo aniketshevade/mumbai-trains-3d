@@ -57,7 +57,9 @@ export function builder() {
 // Smooth lofted bodies, three detail levels each. Own vertex format: position, normal, aCol, aPaint, aLamp (what the
 // surface is, below) and aW = (wheel radius, wheel centre x, nearer and farther edge in metres of this level).
 // aLamp: 1 head lamp, 2 tail lamp, 3 glass, 4 bus window, 5 lit sign, 6 paint, 7 chrome, 8 rubber, 9 canvas,
-// 11 helmet, 20 rider, 21 rider's helmet, 22 pillion, 23 pillion's helmet (20+ are left out on parked ones).
+// 11 helmet, 12 number plate (aCol = its middle height, width, 1 if yellow; the shader writes the number), 13 roof carrier
+// (only some have one), 20 rider, 21 rider's helmet, 22 pillion, 23 pillion's helmet (20..23 are left out on parked ones),
+// 30 contact shade under a wheel (aCol.r 0 middle, 1 edge). On bodies aW.x < 0 marks where the doors are cut (B.car).
 // On glass aCol is (driver's x, sill height, 0): the shader draws the seats and driver behind it.
 export const LEVELS = [[0, 30], [30, 120], [120, 0]];
 const PAINTM = 6, CHROME = 7, RUBBER = 8, CANVAS = 9;
@@ -72,12 +74,15 @@ const interp = (pts, x) => { if (x <= pts[0][0]) return pts[0][1]; for (let i = 
 function vbuilder(lv) {
   const P = [], N = [], C = [], Pt = [], L = [], W = [];
   const B = {
-    lv, spin: null,
+    lv, spin: null, car: null,
+    shade(x, z, rx, rz, n = 6) {                             // soft dark under a tyre
+      for (let i = 0; i < n; i++) for (const k of [-1, i + 1, i]) { const a = k / n * 6.2832; P.push(k < 0 ? x : x + Math.cos(a) * rx, .012, k < 0 ? z : z + Math.sin(a) * rz); N.push(0, 1, 0); C.push(k < 0 ? 0 : 1, 0, 0); Pt.push(0); L.push(30); W.push(0, 0, 0, 0); }
+    },
     tri(a, b, c, col, paint = 0, lamp = 0, na, nb, nc) {
       let f = unit(cross(sub(b, a), sub(c, a))); if (!f) return;
       if (!na) na = nb = nc = f;
       else if (dot(f, add(add(na, nb), nc)) < 0) { [b, c] = [c, b]; [nb, nc] = [nc, nb]; }   // the winding follows the normals
-      for (const [p, n] of [[a, na], [b, nb], [c, nc]]) { P.push(...p); N.push(...n); C.push(...col); Pt.push(paint); L.push(lamp); W.push(B.spin ? B.spin[0] : 0, B.spin ? B.spin[1] : 0, 0, 0); }
+      for (const [p, n] of [[a, na], [b, nb], [c, nc]]) { P.push(...p); N.push(...n); C.push(...col); Pt.push(paint); L.push(lamp); W.push(B.spin ? B.spin[0] : B.car?.[0] || 0, B.spin ? B.spin[1] : B.car?.[1] || 0, 0, 0); }
     },
     quad(a, b, c, d, col, paint = 0, lamp = 0) { B.tri(a, b, c, col, paint, lamp); B.tri(a, c, d, col, paint, lamp); },
     geometry(THREE) {
@@ -176,23 +181,14 @@ function oval(B, x, y, z, dir, rz, ry, col, lamp, ring = ALLOY) {
     if (B.lv === 0 && ring) { const a = at(1, i, -.002), b = at(1.22, i, -.012), c = at(1.22, i + 1, -.012), d = at(1, i + 1, -.002); B.tri(a, b, c, ring, 0, CHROME, [dir, 0, 0], [dir, 0, 0], [dir, 0, 0]); B.tri(a, c, d, ring, 0, CHROME, [dir, 0, 0], [dir, 0, 0], [dir, 0, 0]); }
   }
 }
-// a number plate with made-up marks: no real number
+// a number plate: one face, its number is written by the shader (made up from the vehicle's seed, never a real one)
 function plate(B, x, y, z, dir, w, col) {
-  const h = .12, q = (z0, z1, y0, y1, d, c) => B.quad([x + d * dir, y0, z - z0 * dir], [x + d * dir, y0, z - z1 * dir], [x + d * dir, y1, z - z1 * dir], [x + d * dir, y1, z - z0 * dir], c);
-  q(-w / 2, w / 2, y - h / 2, y + h / 2, 0, col);
-  if (B.lv) return;
-  // made-up marks from shapes that are the same both ways round: no real number, and nothing to read backwards
-  const MARKS = ['H', 'H', '0', '0', 'A', 'U', '0', '0', '0'];
-  for (let k = 0; k < 9; k++) {
-    const c = MARKS[k], a = -w * .43 + k * w * .098 + (k > 1 ? .012 : 0) + (k > 5 ? .012 : 0), e = a + w * .064, t = w * .016;
-    q(a, a + t, y - .036, y + .036, .003, DARK); q(e - t, e, y - .036, y + .036, .003, DARK);
-    if (c === '0' || c === 'A') q(a, e, y + .022, y + .036, .004, DARK);
-    if (c === '0' || c === 'U') q(a, e, y - .036, y - .022, .004, DARK);
-    if (c === 'H' || c === 'A') q(a, e, y - .007, y + .007, .004, DARK);
-  }
+  const h = .12, z0 = z + w / 2 * dir, z1 = z - w / 2 * dir;
+  B.quad([x, y - h / 2, z0], [x, y - h / 2, z1], [x, y + h / 2, z1], [x, y + h / 2, z0], [y, w, col === PLY2 ? 1 : 0], 0, 12);
 }
 function wheel(B, x, z, r, w) {
-  const out = z >= 0 ? 1 : -1, lv = B.lv, n = lv === 0 ? (r > .4 ? 12 : 14) : lv === 1 ? (r > .4 ? 7 : 8) : 6;
+  const out = z >= 0 ? 1 : -1, lv = B.lv, n = lv === 0 ? (r > .4 ? 12 : 14) : lv === 1 ? (r > .4 ? 6 : 8) : 6;
+  if (lv === 0) B.shade(x, z, r * 1.15, w * .5 + .14);
   B.spin = [r, x];
   const ring = (zz, rr) => Array.from({ length: n + 1 }, (_, i) => { const a = i / n * 6.2832; return [x + Math.cos(a) * rr, r + Math.sin(a) * rr, z + zz * out]; });
   const band = (z0, r0, z1, r1, col, lamp, smooth) => {
@@ -262,9 +258,12 @@ function cabin(B, o, H, roofCol, roofPaint, sillCol) {
 function car(lv, o) {
   const B = vbuilder(lv), { W, r, deck, cab } = o, w = W / 2, body = o.body || WHITE, bp = o.paint ?? 1;
   const H = carBody(B, o), { x0, x1 } = H, bodyS = [body, bp, PAINTM];
+  const cowlX = cab[cab.length - 1][0], pil = cab.filter((c) => c[2] === 'p'), midX = pil[Math.floor(pil.length / 2)]?.[0] ?? 0;
+  B.car = [-(cowlX + 8), Math.floor(midX * 100 + 500) + (cab[0][0] + 8) / 16];
   skin(B, H.rows, H.bands, (i, j) => (lv === 0 && j === 0 ? [DARK, 0, RUBBER] : bodyS));
   cap(B, H.rows[H.rows.length - 1], 1, body, bp, PAINTM, .035); cap(B, H.rows[0], -1, body, bp, PAINTM, .03);
   cabin(B, o, H, o.topCol || body, o.topPaint ?? bp);
+  B.car = null;
   // wheels in their dark wells
   for (const c of o.wx) {
     for (const s of [-1, 1]) wheel(B, c, s * (w - .1), r, .18);
@@ -293,11 +292,8 @@ function car(lv, o) {
     tube(B, [cowl - .16, by + .02, s * (w * .9)], [cowl - .2, by + .08, s * (w + .02)], .02, .02, DARK, 0, RUBBER);
   }
   if (lv === 0) {
-    const along = (x, k) => { const s = H.sec(x)[k]; return s; };
-    const line = (x, s) => { const sec = H.sec(x), sec2 = H.sec(x + .012); for (let j = 1; j < 4; j++) { const p = (q) => [q[0], q[1], s * (q[2] + .004)]; B.quad(p(sec[j]), p(sec2[j]), p(sec2[j + 1]), p(sec[j + 1]), DARK, 0, 0); } };
-    const bp2 = cab.filter((c) => c[2] === 'p'), mid = bp2[Math.floor(bp2.length / 2)][0];
+    const mid = midX;
     for (const s of [-1, 1]) {
-      for (const x of [cowl - .12, mid + .04, mid - .92]) if (x > o.wx[0] + H.R * .7) line(x, s);
       for (const x of [mid + .14, mid - .78]) if (x > o.wx[0] + .1) rbox(B, x, H.deckAt(x) - .14, s * (H.wid(x) * .985 + .012), .13, .032, .022, .012, ALLOY, 0, CHROME);
       rbox(B, (o.wx[0] + o.wx[1]) / 2, .25, s * w * .945, o.wx[1] - o.wx[0] - H.R * 2 - .06, .09, .08, .03, DARK, 0, RUBBER);
     }
@@ -328,10 +324,10 @@ const taxiTop = (B) => {                                        // roof carrier,
   const y = 1.66;
   rbox(B, .05, y - .02, 0, .2, .13, .46, .04, YELLOW, 0, 5);
   if (B.lv < 2) {
-    for (const s of [-1, 1]) { tube(B, [-1.25, y + .07, s * .52], [-.2, y + .07, s * .52], .018, .018, ALLOY, 0, CHROME); for (const x of [-1.15, -.3]) tube(B, [x, y - .14, s * .55], [x, y + .07, s * .52], .016, .016, DARK); }
-    for (let x = -1.2; x < -.2; x += .3) tube(B, [x, y + .07, -.52], [x, y + .07, .52], .014, .014, ALLOY, 0, CHROME);
+    for (const s of [-1, 1]) { tube(B, [-1.25, y + .07, s * .52], [-.2, y + .07, s * .52], .018, .018, ALLOY, 0, 13); for (const x of [-1.15, -.3]) tube(B, [x, y - .14, s * .55], [x, y + .07, s * .52], .016, .016, DARK, 0, 13); }
+    for (let x = -1.2; x < -.2; x += .3) tube(B, [x, y + .07, -.52], [x, y + .07, .52], .014, .014, ALLOY, 0, 13);
     rbox(B, 1.0, 1.04, -.74, .1, .16, .13, .035, DARK, 0, 0); oval(B, 1.055, 1.05, -.74, 1, .045, .05, [.85, .83, .75], 0); tube(B, [1.0, .9, -.72], [1.0, .98, -.74], .015, .015, ALLOY, 0, CHROME);
-  } else rbox(B, -.7, y + .04, 0, 1.0, .06, 1.0, 0, DARK);
+  } else rbox(B, -.7, y + .04, 0, 1.0, .06, 1.0, 0, DARK, 0, 13);
 };
 const cabTop = (B) => { rbox(B, -.1, 1.615, 0, .24, .12, .42, .04, [.75, .78, .7], 0, 5); if (B.lv === 0) rbox(B, -.1, 1.55, 0, .3, .03, .5, .01, DARK, 0, RUBBER); };
 const cabBand = (B, H) => {                                     // a band along the doors in the second colour
@@ -483,8 +479,10 @@ function shell(B, segs, o) {
 function goodsCab(B, x0, x1, w, y0, sill, head, roof, rake, col, paint, driver) {
   const far = B.lv === 2, X = far ? [x0, mix(x0, x1, .55), x1 - .05, x1] : B.lv === 1 ? [x0, x0 + .3, mix(x0, x1, .52), mix(x0, x1, .58), x1 - .07, x1] : [x0, x0 + .08, x0 + .3, mix(x0, x1, .52), mix(x0, x1, .58), x1 - .2, x1 - .07, x1];
   const sh = shell(B, X.map((x) => [x]), { w, y: far ? [y0, sill, head] : [y0, mix(y0, sill, .7), sill - .05, sill, head], roof, lean: (x) => -rake * Math.max(0, (x - mix(x0, x1, .55)) / (x1 - mix(x0, x1, .55))), leanFrom: sill });
-  const info = [driver, sill, 0];
+  const info = [driver, sill, 0], rearX = x0 + .1;
+  B.car = [-(mix(x0, x1, .55) + .12 + 8 + (sill > 1.5 ? 20 : 0)), Math.floor(rearX * 100 + 500) + (rearX + 8) / 16];
   skin(B, sh.rows, far ? [[0, 1], [1, 2], [2, 5]] : [[0, 2], [2, 3], [3, 4], [4, 7]], (i, j) => (far ? (j === 1 && i === 1 ? [info, 0, 3] : [col, paint, PAINTM]) : j === 3 && X[i] !== mix(x0, x1, .52) && i > 0 && i < X.length - 2 ? [info, 0, 3] : j === 2 ? [DARK, 0, RUBBER] : [col, paint, PAINTM]));
+  B.car = null;
   const front = sh.rows[sh.rows.length - 1], rear = sh.rows[0];
   cap(B, front.slice(0, far ? 3 : 5), 1, col, paint, PAINTM, .01); if (!far) cap(B, rear, -1, col, paint, PAINTM, .01);
   // the front above the sill: the windscreen in its frame
@@ -527,9 +525,9 @@ function truck(lv, tanker) {
   if (lv < 2) {
     rbox(B, 3.73, 1.3, 0, .04, .48, 1.5, .012, DARK);
     for (let k = 0; k < 5; k++) if (lv === 0) rbox(B, 3.755, 1.14 + k * .085, 0, .012, .025, 1.42, .006, ALLOY, 0, CHROME);
-    for (const [y, c] of [[1.66, '#d5a414'], [1.76, '#b0201a'], [2.76, '#1f7a4a']]) rbox(B, fx(y) + .004, y, 0, .012, .07, 2.3, .003, lin(c), 0, PAINTM);
+    if (lv === 0) for (const [y, c] of [[1.66, '#d5a414'], [1.76, '#b0201a'], [2.76, '#1f7a4a']]) rbox(B, fx(y) + .004, y, 0, .012, .07, 2.3, .003, lin(c), 0, PAINTM);
     rbox(B, fx(2.86) + .004, 2.87, 0, .02, .13, 1.5, .006, lin('#d5a414'), 0, PAINTM);
-    for (const s of [-1, 1]) for (const [y, c] of [[1.5, '#d5a414'], [1.62, '#b0201a']]) rbox(B, 2.88, y, s * 1.2, 1.55, .07, .014, .003, lin(c), 0, PAINTM);
+    if (lv === 0) for (const s of [-1, 1]) for (const [y, c] of [[1.5, '#d5a414'], [1.62, '#b0201a']]) rbox(B, 2.88, y, s * 1.2, 1.55, .07, .014, .003, lin(c), 0, PAINTM);
   }
   rbox(B, 3.74, .78, 0, .2, .26, 2.44, .08, lin('#2a2c30'), 0, 0);
   if (tanker) {
@@ -542,8 +540,8 @@ function truck(lv, tanker) {
     if (lv < 2) {
       for (const x of [-2.2, -.4, .9]) { tube(B, [x, 2.86, 0], [x, 3.0, 0], .26, .24, steel, 0, PAINTM, lv ? 6 : 12); }
       for (const x of [-2.9, -1.3, .8]) rbox(B, x, 1.08, 0, .22, .22, 1.8, .05, DARK);
-      for (const z of [-.24, .24]) tube(B, [-3.74, .9, z], [-3.74, 2.9, z], .022, .022, DARK);
-      for (let y = 1.05; y < 2.85; y += .3) tube(B, [-3.74, y, -.24], [-3.74, y, .24], .016, .016, DARK);
+      if (lv === 0) for (const z of [-.24, .24]) tube(B, [-3.74, .9, z], [-3.74, 2.9, z], .022, .022, DARK);
+      if (lv === 0) for (let y = 1.05; y < 2.85; y += .3) tube(B, [-3.74, y, -.24], [-3.74, y, .24], .016, .016, DARK);
       tube(B, [-3.62, 1.14, .5], [-3.9, .95, .5], .06, .06, DARK);
       for (const s of [-1, 1]) rbox(B, -.9, 1.02, s * 1.0, 4.6, .1, .18, .03, DARK);
     }
@@ -554,7 +552,7 @@ function truck(lv, tanker) {
       rbox(B, -.95, 1.62, s * 1.17, 5.55, .96, .08, .025, plank, 0, PAINTM);
       if (lv < 2) {
         for (let x = -3.65; x <= 1.8; x += lv ? 1.82 : .91) rbox(B, x, 1.62, s * 1.22, .08, 1.02, .04, .012, green, 0, PAINTM);
-        for (let x = -3.2; x <= 1.4; x += lv ? 1.82 : .91) { rbox(B, x, 1.62, s * 1.215, .62, .56, .02, .008, yel, 0, PAINTM); if (lv === 0) rbox(B, x, 1.62, s * 1.23, .36, .3, .012, .004, lin('#a5231d'), 0, PAINTM); }
+        if (lv === 0) for (let x = -3.2; x <= 1.4; x += .91) { rbox(B, x, 1.62, s * 1.215, .62, .56, .02, .008, yel, 0, PAINTM); rbox(B, x, 1.62, s * 1.23, .36, .3, .012, .004, lin('#a5231d'), 0, PAINTM); }
         rbox(B, -.95, 2.12, s * 1.19, 5.6, .09, .1, .03, yel, 0, PAINTM);
       }
     }
@@ -564,18 +562,18 @@ function truck(lv, tanker) {
     { const [a, b] = lite(B, heap, [[0, 4]]); skin(B, a, b, () => [lin('#4d5f70'), 0, CANVAS]); } if (lv < 2) cap(B, heap[0], -1, lin('#4d5f70'), 0, CANVAS); if (lv < 2) cap(B, heap[heap.length - 1], 1, lin('#4d5f70'), 0, CANVAS);
     if (lv === 0) for (const x of [-2.75, -.85, 1.05]) { const top = [[-1.17, 2.1], [-.84, 2.74], [0, 2.88], [.84, 2.74], [1.17, 2.1]]; for (let i = 0; i + 1 < top.length; i++) tube(B, [x, top[i][1], top[i][0]], [x, top[i + 1][1], top[i + 1][0]], .018, .018, lin('#c9b27a'), 0, 0, 4, false); }
   }
-  for (const s of [-1, 1]) for (const x of [2.85, -1.75, -2.95]) { wheel(B, x, s * 1.02, .52, .3); if (lv < 2 && x < 0) rbox(B, x - .66, .7, s * 1.02, .04, .55, .34, .012, DARK, 0, RUBBER); }
+  for (const s of [-1, 1]) for (const x of [2.85, -1.75, -2.95]) { wheel(B, x, s * 1.02, .52, .3); if (lv === 0 && x < 0) rbox(B, x - .66, .7, s * 1.02, .04, .55, .34, .012, DARK, 0, RUBBER); }
   for (const s of [-1, 1]) { if (lv < 2) guard(B, 2.85, .52, .17, .35, 2.8, DARK, 0); oval(B, 3.855, .8, s * .92, 1, .13, .085, [.75, .75, .72], 1); oval(B, -3.76, .92, s * .95, -1, .12, .09, [.35, .01, .008], 2); }
   if (lv < 2) { rbox(B, -3.7, .92, 0, .08, .26, 2.3, .025, DARK); plate(B, 3.85, .8, 0, 1, .5, PLY2); plate(B, -3.75, .92, 0, -1, .5, PLY2); }
   return B;
 }
 function bus(lv, double) {
   const B = vbuilder(lv), w = 1.27, x0 = -5.2, x1 = 5.2, wr = .5, R = .6, wx = [-2.9, 3.3];
-  const pillars = [x0, x0 + .1, x0 + .42];
+  const pillars = lv === 1 && double ? [x0, x0 + .42] : [x0, x0 + .1, x0 + .42];
   for (let x = x0 + .42; lv === 0 && x < x1 - .6;) { x += 1.14; pillars.push(Math.min(x, x1 - .52), Math.min(x + .1, x1 - .42)); x += .1; }
-  pillars.push(x1 - .42, x1 - .1, x1);
+  if (lv === 1 && double) pillars.push(x1 - .42, x1); else pillars.push(x1 - .42, x1 - .1, x1);
   if (lv < 2) for (const c of wx) for (let i = 0; i <= (lv ? 2 : 6); i++) pillars.push(c - Math.cos(i / (lv ? 2 : 6) * 3.1416) * R);
-  if (lv < 2) for (const c of wx) pillars.push(c - R - .012, c + R + .012);
+  if (lv < 2 && !(lv && double)) for (const c of wx) pillars.push(c - R - .012, c + R + .012);
   let X = pillars.sort((a, b) => a - b).filter((x, i, a) => x <= x1 && (!i || x - a[i - 1] > .008));
   if (lv === 2) X = [x0, x0 + .42, x1 - .42, x1];
   const isWin = (x) => x > x0 + .42 && x < x1 - .42 && (lv > 0 || !((x - (x0 + .42)) % 1.24 > 1.14));

@@ -68,6 +68,10 @@ function roadMaterial(ctx) {
         col = vec3(.24, .22, .19) * (.7 + .5 * blot + .15 * grain * near_);
       } else { col = vec3(.34, .35, .36) * (.8 + .3 * grain); rough = .55; metalnessFactor = .4; }
 
+      if (kind == 4 || kind == 8) {                            // the upright edge of a footpath or median: plain weathered concrete
+        vec3 fn = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+        if (abs(fn.y) < .5) { col = vec3(.25, .235, .21) * (.72 + .4 * vnoise(vec2(s * .7, vWorld.y * 5.)) + .15 * vnoise(vec2(s * 9., vWorld.y * 14.)) * near_); nrm = vec2(0.); rough = .9; }
+      }
       // red laterite dust and grit along the edges, litter of darker stains
       if (kind <= 2 && hw > 0.) {
         float edge = smoothstep(hw - 1.3, hw - .05, abs(t) + (vnoise(wp * .8) - .5) * .9);

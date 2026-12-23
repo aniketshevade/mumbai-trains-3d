@@ -6,7 +6,7 @@ import { People } from './life.people.js';
 import { Stalls } from './life.stalls.js';
 import { TYPES, LEVELS, boatGeo, craneGeo } from './life.models.js';
 
-const workerURL = new URL('./life.worker.js', import.meta.url);
+const workerURL = new URL('./life.worker.js', import.meta.url), ROUND = 45, BLOCK = 4, CELL = 1.5;   // ROUND: metres within which walkers step round things; CELL as in the worker
 const NEAR = 420, MID = 2200, LIGHTS = 6000, PEOPLE = 300, TILES = 2600, NEAR_CAP = 260, BOX_CAP = 6000, LIGHT_CAP = 9000, B = 250;
 const HOURS = [[0, .2], [3, .08], [5, .16], [7, .6], [9, 1], [11, .85], [14, .72], [17, .9], [19, 1], [21, .75], [23, .38], [24, .2]];
 const lin = (hex) => new THREE.Color(hex).toArray();
@@ -33,13 +33,35 @@ const BOX = [[3.7, 1.62, 1.5, '#17181a', '#e8b400'], [4.15, 1.72, 1.48], [3.7, 1
   [3.9, 1.6, 1.8, null, '#1d5fb4'], [7.5, 2.4, 2.8, null, '#8a7a60'], [7.5, 2.3, 2.9, null, '#b9bcc0'], [10.4, 2.55, 2.9, '#b21f1b', '#b21f1b'], [10.4, 2.55, 4.4, '#b21f1b', '#b21f1b'], [3, 1.3, 1.3, '#7a5a3a', '#b49a66']];
 const SHIRT = ['#e6e3da', '#9db7d6', '#2f4a73', '#7c2f2c', '#d9a23a', '#3d6b52', '#b9b3a6', '#31343a', '#c96f8a', '#eae7df', '#5d86b0'].map(lin);
 
+// number plates: a 5x7 letter table (0-9, then A-Z without I and O), one int for rows 0-3 and one for rows 4-6
+const GLYPHS = ('0:ehjlphe 1:4c4444e 2:eh1248v 3:v2421he 4:26aiv22 5:vgu11he 6:68guhhe 7:v124888 8:ehhehhe 9:ehhf12c A:ehhvhhh B:uhhuhhu C:ehggghe D:sihhhis E:vgguggv F:vgguggg G:ehgnhhf '
+  + 'H:hhhvhhh J:72222ic K:hikokih L:ggggggv M:hrllhhh N:hhpljhh P:uhhuggg Q:ehhhlid R:uhhukih S:fgge11u T:v444444 U:hhhhhhe V:hhhhha4 W:hhhllla X:hha4ahh Y:hhha444 Z:v1248gv').split(' ').map((g) => { const r = [...g.slice(2)].map((c) => parseInt(c, 32)); return `ivec2(${r[0] | r[1] << 5 | r[2] << 10 | r[3] << 15}, ${r[4] | r[5] << 5 | r[6] << 10})`; });
+const PLATE_GLSL = `const ivec2 GL[${GLYPHS.length}] = ivec2[${GLYPHS.length}](${GLYPHS.join(', ')});
+const int PX[10] = int[10](0, 6, 15, 21, 30, 36, 45, 51, 57, 63), DIST[8] = int[8](1, 2, 3, 4, 43, 46, 47, 48);
+float plateInk(vec2 g, float seed) {                          // g in letter cells: 68 across, 7 down
+  if (g.x < 0.0 || g.x >= 68.0 || g.y < 0.0 || g.y >= 7.0) return 0.0;
+  int x = int(g.x), y = int(g.y), i = 0;
+  for (int k = 1; k < 10; k++) if (x >= PX[k]) i = k;
+  int cx = x - PX[i]; if (cx > 4) return 0.0;
+  int d = DIST[int(h21(vec2(seed, 3.7)) * 7.99)], c;
+  if (i == 0) c = 21; else if (i == 1) c = 17;                // M H
+  else if (i == 2) c = d / 10; else if (i == 3) c = d % 10;
+  else if (i < 6) c = 10 + int(h21(vec2(seed, float(i) * 7.3)) * 23.99);
+  else c = int(h21(vec2(seed + 11.0, float(i) * 5.1)) * 9.99);
+  int row = y < 4 ? (GL[c].x >> (y * 5)) : (GL[c].y >> ((y - 4) * 5));
+  return float((row >> (4 - cx)) & 1);
+}
+float seam(float d) { float w = max(fwidth(d), 1e-5); return (1.0 - smoothstep(.004, .004 + w, abs(d))) * min(1.0, .014 / w); }`;
+
 // road vehicles have their own material. aAnim = (metres driven, hash + .25 braking or .5 parked, 0); see life.models.js for aLamp
 const VEHICLE = {
-  key: 'life-vehicle', params: { roughness: .55, side: THREE.DoubleSide },
+  // 'transparent' only so the contact shade can be soft: it puts vehicles after the road (renderOrder 10). Depth is still
+  // written and everything else has alpha 1; forceSinglePass keeps it one draw a mesh
+  key: 'life-vehicle-3', params: { roughness: .55, side: THREE.DoubleSide, transparent: true, forceSinglePass: true },
   vertexHead: `attribute vec3 aCol, aTint, aTint2, aAnim; attribute float aPaint, aLamp; attribute vec4 aW;
-varying vec3 vCol, vInfo, vObj, vEye, vON; varying float vLamp, vSeed, vBrake, vParked, vDist; varying vec2 vBand;`,
+varying vec3 vCol, vInfo, vObj, vEye, vON; varying float vLamp, vSeed, vBrake, vParked, vDist; varying vec2 vBand, vCar;`,
   vertex: `
-vCol = aPaint > 1.5 ? aTint2 : aPaint > .5 ? aTint : aCol; vInfo = aCol; vLamp = aLamp; vBand = aW.zw;
+vCol = aPaint > 1.5 ? aTint2 : aPaint > .5 ? aTint : aCol; vInfo = aCol; vLamp = aLamp; vBand = aW.zw; vCar = aW.xy;
 float fl = fract(aAnim.y); vSeed = floor(aAnim.y); vBrake = step(.2, fl) * step(fl, .3); vParked = step(.4, fl);
 if (aW.x > 0.0) {                                           // the wheels turn with the road
   float a = aAnim.x / aW.x, c = cos(a), s = sin(a); vec2 q = vec2(transformed.x - aW.y, transformed.y - aW.x);
@@ -50,8 +72,13 @@ vObj = transformed; vON = objectNormal;
 mat3 cIm = mat3(instanceMatrix); vec3 toCam = cameraPosition - (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
 vDist = length(toCam); vEye = vec3(dot(toCam, cIm[0]) / dot(cIm[0], cIm[0]), dot(toCam, cIm[1]) / dot(cIm[1], cIm[1]), dot(toCam, cIm[2]) / dot(cIm[2], cIm[2]));
 // riders are not on parked ones, and only some carry a second person or a load
-if (aLamp > 19.5 && (vParked > .5 || (aLamp > 21.5 && h11(vSeed * .731) > .34))) transformed = vec3(0.0);`,
-  fragmentHead: `varying vec3 vCol, vInfo, vObj, vEye, vON; varying float vLamp, vSeed, vBrake, vParked, vDist; varying vec2 vBand;
+if (aLamp > 19.5 && aLamp < 25.0 && (vParked > .5 || (aLamp > 21.5 && h11(vSeed * .731) > .34))) transformed = vec3(0.0);
+if (aLamp > 12.5 && aLamp < 13.5 && h11(vSeed * .531 + 2.0) > .55) transformed = vec3(0.0);   // a roof carrier on a share of taxis
+// contact shade: the flat fan life adds under each model (made a little wider here), and the discs under the tyres
+if (aLamp < .5 && position.y < .025 && aCol.b > .0135 && abs(aCol.r - .012) < .001) { vLamp = 30.0; vInfo = vec3(step(.001, abs(position.x) + abs(position.z)), 0.0, 0.0); transformed.xz *= vec2(1.12, 1.24); }
+vObj = transformed;`,
+  fragmentHead: `varying vec3 vCol, vInfo, vObj, vEye, vON; varying float vLamp, vSeed, vBrake, vParked, vDist; varying vec2 vBand, vCar;
+${PLATE_GLSL}
 float boxIn(vec2 p, vec2 c, vec2 r) { vec2 d = abs(p - c) - r; return 1.0 - step(0.0, max(d.x, d.y)); }
 float headIn(vec2 p, vec2 c, float r) { return 1.0 - step(r, length((p - c) * vec2(1.15, .95))); }`,
   color: `
@@ -62,16 +89,73 @@ if (vBand.x + vBand.y > 0.0) {                               // cross-fade betwe
 }
 int k = int(vLamp + .5); float hs = h11(vSeed * .37 + 1.0);
 diffuseColor.rgb = vCol; roughnessFactor = .6; metalnessFactor = .02;
-float dust = smoothstep(.8, .18, vObj.y) * (.35 + .65 * vnoise(vObj.xz * 6.0 + vObj.y * 4.0 + vSeed));
-if (k == 6) {                                                // paint under a clear coat: some faded, all dusty below
+float dust = smoothstep(.9, .2, vObj.y + .14 * vnoise(vObj.xz * 4.0 + vSeed)) * (.35 + .65 * vnoise(vObj.xz * 6.0 + vObj.y * 4.0 + vSeed));
+dust *= .85 + .3 * step(.62, vnoise(vObj.xy * 55.0 + vObj.z * 31.0)) * step(vDist, 18.0);   // splashed grit
+if (k == 30) {                                                // shade on the road: no light of its own, only how much it hides
+  diffuseColor = vec4(0.0, 0.0, 0.0, .9 * (1.0 - smoothstep(.55, 1.02, vInfo.x))); metalnessFactor = 1.0; roughnessFactor = 1.0; ao = 0.0;
+}
+else if (k == 12) {                                           // the number plate
+  float w = vInfo.y; vec2 uv = vec2(-vObj.z * sign(vON.x) / w + .5, (vObj.y - vInfo.x) / .12 + .5);
+  vec2 g = vec2((uv.x - .05) / .9 * 68.0, (.83 - uv.y) / .66 * 7.0), px = vec2(dFdx(g.x), dFdx(g.y)) * .25, py = vec2(dFdy(g.x), dFdy(g.y)) * .25;
+  float wide = max(length(vec2(px.x, py.x)), length(vec2(px.y, py.y))) * 4.0, sd = floor(vSeed + .5);
+  float ink = .25 * (plateInk(g + px + py, sd) + plateInk(g + px - py, sd) + plateInk(g - px + py, sd) + plateInk(g - px - py, sd));
+  ink = mix(.3 * boxIn(uv, vec2(.5), vec2(.45, .31)), ink, 1.0 - smoothstep(1.2, 2.3, wide));
+  float frame = (1.0 - boxIn(uv, vec2(.5), vec2(.475, .42))) * (1.0 - smoothstep(.05, .14, fwidth(uv.y)));
+  vec3 base = vInfo.z > .5 ? vec3(.82, .48, .004) : vec3(.66, .66, .63);
+  diffuseColor.rgb = mix(mix(base, vec3(.012), ink), vec3(.035), frame) * (1.0 - .25 * dust); roughnessFactor = .5;
+}
+else if (k == 6) {                                                // paint under a clear coat: some faded, all dusty below
   roughnessFactor = .24; metalnessFactor = .18;
   if (hs < .16) { diffuseColor.rgb = mix(vCol, vec3(dot(vCol, vec3(.33))) * 1.1 + .035, .34); roughnessFactor = .55; metalnessFactor = .04; diffuseColor.rgb *= .9 + .2 * vnoise(vObj.xz * 3.0 + vSeed); }
-  float m = dust * (.2 + .6 * h11(vSeed + 9.0)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.2, .15, .1), m); roughnessFactor = mix(roughnessFactor, .85, m);
+  float m = dust * (.3 + .6 * h11(vSeed + 9.0)); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.2, .15, .1), m); roughnessFactor = mix(roughnessFactor, .85, m);
+  if (vDist < 16.0 && vObj.y < 1.1) {                         // a few long thin scratches, low on the body
+    float t = (vObj.y - vObj.x * .09 - vObj.z * .05) * 38.0, row = floor(t), f = fwidth(t);
+    float sc = (1.0 - smoothstep(.04, .04 + f, abs(fract(t) - .5))) * step(.8, vnoise(vec2(vObj.x * 3.5 + vObj.z * 3.5, row * 7.7 + vSeed))) * step(h21(vec2(row, vSeed)), .14) * (1.0 - smoothstep(.2, .7, f));
+    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.34, .33, .31), sc * .35); roughnessFactor = mix(roughnessFactor, .7, sc);
+  }
+  if (vCar.x < -.5 && vDist < 32.0) {                         // shut lines: doors, sill, bonnet and boot
+    float high = step(20.0, -vCar.x - 8.0), cowl = -vCar.x - 8.0 - high * 20.0, mid = (floor(vCar.y) - 500.0) / 100.0, rear = fract(vCar.y) * 16.0 - 8.0;
+    float x = vObj.x, y = vObj.y, z = vObj.z, line = 0.0, y0 = high > .5 ? .82 : .31, y1 = high > .5 ? 1.93 : 1.1;
+    if (abs(vON.z) > .55) {
+      float third = mid - .92 > rear + .3 ? mid - .92 : -99.0;
+      float doors = max(seam(x - cowl + .12), max(seam(x - mid - .04), seam(x - third)));
+      line = max(doors * step(y0, y) * step(y, y1), seam(y - y0) * step(max(rear + .35, mid - .92), x) * step(x, cowl - .12));
+    }
+    if (vON.y > .6 && high < .5 && y < 1.15) {                // on the flat of the bonnet and boot lid
+      float az = abs(z) - .57;
+      line = max(line, max(seam(az) * step(cowl + .04, x), seam(x - cowl - .04) * step(az, 0.0)));
+      line = max(line, max(seam(az) * step(x, rear - .03), seam(x - rear + .03) * step(az, 0.0)));
+    }
+    if (vON.x < -.7 && high < .5) line = max(line, max(seam(abs(z) - .57) * step(.56, y) * step(y, 1.0), seam(y - .56) * step(abs(z), .57)));
+    diffuseColor.rgb *= 1.0 - .88 * line; roughnessFactor = mix(roughnessFactor, .8, line); metalnessFactor *= 1.0 - line;
+  }
 } else if (k == 7) { roughnessFactor = .28; metalnessFactor = .75; }
-else if (k == 8) { roughnessFactor = .85; diffuseColor.rgb = mix(vCol, vec3(.13, .1, .075), dust * .35); }
-else if (k == 9) { roughnessFactor = .9; diffuseColor.rgb = vCol * (.86 + .28 * vnoise(vObj.xz * 9.0 + vObj.y * 7.0)); }
-else if (k == 1) { roughnessFactor = .1; metalnessFactor = .45; emis = vec3(1.0, .92, .75) * uDark * 5.0 * (1.0 - vParked); }
-else if (k == 2) { roughnessFactor = .18; emis = vec3(1.0, .035, .008) * ((1.0 - vParked) * uDark * 2.0 + vBrake * (1.4 + uDark * 3.0)); }
+else if (k == 8) {                                            // rubber and black plastic; tyre walls have raised rings
+  roughnessFactor = .85; diffuseColor.rgb = mix(vCol, vec3(.16, .125, .09), dust * .5);
+  if (vCar.x > 0.0 && abs(vON.z) > .25 && vDist < 25.0) { float d = length(vObj.xy - vec2(vCar.y, vCar.x)) / vCar.x; diffuseColor.rgb *= 1.0 + 1.5 * max(seam((d - .77) * vCar.x), seam((d - .9) * vCar.x)); }
+}
+else if (k == 13) { roughnessFactor = .4; metalnessFactor = .6; }
+else if (k == 9) {                                            // canvas: sagging folds, seams stitched along the edges
+  float fold = sin(vObj.x * 9.0 + 4.0 * vnoise(vObj.xz * 2.5 + vSeed) + vObj.y * 5.0);
+  roughnessFactor = .92; diffuseColor.rgb = vCol * (.84 + .2 * vnoise(vObj.xz * 9.0 + vObj.y * 7.0) + .1 * fold * fold * fold);
+  if (vDist < 20.0) {
+    float along = abs(vON.z) > .7 ? vObj.x : vObj.x + vObj.z, dash = step(fract(along * 28.0), .62);
+    float st = max(seam(abs(vObj.z) - .5) * step(.5, vON.y), max(seam(vObj.y - 1.68), seam(vObj.y - .92)) * step(vON.y, .5));
+    diffuseColor.rgb *= 1.0 - .55 * st * dash; diffuseColor.rgb *= 1.0 - .2 * dust;
+  }
+}
+else if (k == 1 || k == 2) {                                  // lamps: a pattern set a little behind the lens
+  vec3 p = vObj + normalize(vObj - vEye) * .035; float soft = 1.0 - smoothstep(.006, .02, fwidth(p.y) + fwidth(p.z));
+  if (k == 1) {
+    float flute = mix(.5, smoothstep(-.6, .6, sin(p.z * 210.0)), soft), bowl = vnoise(p.zy * 26.0 + 3.0);
+    diffuseColor.rgb = vCol * (.35 + .5 * flute + .45 * bowl); roughnessFactor = .07; metalnessFactor = .7;
+    emis = vec3(1.0, .92, .75) * uDark * 5.0 * (1.0 - vParked) * (.75 + .5 * flute);
+  } else {
+    float band = mix(.6, step(.3, fract(p.y * 24.0)), soft), prism = mix(.5, step(.5, fract((p.y + p.z) * 60.0)), soft);
+    diffuseColor.rgb = vCol * (.45 + .6 * band + .35 * prism * band); roughnessFactor = .08; metalnessFactor = .25;
+    emis = vec3(1.0, .035, .008) * ((1.0 - vParked) * uDark * 2.0 + vBrake * (1.4 + uDark * 3.0)) * (.25 + .75 * band);
+  }
+}
 else if (k == 3 || k == 4) {                                  // glass: the seats and people behind it, the sky on it
   vec3 rd = vObj - vEye; float sill = vInfo.y; vec3 inner = vec3(.012, .014, .017);
   float lit = k == 4 ? 1.0 : 0.0, body = 0.0, skin = 0.0, open = 0.0;
@@ -187,7 +271,7 @@ if (vLamp > .5) {
     if (spots && !ctx.asked?.includes('harbour')) this.moored(inst, spots);   // the harbour layer has better boats and cranes
     this.crowd = new Map();
     for (const c of spots ? spots.crowds : []) { const k = `${Math.floor(c[0] / B)}_${Math.floor(c[1] / B)}`; if (!this.crowd.has(k)) this.crowd.set(k, []); this.crowd.get(k).push(c); }
-    this.frustum = new THREE.Frustum(); this.pm = new THREE.Matrix4(); this.sph = new THREE.Sphere();
+    this.frustum = new THREE.Frustum(); this.pm = new THREE.Matrix4(); this.wide = new THREE.Matrix4(); this.sph = new THREE.Sphere();
   },
 
   // boats and cranes never leave their places: filled once
@@ -256,6 +340,31 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     }
     for (const [key, T] of this.tiles) if (T.data && dist(T.ox, T.oz) > R * 1.3) this.tiles.delete(key);
   },
+  walksNear(T, cam, r) {
+    const out = [], S = T.walks; for (let j = 0; j * 4 < S.length; j++) if (Math.hypot(S[j * 4] - cam.x, S[j * 4 + 1] - cam.y, S[j * 4 + 2] - cam.z) - S[j * 4 + 3] < r) out.push(j); return out;
+  },
+  // is this point on a carriageway?
+  onRoad(x, z) {
+    for (const T of this.tiles.values()) if (T.data && x >= T.ox && z >= T.oz && x < T.ox + T.size && z < T.oz + T.size) {
+      const N = Math.ceil(T.size / CELL), i = Math.floor((z - T.oz) / CELL) * N + Math.floor((x - T.ox) / CELL); return T.data.road[i >> 3] >> (i & 7) & 1;
+    }
+    return 0;
+  },
+  // what a walker near the viewer has to go round, as circles, by block of BLOCK metres
+  gather(ctx, cam) {
+    const G = this.things = new Map(); if (ctx.view.alt > 120) return;
+    const put = (x, z, r) => {
+      if (Math.hypot(x - cam.x, z - cam.z) > ROUND + 14) return; const c = [x, z, r], R = r + 2;
+      for (let b = Math.floor((z - R) / BLOCK); b <= Math.floor((z + R) / BLOCK); b++) for (let a = Math.floor((x - R) / BLOCK); a <= Math.floor((x + R) / BLOCK); a++) { const k = a * 65536 + b; (G.get(k) || G.set(k, []).get(k)).push(c); }
+    };
+    const trees = ctx.layers.trees, inside = (T, m) => cam.x > T.ox - m && cam.z > T.oz - m && cam.x < T.ox + T.size + m && cam.z < T.oz + T.size + m;
+    for (const T of trees && trees.tiles ? trees.tiles.values() : []) if (T.data && inside(T, 90)) for (let i = 0, p = T.data.p; i < p.length; i += 4) put(T.ox + p[i], T.oz + p[i + 2], .3);
+    for (const T of this.tiles.values()) if (T.data && inside(T, 90)) {
+      const P = T.data.parked, S = T.data.stalls;
+      for (let i = 0; i < P.length; i += 7) { const [L, W] = BOX[P[i + 5]]; for (const s of L > 2.4 ? [-.33, 0, .33] : [0]) put(P[i] + P[i + 3] * L * s, P[i + 2] + P[i + 4] * L * s, W / 2 + .1); }
+      for (let i = 0; i < S.length; i += 6) put(S[i], S[i + 2], .75);
+    }
+  },
   // a sphere round every lane and walk, so whole ones can be skipped
   index(T) {
     const P = T.data.pts, ball = (L, stride) => {
@@ -280,7 +389,8 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     const cam = ctx.camera.position, far = ctx.quality.far, t = ctx.U.uTime.value, dark = ctx.time.dark, h = ctx.time.sec / 3600;
     let k = 0; while (k < HOURS.length - 2 && h > HOURS[k + 1][0]) k++;
     const busy = HOURS[k][1] + (HOURS[k + 1][1] - HOURS[k][1]) * (h - HOURS[k][0]) / (HOURS[k + 1][0] - HOURS[k][0]);
-    this.frustum.setFromProjectionMatrix(this.pm.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse));
+    this.wide.copy(ctx.camera.projectionMatrix); this.wide.elements[0] *= .86; this.wide.elements[5] *= .86;   // a little more than the view, as far things are placed every third frame
+    this.frustum.setFromProjectionMatrix(this.pm.multiplyMatrices(this.wide, ctx.camera.matrixWorldInverse));
     const near = NEAR * far, mid = MID * far, lit = dark > .15, reach = lit ? LIGHTS * far : mid, up = ctx.view.alt;
     for (const m of this.cars) m.userData.n = 0;
     let nb = 0, nl = 0;
@@ -293,8 +403,9 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     // roll is metres driven (it turns the wheels); brake lights the tail lamps
     const vehicle = (type, seed, x, y, z, fx, fy, fz, d, moving, roll = 0, brake = false) => {
       if (noBus && (type === 11 || type === 12)) type = 2 + seed % 3;
-      if (lit && moving && nl < LIGHT_CAP) { LA[nl * 3] = x; LA[nl * 3 + 1] = y + .8; LA[nl * 3 + 2] = z; const fl = Math.hypot(fx, fz) || 1; LD[nl * 2] = fx / fl; LD[nl * 2 + 1] = fz / fl; nl++; }
-      if (d > mid) return;
+      if (!whole && d >= near) return;
+      if (whole && lit && moving && nl < LIGHT_CAP) { LA[nl * 3] = x; LA[nl * 3 + 1] = y + .8; LA[nl * 3 + 2] = z; const fl = Math.hypot(fx, fz) || 1; LD[nl * 2] = fx / fl; LD[nl * 2 + 1] = fz / fl; nl++; }
+      if (d > mid || (moving && d < 3.2 && ctx.view.alt < 5)) return;                 // never through the head of somebody standing in the lane
       let paint = PAINTS[type][(seed >>> 8) % PAINTS[type].length];
       if (d < near) {
         this.sph.center.set(x, y + 1.5, z); this.sph.radius = 7; if (!this.frustum.intersectsSphere(this.sph)) return;
@@ -317,18 +428,29 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     };
     this.box ||= BOX.map(([L, W, H, body, top]) => ({ L, W, H, body: body && lin(body), top: top && lin(top) }));
     const folk = this.folk, person = (seed, x, y, z, fx, fz, mode, walked, as) => {
+      const near = as === undefined && Math.hypot(x - cam.x, z - cam.z) < ROUND && this.things.get(Math.floor(x / BLOCK) * 65536 + Math.floor(z / BLOCK));
+      if (near) for (const [ax, az, r] of near) {                 // trunks, parked vehicles, stalls: walk round them, never stand in them
+        const dx = x - ax, dz = z - az, l = Math.hypot(fx, fz) || 1, along = (dx * fx + dz * fz) / l, lat = (dz * fx - dx * fz) / l;
+        if (mode !== 1) { if (Math.hypot(dx, dz) < r) return; continue; }
+        const room = (r + .25) * Math.min(1, (r + 2 - Math.abs(along)) / 1.6), way = lat < 0 ? -1 : 1;
+        if (room > 0 && Math.abs(lat) < room) { x += -fz / l * way * (room - Math.abs(lat)); z += fx / l * way * (room - Math.abs(lat)); }
+      }
       this.sph.center.set(x, y + 1, z); this.sph.radius = 2.5; if (this.frustum.intersectsSphere(this.sph)) folk.add(seed, x, y, z, fx, fz, mode, walked, as);
-    }, inView = { add: person };
+    }, inView = { add: (...a) => { a[8] ??= -1; person(...a); } };              // sellers and buyers stand where their stall puts them
     // what stands still is looked through only when the viewer has moved a little; SLACK is what may come into reach before that
     const old = this.stillAt, SLACK = 12;
     const fresh = !old || old.tiles !== this.arrived || old.reach !== mid || Math.hypot(old.x - cam.x, old.y - cam.y, old.z - cam.z) > SLACK;
+    const turned = Math.abs(ctx.view.bearing - this.bearing) > 4, whole = fresh || turned || this.frame % 3 === 0;   // whole: far traffic and lamps too
+    if (whole) this.bearing = ctx.view.bearing;
+    if (fresh) this.gather(ctx, cam);
     if (fresh) this.stillAt = { x: cam.x, y: cam.y, z: cam.z, tiles: this.arrived, reach: mid };
     const close = (A, stride, r) => {
       const out = [], rr = (r + SLACK) ** 2;
       for (let i = 0; i < A.length; i += stride) if ((A[i] - cam.x) ** 2 + (A[i + 1] - cam.y) ** 2 + (A[i + 2] - cam.z) ** 2 < rr) out.push(i);
       return out;
     };
-    folk.begin(); this.stalls.begin();
+    const stock = fresh || this.frame % 8 === 0;                  // stalls stand still: sorted into near and far now and then
+    folk.begin(); if (stock) this.stalls.begin();
     const out = this.out ||= [0, 0, 0, 0, 0, 0];
     // the slope under a vehicle is taken over its length, never from two points close together, and no road is steeper than 12 %
     const height = (P, C, a, n, s) => { let lo = a, hi = a + n - 1; while (hi - lo > 1) { const m = lo + hi >> 1; if (C[m] > s) hi = m; else lo = m; } return P[lo * 3 + 1] + (P[hi * 3 + 1] - P[lo * 3 + 1]) * Math.max(0, Math.min(1, (s - C[lo]) / (C[hi] - C[lo] || 1))); };
@@ -349,7 +471,7 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       if (d0 > reach) continue;
       const { pts: P, lanes: L, walks: W, parked, stalls, folk: F } = T.data, C = T.cum;
       for (let i = 0, j = 0; i < L.length; i += 8, j++) {
-        const cls = L[i + 5]; if (!seen(T.lanes, j, cls < 5 ? reach : mid)) continue;
+        const cls = L[i + 5]; if (!seen(T.lanes, j, !whole ? near : cls < 5 ? reach : mid)) continue;
         const a = L[i], n = L[i + 1], len = L[i + 2], v = L[i + 3], count = Math.floor(len / L[i + 4] + (L[i + 7] % 100) / 100); if (!count) continue;
         const junction = L[i + 6], seed = L[i + 7], gap = len / count;
         const share = busy * (cls < 3 ? 1 : .9), speed = v * (1.5 - .6 * busy);
@@ -366,8 +488,9 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
           vehicle(type, r, out[0], out[1], out[2], out[3], out[4], out[5], d, true, s, cls > 0 && Math.sin((s - junction) / 41) < -.3);
         }
       }
-      if (d0 < PEOPLE * 1.2) for (let i = 0, j = 0; i < W.length; i += 5, j++) {
-        if (!seen(T.walks, j, PEOPLE)) continue;
+      if (fresh || !T.still) T.still = { walks: this.walksNear(T, cam, PEOPLE + SLACK), folk: close(F, 6, PEOPLE + 40), parked: close(parked, 7, mid * .5), stalls: close(stalls, 6, 600) };
+      if (d0 < PEOPLE * 1.2) for (const j of T.still.walks) {
+        const i = j * 5; if (!seen(T.walks, j, PEOPLE)) continue;
         const a = W[i], n = W[i + 1], len = W[i + 2], seed = W[i + 3], cls = W[i + 4], count = Math.floor(len / (cls <= 4 ? 9 : 17));
         const pace = .85 + (seed % 40) / 100;                    // one pace for a whole line, so nobody walks through anybody
         for (let q = 0; q < count; q++) {
@@ -380,7 +503,6 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
         }
       }
       // twos and threes talking at the back of a wide footpath
-      if (fresh || !T.still) T.still = { folk: close(F, 6, PEOPLE + 40), parked: close(parked, 7, mid * .5), stalls: close(stalls, 6, 600) };
       if (d0 < PEOPLE) for (const i of T.still.folk) if (Math.hypot(F[i] - cam.x, F[i + 2] - cam.z) < PEOPLE && (F[i + 5] & 255) / 255 < busy + .1) person(F[i + 5], F[i], F[i + 1], F[i + 2], F[i + 3], F[i + 4], 3);
       if (d0 < mid * .6) for (const i of T.still.parked) {
         const x = parked[i], y = parked[i + 1], z = parked[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > mid * .5) continue;
@@ -389,13 +511,14 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       }
       if (d0 < 700) for (const i of T.still.stalls) {      // each with its seller and buyers (life.stalls.js)
         const x = stalls[i], y = stalls[i + 1], z = stalls[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > 600) continue;
-        this.stalls.add(x, y, z, stalls[i + 3], stalls[i + 4], stalls[i + 5], d, d < PEOPLE ? inView : null);
+        if (stock || d < PEOPLE) this.stalls.add(x, y, z, stalls[i + 3], stalls[i + 4], stalls[i + 5], d, d < PEOPLE ? inView : null, stock);
       }
     }
     // people who have somewhere to be still: beaches, maidans, station fronts
     const cx = Math.floor(cam.x / B), cz = Math.floor(cam.z / B), hourly = dark > .7 ? .35 : 1;
     if (up < PEOPLE) for (let y = cz - 2; y <= cz + 2; y++) for (let x = cx - 2; x <= cx + 2; x++) {
       for (const [px, pz, kind] of this.crowd.get(`${x}_${y}`) || []) {
+        if (kind === 2 && this.onRoad(px, pz)) continue;             // station fronts: not on the road
         const py = ctx.groundHeight(px, pz) + .08; if (Math.hypot(px - cam.x, py - cam.y, pz - cam.z) > PEOPLE) continue;
         const r = hash(px * 10, pz * 10); if ((r & 255) / 255 > hourly) continue;
         const th = (r >>> 8 & 1023) / 163, moving = kind === 1 ? r % 3 === 0 : r % 5 === 0;
@@ -410,7 +533,8 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       const a = mesh.geometry.attributes;
       for (const [attr, size] of [[mesh.instanceMatrix, 16], [a.aTint, 3], [a.aTint2, 3], ...(anim ? [[a.aAnim, 3]] : [])]) { attr.clearUpdateRanges(); attr.addUpdateRange(0, n * size); attr.needsUpdate = true; }
     };
-    this.cars.forEach((m) => send(m, m.userData.n, true)); send(this.boxes, nb); folk.end(); this.stalls.end();
+    this.cars.forEach((m) => send(m, m.userData.n, true)); if (whole) send(this.boxes, nb); folk.end(); if (stock) this.stalls.end();
+    if (!whole) return;
     const g = this.lights.geometry; g.instanceCount = nl; this.lights.visible = nl > 0;
     for (const [a, size] of [[g.attributes.aAt, 3], [g.attributes.aDir, 2]]) if (nl) { a.clearUpdateRanges(); a.addUpdateRange(0, nl * size); a.needsUpdate = true; }
   },

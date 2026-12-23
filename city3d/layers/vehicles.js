@@ -86,7 +86,7 @@ function rebuild(ctx) {
   const c = ctx.camera.position; let every = 0; near = 0;       // redraw the shadows every so many frames; 0: nothing that casts one here has moved
   for (const it of list) {
     const [x, z] = ctx.geo.toLocal(it.lon, it.lat), d = Math.hypot(x - c.x, z - c.z); if (d > 2500) continue;
-    near += x + z * 1.7; const n = d < 60 ? 1 : d < 150 ? 2 : 6; every = every ? Math.min(every, n) : n;
+    near += x + z * 1.7; const n = d < 60 && ctx.view.alt > 30 ? 1 : d < 150 ? 2 : 6; every = every ? Math.min(every, n) : n;
   }
   return Math.abs(near - cast) < .05 ? 0 : every;
 }

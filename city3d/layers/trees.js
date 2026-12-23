@@ -12,26 +12,56 @@ const TWO = new Set([S.rain, S.peepal, S.copper, S.mango, S.coconut, S.mixed]);
 const workerURL = new URL('./trees.worker.js', import.meta.url);
 
 /* ---------- materials ---------- */
+// Street trees (the forest ones are drawn 28 % wider) keep a clear stem however small they are, and have a soil pit; some are painted.
+const SHAPE = `
+float sy_ = instanceMatrix[1][1], sx_ = length(instanceMatrix[0].xyz), st_ = step(sx_, sy_ * 1.14);
+if (aLeaf < .5 && uv.x >= 12.0) { transformed.y /= sy_; transformed.xz /= sx_; transformed *= st_; }
+else if (st_ > .5 && aPrune.x > 0.0 && sy_ < 1.0) { float f = aPrune.x, g = min(f / sy_, aPrune.y * .6); transformed.y = transformed.y < f ? transformed.y * g / f : g + (transformed.y - f) * (aPrune.y - g) / (aPrune.y - f); }
+vH = transformed.y * sy_; vPaint = st_ * step(fract(sin(dot(instanceMatrix[3].xz, vec2(12.9898, 78.233))) * 43758.5453), .32);
+`;
 const WIND = `
 float ph_ = instanceMatrix[3].x * .13 + instanceMatrix[3].z * .17, hi_ = max(transformed.y, 0.0);
 transformed.xz += vec2(sin(uTime * 1.1 + ph_), cos(uTime * .83 + ph_ * 1.3)) * hi_ * hi_ * .0012;
 if (aLeaf > .5 && aLeaf < 1.5) transformed += sin(uTime * 2.7 + ph_ * 3.0 + position.x * 2.1 + position.z * 1.7) * .045 * vec3(.6, 1.0, .6);
 `;
 function treeMaterial(ctx, atlas) {
-  const head = `attribute vec3 aCol; attribute float aLeaf, aShade; attribute vec4 aTint; varying vec3 vCol; varying vec4 vTint; varying vec2 vUvT; varying float vLeaf, vShade;`;
+  const head = `attribute vec3 aCol; attribute vec2 aPrune; attribute float aLeaf, aShade; attribute vec4 aTint; varying vec3 vCol; varying vec4 vTint; varying vec2 vUvT; varying float vLeaf, vShade, vH, vPaint;`;
   const m = ctx.material({
-    key: 'tree-solid', params: { side: THREE.DoubleSide, roughness: .85 }, uniforms: { uLeaf: { value: atlas } },
+    key: 'tree-solid-street', params: { side: THREE.DoubleSide, roughness: .85 }, uniforms: { uLeaf: { value: atlas } },
     vertexHead: head,
-    vertex: `vCol = aCol; vTint = aTint; vUvT = uv; vLeaf = aLeaf; vShade = aShade;\n${WIND}`,
-    fragmentHead: `uniform sampler2D uLeaf; varying vec3 vCol; varying vec4 vTint; varying vec2 vUvT; varying float vLeaf, vShade;
+    vertex: `vCol = aCol; vTint = aTint; vUvT = uv; vLeaf = aLeaf; vShade = aShade;\n${SHAPE}${WIND}`,
+    fragmentHead: `uniform sampler2D uLeaf; varying vec3 vCol; varying vec4 vTint; varying vec2 vUvT; varying float vLeaf, vShade, vH, vPaint;
 float n3_(vec3 p) { return vnoise(p.xz + p.y * vec2(.71, .53)); }`,
     color: `
-if (vLeaf < .5) { diffuseColor.rgb = vCol * (.7 + .6 * vnoise(vec2(vUvT.x * 46.0, vWorld.y * 3.5))) * (.6 + .4 * vShade); ao = .75; }
+// from the footpath the greens are dustier and darker; from the air nothing changes
+float street = (1.0 - smoothstep(30.0, 140.0, uAlt)) * (1.0 - smoothstep(250.0, 900.0, distance(vWorld, cameraPosition)));
+if (vLeaf < .5) {
+  float style = floor(vUvT.x * .5), round_ = vUvT.x - 2.0 * style; vec3 c = vCol;
+  vec2 q = vec2(vWorld.x + vWorld.z * .73, vWorld.y); float fine = 1.0 - smoothstep(.25, 1.0, length(fwidth(q)) * 12.0), n = vnoise(q * vec2(14.0, 9.0)), b = vnoise(q * 2.3);
+  if (style < .5) c *= .7 + .6 * vnoise(vec2(round_ * 46.0, vWorld.y * 3.5));
+  else if (style > 5.5) {
+    float paving = step(.7 + .2 * vnoise(vWorld.xz * 7.0), round_);
+    c = mix(vec3(.085, .055, .034) * (.6 + .8 * vnoise(vWorld.xz * 13.0)), vCol * (.8 + .4 * vnoise(vWorld.xz * 4.0)), paving);
+  } else {
+    if (style < 1.5) c *= 1.15 + (n - .5) * .5 * fine - .65 * fine * (1.0 - smoothstep(.02, .12, abs(vnoise(q * vec2(15.0, 3.2)) - .5)));       // dark and cracked
+    else if (style < 2.5) c *= .95 + .2 * cos(round_ * 31.4 + b * 3.0) + (b - .5) * .35;                                                        // pale, fluted
+    else if (style < 3.5) c *= 1.0 + (b - .5) * .4 + (n - .5) * .2 * fine;                                                                      // smooth grey
+    else if (style < 4.5) c *= .95 + (vnoise(q * vec2(11.0, 1.1)) - .5) * .7 * fine + (b - .5) * .3;
+    else c *= .95 + (vnoise(q * vec2(17.0, 5.0)) - .5) * .8 * fine + (b - .5) * .4;
+    float h = vH + (n - .5) * .06;                                              // the municipal paint: geru below, lime above, geru edge
+    if (vPaint > .5 && h < 1.3) c = mix(c, h < .72 || h > 1.2 ? vec3(.18, .062, .04) : vec3(.5, .48, .43), .8 + .3 * (b - .5));
+  }
+  diffuseColor.rgb = c * (.6 + .4 * vShade); ao = .75;
+}
 else {
   vec3 tint = pow(vTint.rgb, vec3(2.2)); float lum = 1.0;
   if (vLeaf < 1.5) {
-    vec4 t = texture2D(uLeaf, vUvT); vec2 fw = fwidth(vUvT * vec2(1024.0, 256.0));
-    if (t.a * (1.0 + max(0.0, log2(max(fw.x, fw.y))) * .3) < .42) discard;
+    vec4 t = texture2D(uLeaf, vUvT); float a = t.a;
+    if (vUvT.x < .75 || vUvT.y > .5) {                                          // a card seen edge-on would be a long blade: thin it away
+      float e = abs(dot(normalize(cross(dFdx(vWorld), dFdy(vWorld))), normalize(cameraPosition - vWorld)));
+      a *= mix(1.0, smoothstep(.08, .38, e), street);
+    }
+    if (a < .42) discard;
     lum = t.r * 1.9 + .12; tint *= mix(vec3(1.0), t.rgb / max(t.r, .05), .6);
   } else {
     vec3 q = vWorld * 1.35; float d = n3_(q), e = n3_(vWorld * 3.3);
@@ -39,14 +69,16 @@ else {
     if (facing < .75 && d * .5 + e * .5 > facing * .9 + .2) discard;           // a ragged, leafy edge
     lum = mix(1.0, .5 + d * .75 + e * .3, 1.0 - smoothstep(.5, 3.0, length(fwidth(q))));
   }
-  diffuseColor.rgb = tint * lum * vShade * 1.12;
+  diffuseColor.rgb = tint * vCol * lum * vShade * 1.12;
   if (vTint.a > .1) {
     bool red = vTint.a > .65;
     if (n3_(vWorld * .8) < (red ? vTint.a - .34 : vTint.a * .8 - .02)) diffuseColor.rgb = (red ? vec3(.55, .07, .012) : vec3(.72, .44, .02)) * lum * vShade;
   }
+  vec3 dusty = mix(diffuseColor.rgb, dot(diffuseColor.rgb, vec3(.25, .65, .1)) * vec3(1.08, 1.0, .8), .3) * .8;
+  diffuseColor.rgb = mix(diffuseColor.rgb, dusty, street);
   ao = clamp(vShade, .35, 1.0);
   float back = pow(max(dot(normalize(vWorld - cameraPosition), uSun), 0.0), 3.0);        // light through the leaves
-  emis = diffuseColor.rgb * uSunCol * (.1 + .7 * back) * (1.0 - uDark) * smoothstep(-.02, .2, uSun.y);
+  emis = diffuseColor.rgb * uSunCol * (mix(.1, .02, street) + back * mix(vec3(.7), vec3(.55, .62, .2), street)) * (1.0 - uDark) * smoothstep(-.02, .2, uSun.y);
 }`,
     // both faces of a leaf card are lit from the crown's outside; a solid crown is broken into clumps of leaves
     normal: `normal = normalize(vNormal);
@@ -55,12 +87,12 @@ if (vLeaf > 1.5) { vec3 q = vWorld * 1.1; float f = 1.0 - smoothstep(.5, 2.5, le
   const depth = new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, side: THREE.DoubleSide });
   depth.onBeforeCompile = (sh) => {
     Object.assign(sh.uniforms, { uLeaf: { value: atlas }, uTime: ctx.U.uTime });
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\nuniform float uTime; attribute float aLeaf; varying vec2 vUvT; varying float vLeaf;`)
-      .replace('#include <begin_vertex>', `vec3 transformed = vec3(position); vUvT = uv; vLeaf = aLeaf;\n${WIND}`);
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\nuniform float uTime; attribute float aLeaf; attribute vec2 aPrune; varying vec2 vUvT; varying float vLeaf; float vH, vPaint;`)
+      .replace('#include <begin_vertex>', `vec3 transformed = vec3(position); vUvT = uv; vLeaf = aLeaf;\n${SHAPE}${WIND}`);
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform sampler2D uLeaf; varying vec2 vUvT; varying float vLeaf;`)
       .replace('void main() {', `void main() {\nif (vLeaf > .5 && vLeaf < 1.5 && texture2D(uLeaf, vUvT).a < .4) discard;`);
   };
-  depth.customProgramCacheKey = () => 'tree-depth';
+  depth.customProgramCacheKey = () => 'tree-depth-street';
   return { m, depth };
 }
 

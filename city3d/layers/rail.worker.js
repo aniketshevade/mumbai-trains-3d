@@ -31,7 +31,7 @@ class Mesh {
     if (!n) { const l = Math.hypot(cx, cy, cz) || 1; n = [cx / l, cy / l, cz / l]; if (n[1] < 0) n = [-n[0], -n[1], -n[2]]; }
     const flip = cx * n[0] + cy * n[1] + cz * n[2] < 0, v = this.v, P = [a, b, c, d];
     for (let j = 0; j < 4; j++) this.vert(P[j], n, col, uv ? uv[j][0] : 0, uv ? uv[j][1] : 0, q, k, fat && fat[j]);
-    if (flip) { this.tri(v, v + 2, v + 1); this.tri(v, v + 3, v + 2); } else { this.tri(v, v + 1, v + 2); this.tri(v, v + 2, v + 3); }
+    if (flip) { this.tri(v, v + 2, v + 1); if (d !== a) this.tri(v, v + 3, v + 2); } else { this.tri(v, v + 1, v + 2); if (d !== a) this.tri(v, v + 2, v + 3); }
   }
   // a box centred at (x, z), from y0 to y1, half length hl along angle a (in x-z) and half width hw across it
   box(x, z, y0, y1, a, hl, hw, col, k = 0, bottom = false) {
@@ -78,11 +78,15 @@ class Mesh {
       this.tri(v, v + 1, v + 2); this.tri(v, v + 2, v + 3); this.tri(v, v + 2, v + 1); this.tri(v, v + 3, v + 2);
     }
   }
-  pack(ox, oz) {
+  pack(ox, oz, indexed = true) {
     if (!this.v) return null;
     const p = new Float32Array(this.p.length); for (let i = 0; i < p.length; i += 3) { p[i] = this.p[i] - ox; p[i + 1] = this.p[i + 1]; p[i + 2] = this.p[i + 2] - oz; }
-    const n = new Int8Array(this.n.length); for (let i = 0; i < n.length; i++) n[i] = Math.round(this.n[i] * 127);
-    return { p, n, c: new Uint8Array(this.c), uv: new Float32Array(this.uv), k: new Uint8Array(this.k), i: new Uint32Array(this.i), f: this.f && new Float32Array(this.f) };
+    const n = new Int8Array(this.n.length);
+    for (let i = 0; i < n.length; i += 3) {
+      const k = 127 / Math.sqrt(this.n[i] ** 2 + this.n[i + 1] ** 2 + this.n[i + 2] ** 2);
+      for (let j = i; j < i + 3; j++) n[j] = Math.round(this.n[j] * k);
+    }
+    return { p, n, c: new Uint8Array(this.c), uv: new Float32Array(this.uv), k: new Uint8Array(this.k), i: indexed ? new Uint32Array(this.i) : null, f: this.f && new Float32Array(this.f) };
   }
 }
 
@@ -189,6 +193,26 @@ function thin(p, tol, max) {
 }
 
 /* ---------- bridges: the deck points as the live map draws them, cut into segments by chunk ---------- */
+// Bisect the turn. On a very short inside corner the two mitres must stop before they cross.
+function joins(F, width) {
+  const dir = [];
+  for (let i = 1; i < F.length; i++) {
+    const dx = F[i].x - F[i - 1].x, dz = F[i].z - F[i - 1].z, l = Math.hypot(dx, dz);
+    dir.push({ x: dx / l, z: dz / l, l });
+  }
+  for (let i = 0; i < F.length; i++) {
+    const a = dir[i - 1] || dir[i], b = dir[i] || a, q = 1 + a.x * b.x + a.z * b.z;
+    const k = 1 / Math.max(0.4, q);
+    F[i].nx = -(a.z + b.z) * k; F[i].nz = (a.x + b.x) * k;
+  }
+  for (let i = 0; i < dir.length; i++) {
+    const a = F[i], b = F[i + 1], d = dir[i];
+    const turn = width * Math.abs(a.nx * b.nz - a.nz * b.nx);
+    const room = 0.94 * d.l * Math.min(a.nz * d.x - a.nx * d.z, b.nz * d.x - b.nx * d.z);
+    if (turn > room) for (const p of [a, b]) { p.nx *= room / turn; p.nz *= room / turn; }
+  }
+}
+
 function bridgeSegments(d, list, chunk) {
   for (const [kind, w, peak, enc, cross, , joined] of list) {
     const line = geo.decode(enc, 1e5);
@@ -211,10 +235,9 @@ function bridgeSegments(d, list, chunk) {
     const mid = P[P.length >> 1].at;
     const br = { kind, peak, sea, atal: all.L > 7000 && mid[0] > 72.85 && mid[0] < 73.03 && mid[1] > 18.94 && mid[1] < 19.01,
       hw: sea ? SEALINK.deckHW : kind ? w / 2 : w / 2 + 0.5, aw: sea ? SEALINK.asphaltHW : w / 2 - 0.1, pt: fine.map((p) => { const [x, z] = geo.toLocal(...p.at); return { x, z, h: p.h, s: p.s, g: G(x, z) }; }) };
-    for (let i = 0; i < br.pt.length; i++) {
-      const a = br.pt[Math.max(0, i - 1)], b = br.pt[Math.min(br.pt.length - 1, i + 1)], L = Math.hypot(b.x - a.x, b.z - a.z) || 1;
-      br.pt[i].nx = -(b.z - a.z) / L; br.pt[i].nz = (b.x - a.x) / L;
-    }
+    br.pt = br.pt.filter((p, i, a) => !i || Math.hypot(p.x - a[i - 1].x, p.z - a[i - 1].z) > 0.05);
+    if (br.pt.length < 2) continue;
+    joins(br.pt, br.hw);
     for (let i = 0; i < br.pt.length - 1; i++) chunk((br.pt[i].x + br.pt[i + 1].x) / 2, (br.pt[i].z + br.pt[i + 1].z) / 2).bridges.push([br, i]);
   }
 }
@@ -230,7 +253,8 @@ function bridge(M, N, lamps, br, i, d) {
   if (k === 0) { strip(-aw, aw, 0.03, C.asphalt, K.asphalt, aw); strip(-hw, -aw, 0.02, C.barrier, K.conc); strip(aw, hw, 0.02, C.barrier, K.conc); }
   else strip(-hw, hw, -0.02, C.conc2, K.conc);
   for (const sd of [1, -1]) {
-    const sn = [a.nx * sd, 0, a.nz * sd], o = sd * hw, og = sd * Math.max(0.6, hw - 0.9);
+    const sn = [(a.z - b.z) * sd, 0, (b.x - a.x) * sd], o = sd * hw, og = sd * Math.max(0.6, hw - 0.9);
+    const length = Math.hypot(sn[0], sn[2]); sn[0] /= length; sn[2] /= length;
     const wall = k ? 0.25 : 1;
     const uv = [[a.s, 0], [b.s, 0], [b.s, 1], [a.s, 1]];
     const foot = (p, t) => (low ? p.g - 0.2 : t - 0.55);
@@ -397,7 +421,9 @@ function platform(M, N, lamps, boards, pl) {
     const at = (o, h) => [f.x + f.nx * o, gy[i] + h, f.z + f.nz * o];
     M.quad(at(-f.w, 0), at(f.w, 0), at(f.w, PF), at(-f.w, PF), [sign * f.ux, 0, sign * f.uz], C.conc, K.conc);
     if (!pl.n || n < 5) continue;
-    const q = F[i - sign], y = gy[i - sign] + PF;
+    const q = { ...F[i - sign] }, y = gy[i - sign] + PF;
+    // Halfway along the end bay, clear of the roof post.
+    q.x = (q.x + f.x) / 2; q.z = (q.z + f.z) / 2;
     boards.push([q.x, y + 2.15, q.z, q.ux, q.uz, pl.n]);
     for (const e of [-1, 1]) N.box(q.x + q.ux * e * 1.45, q.z + q.uz * e * 1.45, y, y + 2.38, 0, 0.05, 0.05, C.dark, K.steel);
   }
@@ -430,9 +456,11 @@ function stairs(M, N, top, bottom, nx, nz, w, col) {
   }
 }
 
-function fob(M, N, lamps, f, d) {
+function fob(M, N, lamps, f) {
   const path = pts(f.p), W = f.w, col = f.roof || f.p[0] % 2 ? C.blue : C.yellow;
-  const F = path.map((p, i) => frame(path, i));
+  const F = path.map(([x, z]) => ({ x, z }));
+  joins(F, W + 0.26);
+  const length = f.steps && F.reduce((l, a, i) => i ? l + Math.hypot(a.x - F[i - 1].x, a.z - F[i - 1].z) : 0, 0);
   let s = 0;
   for (let i = 1; i < F.length; i++) {
     const a = F[i - 1], b = F[i], L = Math.hypot(b.x - a.x, b.z - a.z);
@@ -443,10 +471,12 @@ function fob(M, N, lamps, f, d) {
       return [a.x + ux * l + o * (a.nx + (b.nx - a.nx) * t), y, a.z + uz * l + o * (a.nz + (b.nz - a.nz) * t)];
     };
     if (f.steps) {
-      const end = at(L, 0);
-      end[1] -= 7.95;
-      stairs(M, N, at(0, 0), end, nx, nz, W, col);
-      break;
+      const top = at(0, 0), end = at(L, 0);
+      top[1] -= 7.95 * s / length;
+      end[1] -= 7.95 * (s + L) / length;
+      stairs(M, N, top, end, nx, nz, W, col);
+      s += L;
+      continue;
     }
     const span = (T, o, h, p, k, n, c, kind) => T.quad(at(0, o, h), at(L, o, h), at(L, p, k), at(0, p, k), n, c, kind,
       [[s, 0], [s + L, 0], [s + L, 1], [s, 1]]);
@@ -460,6 +490,9 @@ function fob(M, N, lamps, f, d) {
         span(N, (W + 0.26) * e, 2.76, 0, 3.23, [0, -1, 0], C.white, K.ceil);
         span(N, (W + 0.26) * e, 2.68, (W + 0.26) * e, 2.85, n, col, K.steel);
       }
+      // The outer handrail is longer on bends. Measure its openings along the deck axis.
+      const start = W * e * (a.nx * ux + a.nz * uz), finish = L + W * e * (b.nx * ux + b.nz * uz);
+      const edge = (t) => Math.min(L, Math.max(0, L * (t - start) / (finish - start)));
       let last = 0;
       const rail = (start, end) => {
         if (end - start < 0.15) return;
@@ -470,16 +503,16 @@ function fob(M, N, lamps, f, d) {
           N.prism(at(l, W * e), at(l, W * e, f.roof ? 2.9 : 1.16), 0.055, 0.055, col, K.steel);
         }
       };
-      for (const [t, w, side, skew] of f.s) {
+      for (const [t, w, side, px, pz] of f.s) {
         if (side !== e || t < s || t >= s + L) continue;
-        const l = t - s + W * skew;
-        rail(last, Math.min(L, l - w));
-        last = Math.max(last, l + w);
-        const top = at(l, W * e), end = [top[0] + (nx * e + ux * skew) * 13, 0, top[2] + (nz * e + uz * skew) * 13];
+        const l = edge(t - s);
+        rail(last, edge(t - s - w));
+        last = Math.max(last, edge(t - s + w));
+        const top = at(l, W * e), end = [px / 10, 0, pz / 10];
         end[1] = G(end[0], end[2]) + PF;
         stairs(M, N, top, end, ux, uz, w, col);
         for (const side of [-1, 1]) {
-          const q = at(l + side * (w - 0.15), W * e * 0.7);
+          const q = at(edge(t - s + side * (w - 0.15)), W * e * 0.7);
           M.column(q[0], q[2], G(q[0], q[2]), q[1] - 0.44, 0.18, 0.18, 5, C.conc2, K.conc);
         }
       }
@@ -490,12 +523,11 @@ function fob(M, N, lamps, f, d) {
       if (f.roof) N.box(p[0], p[2], p[1], p[1] + 0.16, Math.atan2(uz, ux), 0.74, 0.08, C.cool, K.lamp, true);
       lamps.push(...p, 0.82, 0.91, 1);
     }
-    for (let l = 5; l < L; l += 23) {
-      const p = at(l, 0);
-      if (d.onTrack(p[0], p[2], 3.6) || f.s.some(([t]) => Math.abs(s + l - t) < 6)) continue;
-      M.column(p[0], p[2], G(p[0], p[2]) - 0.3, p[1] - 0.46, 0.34, 0.39, 6, C.conc2, K.conc);
-    }
     s += L;
+  }
+  if (!f.steps) for (const [x, z] of pts(f.piers)) {
+    const g = G(x, z);
+    M.column(x, z, g - 0.3, g + 7.64, 0.34, 0.39, 6, C.conc2, K.conc);
   }
 }
 
@@ -675,34 +707,36 @@ function metroStation(M, N_, lamps, boards, s) {
   for (const sd of [1, -1]) { const f = F[6], p = at(f, sd * (hw + 0.1), -0.3); boards.push([p[0], p[1], p[2], f.ux, f.uz, s.n]); }
 }
 
-// the near detail, its triangles sorted into 1.2 km blocks so only those round the camera are drawn
-function blocks(N, ox, oz) {
+// Share vertices, but cull whole blocks. The sea crossings stay visible out to the horizon.
+function blocks(N, ox, oz, zoom, horizon = Infinity) {
   const by = new Map();
-  for (let t = 0; t < N.i.length; t += 3) { const v = N.i[t] * 3; into(by, cellKey(CE, N.p[v], N.p[v + 2]), t); }
+  for (let t = 0; t < N.i.length; t += 3) { const v = N.i[t] * 3; into(by, t >= horizon ? null : cellKey(zoom, N.p[v], N.p[v + 2]), t); }
   const lists = [...by.values()].map((ts) => { const out = new Uint32Array(ts.length * 3); ts.forEach((t, j) => { out[j * 3] = N.i[t]; out[j * 3 + 1] = N.i[t + 1]; out[j * 3 + 2] = N.i[t + 2]; }); return out; });
-  const g = N.pack(ox, oz);
-  return g && { g, lists };
+  return lists.length ? { g: N.pack(ox, oz, false), lists, horizon: by.has(null) ? lists.length - 1 : -1 } : null;
 }
 
 /* ---------- a static chunk ---------- */
 export async function statics(base, key, ox, oz) {
   const d = await load(base), c = d.chunks.get(key), M = new Mesh(true), N = new Mesh(), F = new Mesh(true), lamps = [], boards = [];
   for (const pl of c.platforms) platform(M, N, lamps, boards, pl);
-  for (const f of c.fobs) fob(M, N, lamps, f, d);
+  for (const f of c.fobs) fob(M, N, lamps, f);
   for (const h of c.halls) hall(M, N, boards, h);
   for (const q of c.mseg) viaduct(M, N, q, d);
   for (const s of c.mstations) metroStation(M, N, lamps, boards, s);
-  for (const [br, i] of c.bridges) bridge(M, N, lamps, br, i, d);
+  for (const [br, i] of c.bridges) if (!br.sea && !br.atal) bridge(M, N, lamps, br, i, d);
+  const horizon = M.i.length;
+  for (const [br, i] of c.bridges) if (br.sea || br.atal) bridge(M, N, lamps, br, i, d);
   special(M, lamps, key, d);
   for (const [a, b] of c.far) {
+    if (a[0] === b[0] && a[1] === b[1]) continue;
     const dx = b[0] - a[0], dz = b[1] - a[1], L = Math.hypot(dx, dz) || 1, o = [-dz / L * 1.9, 0, dx / L * 1.9], m = [dz / L * 1.9, 0, -dx / L * 1.9];
     const A = [a[0], a[2] + 0.09, a[1]], B = [b[0], b[2] + 0.09, b[1]], v = F.v;
     F.vert(A, [0, 1, 0], C.far, -1, 0, 0.0007, K.far, o); F.vert(B, [0, 1, 0], C.far, -1, L, 0.0007, K.far, o);
     F.vert(B, [0, 1, 0], C.far, 1, L, 0.0007, K.far, m); F.vert(A, [0, 1, 0], C.far, 1, 0, 0.0007, K.far, m);
-    F.tri(v, v + 2, v + 1); F.tri(v, v + 3, v + 2);
+    F.tri(v, v + 1, v + 2); F.tri(v, v + 2, v + 3);
   }
-  const lx = new Float32Array(lamps); for (let i = 0; i < lx.length; i += 6) { lx[i] -= ox; lx[i + 2] -= oz; }
-  return { deck: M.pack(ox, oz), fine: blocks(N, ox, oz), far: F.pack(ox, oz), lamps: lx, boards };
+  for (let i = 0; i < lamps.length; i += 6) { lamps[i] -= ox; lamps[i + 2] -= oz; }
+  return { deck: blocks(M, ox, oz, 14, horizon), fine: blocks(N, ox, oz, CE), far: F.pack(ox, oz), lamps: new Float32Array(lamps), boards };
 }
 
 /* ---------- a streamed cell: lod 0 has rails, sleepers and wires; lod 1 only the bed, masts, signals and walls ---------- */
@@ -783,4 +817,8 @@ export async function cell(base, key, ox, oz, size, lod) {
   return { bed: bed.pack(ox, oz), solid: M.pack(ox, oz), wires: W.pack(ox, oz), sleepers: [...sleepers.values()].map((q) => new Float32Array(q)) };
 }
 
-export async function keys(base) { const d = await load(base); return { zoom: CH, names: d.rail.names, chunks: [...d.chunks.keys()], cells: [...d.cells.keys()] }; }
+export async function keys(base) {
+  const d = await load(base), { platforms, mstations, names } = d.rail;
+  const labels = [...new Set([...platforms, ...mstations].map((p) => p.n).filter(Boolean))];
+  return { zoom: CH, names, labels, chunks: [...d.chunks.keys()], cells: [...d.cells.keys()] };
+}

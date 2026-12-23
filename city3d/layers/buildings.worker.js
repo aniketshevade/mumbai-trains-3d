@@ -162,6 +162,18 @@ class Shell {
   }
 }
 
+/* far cells: walls in sixteen runs by the way they face, so those turned away from the camera can be left out */
+export const TURNS = 16;
+function byFacing(w) {
+  const n = w.n, turn = new Uint8Array(n), ends = new Array(TURNS + 1).fill(0);
+  for (let i = 0; i < n; i++) { const dx = w.a[4 * i + 2] - w.a[4 * i], dz = w.a[4 * i + 3] - w.a[4 * i + 1]; turn[i] = (Math.atan2(-dx, dz) + Math.PI) / (2 * Math.PI) * TURNS % TURNS; ends[turn[i] + 1]++; }
+  for (let k = 0; k < TURNS; k++) ends[k + 1] += ends[k];
+  const at = ends.slice(), out = { n, ends };
+  for (const k of ['a', 'y', 'm', 'c', 's']) out[k] = new w[k].constructor(w[k].length);
+  for (let i = 0; i < n; i++) { const j = at[turn[i]]++; for (const k of ['a', 'y', 'm', 'c', 's']) out[k].set(w[k].subarray(4 * i, 4 * i + 4), 4 * j); }
+  return out;
+}
+
 /* ---------- what a building is ---------- */
 function styleOf(kind, h, area, x, z, r) {
   const col = inZone('colonial', x, z), baz = inZone('bazaar', x, z), chawl = inZone('chawl', x, z), glass = inZone('glass', x, z);
@@ -398,10 +410,32 @@ function onRailway(R, x, z, cx, cz, h, area) {                 // x, z, cx, cz i
   return side[0] + side[1] < 80;
 }
 
+/* ---------- the airfields: nothing stands where aircraft move but terminals and hangars (the shapes and widths of scripts/airfield.py) ---------- */
+const CLEAR = { runway: 75, stopway: 75, taxiway: 26, stand: 28, service_road: 6, apron: 4, grass: 0, terminal: 0, hangar: 0 };
+let airfield = null;
+const loadAirfield = (url) => airfield ||= fetch(url).then((r) => r.json()).then((j) => j.features.flatMap((f) => {
+  const k = f.properties.k, r = CLEAR[k], g = f.geometry; if (r === undefined || g.type === 'Point') return [];
+  const ring = g.type === 'Polygon', p = (ring ? g.coordinates[0] : g.coordinates).map(([lon, lat]) => toLocal(lon, lat)), xs = p.map((v) => v[0]), zs = p.map((v) => v[1]);
+  return [{ p, r, ring, keep: k === 'terminal' || k === 'hangar', box: [Math.min(...xs) - r, Math.min(...zs) - r, Math.max(...xs) + r, Math.max(...zs) + r] }];
+})).catch((e) => { airfield = null; throw e; });
+function inShape({ p, r, ring, box }, x, z) {
+  if (x < box[0] || z < box[1] || x > box[2] || z > box[3]) return false;
+  let inside = false, near = false;
+  for (let i = 1; i < p.length; i++) {
+    const [ax, az] = p[i - 1], [bx, bz] = p[i];
+    if (ring && (az > z) !== (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax) inside = !inside;
+    const ex = bx - ax, ez = bz - az, t = Math.max(0, Math.min(1, ((x - ax) * ex + (z - az) * ez) / (ex * ex + ez * ez || 1)));
+    if (Math.hypot(x - ax - ex * t, z - az - ez * t) < r) near = true;
+  }
+  return inside || near;
+}
+const onAirfield = (A, x, z) => !A.some((f) => f.keep && inShape(f, x, z)) && A.some((f) => !f.keep && inShape(f, x, z));
+
 /* ---------- one cell at one level ---------- */
 export async function build(job) {
   const { urls, level, ox, oz, size, grid, clear, unit } = job;
   const rail = await loadRailway(job.rail);
+  const air = (await loadAirfield(job.air)).filter(({ box }) => box[0] < ox + size && box[2] > ox && box[1] < oz + size && box[3] > oz);
   const U = unit, gw = Math.sqrt(grid.length) - 1, gs = (size + 2 * MARGIN) / gw;
   const ground = (x, z) => {                                   // x, z relative to the cell
     const u = Math.max(0, Math.min(gw - 1e-6, (x + MARGIN) / gs)), v = Math.max(0, Math.min(gw - 1e-6, (z + MARGIN) / gs)), i = u | 0, j = v | 0, f = u - i, g = v - j, w = gw + 1;
@@ -422,6 +456,7 @@ export async function build(job) {
       const ccx = D.cx[b] + dx, ccz = D.cz[b] + dz;
       if (ccx < 0 || ccz < 0 || ccx >= size || ccz >= size) continue;
       const wx = ccx + ox, wz = ccz + oz;
+      if (air.length && onAirfield(air, wx, wz)) continue;
       if (near.length && near.some((c) => (wx - c[0]) ** 2 + (wz - c[1]) ** 2 < c[2] * c[2])) continue;
       const kind = D.kind[b], area = D.area[b]; let h = D.h[b] / 10;
       const seed = hashPos(wx, wz), r = rnd(seed);
@@ -725,6 +760,7 @@ export async function build(job) {
   }
 
   const value = { shell: shell.out(), box: box.out(), cyl: cyl.out(), gable: gable.out(), detail: null, count, street: [...blocks].map(([k, b]) => { const [i, j] = k.split('_').map(Number); return { x: i * BLOCK, z: j * BLOCK, size: BLOCK, ...b.out() }; }) };
+  if (level > 0 && value.shell) value.shell.walls = byFacing(value.shell.walls);
   if (detail) {                                                // one buffer a kind, block after block, with where each pass ends
     const blocks = Object.values(detail), kinds = {};
     for (const k of ['box', 'cyl', 'panel']) kinds[k] = join(blocks.map((b) => b[k]), U);
@@ -744,21 +780,40 @@ function join(blocks, U) {
 const buffers = (o, out = []) => { if (o && o.buffer instanceof ArrayBuffer) out.push(o.buffer); else if (o && typeof o === 'object') for (const v of Object.values(o)) buffers(v, out); return out; };
 
 /* the taller buildings of the whole region as plain blocks, grouped in squares of 4 x 4 tiles */
-export async function skyline({ url, clear, group, unit }) {
+export async function skyline({ url, air: airUrl, clear, group, unit }) {
+  const air = await loadAirfield(airUrl);
+  const side = group * 2, size = TILE / 2;                        // the close-up cells a group spans, side by side
   const buf = await gunzip(url), dv = new DataView(buf), M = TILE / T, by = new Map();
   for (let o = 0; o < buf.byteLength; o += 22) {
     const g = (k) => dv.getUint16(o + k, true), tx = g(0), ty = g(2), an = dv.getInt16(o + 16, true) / 1e4, W = g(8) / 10, D = g(10) / 10, h = g(12) / 10, e = g(14) / 10, kind = dv.getUint8(o + 20);
     const gx = Math.floor(tx / group), gy = Math.floor(ty / group), key = `${gx}_${gy}`;
-    let G = by.get(key); if (!G) { const [ox, oz] = cellOrigin(14, gx * group, gy * group); G = { ox, oz, shell: new Shell(unit) }; by.set(key, G); }
+    let G = by.get(key); if (!G) { const [ox, oz] = cellOrigin(14, gx * group, gy * group); G = { ox, oz, shell: new Shell(unit), runs: Array.from({ length: side * side + 1 }, () => []) }; by.set(key, G); }
     const [tox, toz] = cellOrigin(14, tx, ty), cx = tox + g(4) * M - G.ox, cz = toz + g(6) * M - G.oz, wx = cx + G.ox, wz = cz + G.oz;
-    if (clear.some((c) => (wx - c[0]) ** 2 + (wz - c[1]) ** 2 < c[2] * c[2])) continue;
+    if (onAirfield(air, wx, wz) || clear.some((c) => (wx - c[0]) ** 2 + (wz - c[1]) ** 2 < c[2] * c[2])) continue;
     const c = Math.cos(an), s = Math.sin(an), ring = [[-W, -D], [W, -D], [W, D], [-W, D]];   // angle is measured north up; rows run south
     const x = ring.map(([a, b]) => cx + a / 2 * c - b / 2 * s), z = ring.map(([a, b]) => cz - a / 2 * s - b / 2 * c);
     let area = 0; for (let k = 0; k < 4; k++) { const j = (k + 1) % 4; area += (x[k] - cx) * (z[j] - cz) - (x[j] - cx) * (z[k] - cz); }
     if (area < 0) { x.reverse(); z.reverse(); }
     const seed = hashPos(wx, wz), r = rnd(seed), style = styleOf(kind, h, W * D, wx, wz, r), pal = WALL[style];
-    G.shell.ring(x, z, 4, e, e, e + h, 0, shade(pal[r() * pal.length | 0], .9 + r() * .18), style, seed, rgb565(g(18)), 0, -an, 1);
+    const i = Math.floor(Math.min(...x) / size), j = Math.floor(Math.min(...z) / size);
+    const whole = i >= 0 && j >= 0 && i < side && j < side && i === Math.floor(Math.max(...x) / size) && j === Math.floor(Math.max(...z) / size);
+    G.runs[whole ? j * side + i : side * side].push([x, z, 4, e, e, e + h, 0, shade(pal[r() * pal.length | 0], .9 + r() * .18), style, seed, rgb565(g(18)), 0, -an, 1]);
   }
-  const value = [...by.values()].map((G) => ({ ox: G.ox, oz: G.oz, ...G.shell.out() })).filter((v) => v.walls);
+  const value = [...by.values()].map((G) => {
+    const ends = [0];                                             // buildings before each run
+    for (const run of G.runs) { for (const a of run) G.shell.ring(...a); ends.push(ends[ends.length - 1] + run.length); }
+    const out = G.shell.out(), turns = [];
+    if (out) {
+      const w = out.walls;
+      for (let r = 0; r + 1 < ends.length; r++) {                 // and within a run by the way they face
+        const a = ends[r] * 4, b = ends[r + 1] * 4, part = { n: b - a };
+        for (const k of ['a', 'y', 'm', 'c', 's']) part[k] = w[k].subarray(4 * a, 4 * b);
+        const sorted = byFacing(part);
+        for (const k of ['a', 'y', 'm', 'c', 's']) w[k].set(sorted[k], 4 * a);
+        turns.push(sorted.ends.map((e) => e + a));
+      }
+    }
+    return { ox: G.ox, oz: G.oz, ends, turns, side, ...out };
+  }).filter((v) => v.walls);
   return { value, transfer: buffers(value) };
 }

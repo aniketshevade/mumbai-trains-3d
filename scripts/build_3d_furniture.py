@@ -7,7 +7,8 @@ from pathlib import Path
 import numpy as np
 import pyarrow.parquet as pq
 import shapely
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
+import airfield
 from road_graph import decode_lines
 from build_3d_roads import local, TILE, MX0, MY0
 
@@ -41,23 +42,23 @@ def names(key):
 
 if __name__ == '__main__':
     zebra = crossings()
+    # A doorway next to a public road can still be inside the apron boundary.
+    field = airfield.zone().buffer(.00006)
+    shapely.prepare(field)
+    uv = (np.arange(514) - .5) / 512
     with subprocess.Popen(['node', 'city3d/layers/furniture.bake.js'], stdin=subprocess.PIPE, text=True) as proc:
-        pending = collections.deque(json.loads(Path('data/3d/roads/index.json').read_text())['tiles'])
-        retry = set()
-        while pending:
-            key = pending.popleft()
+        for key in json.loads(Path('data/3d/roads/index.json').read_text())['tiles']:
             p = Path(f'data/3d/ground/s/{key}.webp')
             if not p.exists():
                 continue
-            try:
-                mask = np.asarray(Image.open(p))[:, :, 0] > 137
-            except UnidentifiedImageError:  # ground bake replacing this tile
-                if key in retry:
-                    raise
-                retry.add(key)
-                pending.append(key)
-                continue
+            mask = np.asarray(Image.open(p))[:, :, 0] > 137
+            x, y = map(int, key.split('_'))
+            lon = (x + uv) / 16384 * 360 - 180
+            lat = np.degrees(np.arctan(np.sinh(np.pi * (1 - 2 * (y + uv) / 16384))))
+            if field.intersects(shapely.box(lon[0], lat[-1], lon[-1], lat[0])):
+                mask &= ~shapely.contains_xy(field, lon[None, :], lat[:, None])
             land = base64.b64encode(np.packbits(mask).tobytes()).decode()
             print(json.dumps([key, list(names(key)), zebra[key], land], ensure_ascii=False), file=proc.stdin)
+        print('done', file=proc.stdin)
     if proc.returncode:
         raise SystemExit(proc.returncode)

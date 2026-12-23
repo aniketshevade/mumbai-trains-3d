@@ -1,6 +1,8 @@
 // One set of instances across the harbour. A launch can cross a tile edge without changing batches.
 const worker = new URL('./harbour.worker.js', import.meta.url);
 const boats = [0x1983b4, 0xdf6c27, 0x2f977d, 0xe2ad28, 0x315999, 0xc44736, 0x109fa9];
+const fishing = [0x166998, 0x258db1, 0x258875, 0x174c85, 0x368553, 0x0b8391, 0x346ba5, 0x13685c,
+  0x477e94, 0x179983, 0x245182, 0x398050, 0x327caa, 0xb74631, 0xd7a032, 0xb76233];
 const ships = [0x41484c, 0x29444f, 0x643632, 0x33574f];
 const stacks = [0x994635, 0x8e3928, 0x497277, 0x43618a, 0xb18458, 0xb1afa3, 0x795047, 0x395875, 0x8c5146];
 const cranes = [0xae4330, 0x39788a, 0x327099, 0xb35b39];
@@ -41,6 +43,8 @@ const COLOR = `
     c = vec3(.52,.66,.63) * foam;
   } else if (s == 10) {
     float plank = smoothstep(.35,.48,abs(fract(vMetres.y*6.)-.5));
+    float worn = vnoise(vec2(vMetres.x*.94 + c.b*43., vMetres.y*5.));
+    c = mix(c, vec3(.62,.56,.43), .26*smoothstep(.56,.94,worn)*(1.-smoothstep(.09,.4,fw)));
     c *= 1. - .33*plank*(1.-smoothstep(.02,.13,fw));
   }
   diffuseColor.rgb = c;
@@ -72,9 +76,10 @@ function batch(ctx, mat, name, { pos, nor, col }, count) {
 const radius = { crane: 110, bulk: 120, tanker: 120, supply: 53, launch: 21, fish: 12, canoe: 5, net: 4, wake: 55, stack: 65 };
 const range = { fish: 6000, launch: 6000, supply: 6000, canoe: 1100, net: 500, wall: 2000, rail: 2000, jetty: 3800, plain: 4000, wake: 3000 };
 const afloat = ['fish', 'launch', 'tanker', 'bulk', 'supply'];
-function put(m, x, y, z, a, w, h, depth, color) {
+function put(m, x, y, z, a, w, h, depth, color, roll = 0) {
   const c = Math.cos(a), s = Math.sin(a), i = m.count++, M = m.instanceMatrix.array, P = m.geometry.attributes.paint.array;
-  M.set([w*c, 0, w*s, 0, 0, h, 0, 0, -depth*s, 0, depth*c, 0, x, y, z, 1], i*16);
+  const r = Math.sin(roll), b = Math.cos(roll);
+  M.set([w*c, 0, w*s, 0, -h*s*r, h*b, h*c*r, 0, -depth*s*b, -depth*r, depth*c*b, 0, x, y, z, 1], i*16);
   P[i*3] = color >> 16; P[i*3+1] = color >> 8; P[i*3+2] = color;
 }
 
@@ -107,6 +112,11 @@ export default {
         const seed = Math.abs(Math.sin(x*31 + z*17)*7841);
         const y = wet || k === 'canoe' ? 0 : ctx.groundHeight(x, z);
         const q = { k, x, y, z, a, w, h, seed, color: pal[Math.floor(seed) % pal.length] };
+        if (k === 'fish' || k === 'canoe') {
+          const paint = fishing[Math.floor(seed) % fishing.length], fade = .04 + .34*(seed % 1)**2;
+          const wash = shift => Math.round(((paint >> shift) & 255)*(1-fade) + 212*fade);
+          q.color = wash(16) << 16 | wash(8) << 8 | wash(0);
+        }
         if (k === 'stack') {
           // Stacks arrive in row order. Never join across a truck aisle or an empty slot.
           const row = this.rows.at(-1), last = row?.at(-1);
@@ -141,7 +151,8 @@ export default {
       const { k, x, y, z, a, w, h, color } = q, l = level(k, x, z);
       if (l < 0) continue;
       const m = this.mesh[k][k === 'crane' ? l : 0];
-      if (k === 'crane' || k === 'canoe') put(m, x, y, z, a, w, w, w, color);
+      if (k === 'canoe') put(m, x, h ? .1 : 0, z, a, w, w, w, color, h);
+      else if (k === 'crane') put(m, x, y, z, a, w, w, w, color);
       else put(m, x, y, z, a, w, 1, h, color);
     }
     if (refresh) for (const row of this.rows) {
@@ -153,10 +164,11 @@ export default {
         put(this.mesh.stack[0], (a.x+b.x)/2, a.y+.07, (a.z+b.z)/2, a.a, 1+(n-1)*12.7/12.18, (a.h+b.h)/2, 1, a.color);
       }
     }
-    for (const { k, x, z, a, w, seed, color } of this.floating) {
+    for (const { k, x, z, a, w, h, seed, color } of this.floating) {
       const l = level(k, x, z); if (l < 0) continue;
       const large = k === 'bulk' || k === 'tanker', m = this.mesh[k === 'tanker' && l ? 'bulk' : k][l];
-      const y = .086*Math.sin(t*1.26+seed), swing = (.81*Math.sin(t*.21 + x*.008) + .19*Math.sin(t*.44+seed))*(large ? .012 : .047);
+      const arc = k === 'fish' ? (h ? .016 : .13) : large ? .012 : .047;
+      const y = .086*Math.sin(t*1.26+seed), swing = (.81*Math.sin(t*.21 + x*.008) + .19*Math.sin(t*.44+seed))*arc;
       put(m, x, y, z, a+swing, w, w, w, color);
     }
     for (const route of this.routes) {

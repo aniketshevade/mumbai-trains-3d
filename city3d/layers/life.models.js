@@ -1,4 +1,4 @@
-// Vehicles, people, stalls, boats and cranes, built in code. Front is +x, ground is y = 0, metres.
+// Vehicles, people, boats and cranes, built in code. Front is +x, ground is y = 0, metres.
 // Attributes: position, normal, aCol, aPaint (1 takes the instance's first colour, 2 its second), aLamp (1 headlight,
 // 2 tail light, 3 glass, 4 lit window, 5 deck or mast lamp), aLimb (1,2 legs, 3,4 arms) with aPivot (its height).
 
@@ -178,13 +178,17 @@ function oval(B, x, y, z, dir, rz, ry, col, lamp, ring = ALLOY) {
 }
 // a number plate with made-up marks: no real number
 function plate(B, x, y, z, dir, w, col) {
-  const h = .12, q = (z0, z1, y0, y1, d, c) => B.quad([x + d * dir, y0, z + z0 * dir], [x + d * dir, y0, z + z1 * dir], [x + d * dir, y1, z + z1 * dir], [x + d * dir, y1, z + z0 * dir], c);
+  const h = .12, q = (z0, z1, y0, y1, d, c) => B.quad([x + d * dir, y0, z - z0 * dir], [x + d * dir, y0, z - z1 * dir], [x + d * dir, y1, z - z1 * dir], [x + d * dir, y1, z - z0 * dir], c);
   q(-w / 2, w / 2, y - h / 2, y + h / 2, 0, col);
   if (B.lv) return;
+  // made-up marks from shapes that are the same both ways round: no real number, and nothing to read backwards
+  const MARKS = ['H', 'H', '0', '0', 'A', 'U', '0', '0', '0'];
   for (let k = 0; k < 9; k++) {
-    const a = -w * .43 + k * w * .098 + (k > 1 ? .012 : 0) + (k > 5 ? .012 : 0), e = a + w * .066;
-    q(a, e, y + .022, y + .036, .003, DARK); q(a, e, y - .036, y - .022, .003, DARK); q(k % 3 ? a : e - w * .018, k % 3 ? a + w * .018 : e, y - .022, y + .022, .003, DARK);
-    if (k % 4 !== 1) q(a, e, y - .006, y + .006, .003, DARK);
+    const c = MARKS[k], a = -w * .43 + k * w * .098 + (k > 1 ? .012 : 0) + (k > 5 ? .012 : 0), e = a + w * .064, t = w * .016;
+    q(a, a + t, y - .036, y + .036, .003, DARK); q(e - t, e, y - .036, y + .036, .003, DARK);
+    if (c === '0' || c === 'A') q(a, e, y + .022, y + .036, .004, DARK);
+    if (c === '0' || c === 'U') q(a, e, y - .036, y - .022, .004, DARK);
+    if (c === 'H' || c === 'A') q(a, e, y - .007, y + .007, .004, DARK);
   }
 }
 function wheel(B, x, z, r, w) {
@@ -477,10 +481,10 @@ function shell(B, segs, o) {
   return { rows, x0, x1, wid };
 }
 function goodsCab(B, x0, x1, w, y0, sill, head, roof, rake, col, paint, driver) {
-  const far = B.lv === 2, X = far ? [x0, mix(x0, x1, .55), x1 - .05, x1] : [x0, x0 + .08, x0 + .3, mix(x0, x1, .52), mix(x0, x1, .58), x1 - .2, x1 - .07, x1];
+  const far = B.lv === 2, X = far ? [x0, mix(x0, x1, .55), x1 - .05, x1] : B.lv === 1 ? [x0, x0 + .3, mix(x0, x1, .52), mix(x0, x1, .58), x1 - .07, x1] : [x0, x0 + .08, x0 + .3, mix(x0, x1, .52), mix(x0, x1, .58), x1 - .2, x1 - .07, x1];
   const sh = shell(B, X.map((x) => [x]), { w, y: far ? [y0, sill, head] : [y0, mix(y0, sill, .7), sill - .05, sill, head], roof, lean: (x) => -rake * Math.max(0, (x - mix(x0, x1, .55)) / (x1 - mix(x0, x1, .55))), leanFrom: sill });
   const info = [driver, sill, 0];
-  skin(B, sh.rows, far ? [[0, 1], [1, 2], [2, 5]] : [[0, 2], [2, 3], [3, 4], [4, 7]], (i, j) => (far ? (j === 1 && i === 1 ? [info, 0, 3] : [col, paint, PAINTM]) : j === 3 && i !== 3 && i > 0 && i < 6 ? [info, 0, 3] : j === 2 ? [DARK, 0, RUBBER] : [col, paint, PAINTM]));
+  skin(B, sh.rows, far ? [[0, 1], [1, 2], [2, 5]] : [[0, 2], [2, 3], [3, 4], [4, 7]], (i, j) => (far ? (j === 1 && i === 1 ? [info, 0, 3] : [col, paint, PAINTM]) : j === 3 && X[i] !== mix(x0, x1, .52) && i > 0 && i < X.length - 2 ? [info, 0, 3] : j === 2 ? [DARK, 0, RUBBER] : [col, paint, PAINTM]));
   const front = sh.rows[sh.rows.length - 1], rear = sh.rows[0];
   cap(B, front.slice(0, far ? 3 : 5), 1, col, paint, PAINTM, .01); if (!far) cap(B, rear, -1, col, paint, PAINTM, .01);
   // the front above the sill: the windscreen in its frame
@@ -531,9 +535,9 @@ function truck(lv, tanker) {
   if (tanker) {
     const steel = lin('#c3c7cb'), band = lin('#1f62b0');
     const at = [[-3.66, .35], [-3.62, .7], [-3.5, .92], [-3.32, 1], [-1.6, 1], [-1.45, 1], [.3, 1], [.45, 1], [1.45, 1], [1.63, .92], [1.75, .7], [1.79, .35]];
-    const n = lv === 0 ? 14 : lv === 1 ? 8 : 5;
-    const rows = (lv === 2 ? [at[0], at[3], at[6], at[7], at[11]] : at).map(([x, k]) => Array.from({ length: n + 1 }, (_, i) => { const a = -1.5708 + i / n * 3.1416; return [x, 1.98 + Math.sin(a) * .92 * k, Math.cos(a) * 1.14 * k]; }));
-    skin(B, rows, [[0, n]], (i) => ((lv === 2 ? i === 2 : i === 4 || i === 6) ? [band, 0, PAINTM] : [steel, 0, PAINTM]));
+    const n = lv === 0 ? 14 : lv === 1 ? 6 : 5;
+    const rows = (lv === 2 ? [at[0], at[3], at[6], at[7], at[11]] : lv === 1 ? [at[0], at[2], at[3], at[4], at[5], at[6], at[7], at[9], at[11]] : at).map(([x, k]) => Array.from({ length: n + 1 }, (_, i) => { const a = -1.5708 + i / n * 3.1416; return [x, 1.98 + Math.sin(a) * .92 * k, Math.cos(a) * 1.14 * k]; }));
+    skin(B, rows, [[0, n]], (i) => ((lv === 2 ? i === 2 : lv === 1 ? i === 3 || i === 5 : i === 4 || i === 6) ? [band, 0, PAINTM] : [steel, 0, PAINTM]));
     cap(B, rows[0], -1, steel, 0, PAINTM, .08); cap(B, rows[rows.length - 1], 1, steel, 0, PAINTM, .08);
     if (lv < 2) {
       for (const x of [-2.2, -.4, .9]) { tube(B, [x, 2.86, 0], [x, 3.0, 0], .26, .24, steel, 0, PAINTM, lv ? 6 : 12); }
@@ -570,14 +574,14 @@ function bus(lv, double) {
   const pillars = [x0, x0 + .1, x0 + .42];
   for (let x = x0 + .42; lv === 0 && x < x1 - .6;) { x += 1.14; pillars.push(Math.min(x, x1 - .52), Math.min(x + .1, x1 - .42)); x += .1; }
   pillars.push(x1 - .42, x1 - .1, x1);
-  if (lv < 2) for (const c of wx) for (let i = 0; i <= (lv ? 3 : 6); i++) pillars.push(c - Math.cos(i / (lv ? 3 : 6) * 3.1416) * R);
+  if (lv < 2) for (const c of wx) for (let i = 0; i <= (lv ? 2 : 6); i++) pillars.push(c - Math.cos(i / (lv ? 2 : 6) * 3.1416) * R);
   if (lv < 2) for (const c of wx) pillars.push(c - R - .012, c + R + .012);
   let X = pillars.sort((a, b) => a - b).filter((x, i, a) => x <= x1 && (!i || x - a[i - 1] > .008));
   if (lv === 2) X = [x0, x0 + .42, x1 - .42, x1];
   const isWin = (x) => x > x0 + .42 && x < x1 - .42 && (lv > 0 || !((x - (x0 + .42)) % 1.24 > 1.14));
   const bottom = (x) => { let y = .42; for (const c of wx) if (lv < 2 && Math.abs(x - c) <= R) y = Math.max(y, wr + Math.sqrt(R * R - (x - c) ** 2)); return y; };
-  const y = double ? [.42, 1.18, 1.3, 2.05, 2.3, 2.55, 2.66, 3.04, 3.14, 3.92, 4.12] : [.42, 1.2, 1.34, 2.3, 2.62];
-  const roof = double ? 4.42 : 2.98, win = double ? [2, 8] : [2], cream = double ? [1, 5] : [1];
+  const y = double ? [.42, 1.18, 1.3, 2.05, 2.55, 2.66, 3.14, 3.92, 4.12] : [.42, 1.2, 1.34, 2.3, 2.62];
+  const roof = double ? 4.42 : 2.98, win = double ? [2, 6] : [2], cream = double ? [1, 4] : [1];
   const sh = shell(B, X.map((x) => [x]), { w, y: lv === 2 ? [y[0], ...win.flatMap((j) => [y[j], y[j + 1]])] : y, roof, r: .22, bottom });
   if (lv === 2) {
     const m = sh.rows[0].length - 1;
@@ -682,24 +686,6 @@ function standing(B, x = 0, shirt = WHITE, low = GREY, style = 0, paint = false)
   if (style === 1) at(-.19, -.08, 1.52, 1.68, -.07, .07, BLACK, 0);
 }
 export const personGeo = (THREE, style) => { const B = builder(); standing(B, 0, WHITE, GREY, style, true); return B.geometry(THREE); };
-
-/* ---------- market stalls ---------- */
-export function stallGeo(THREE, kind) {
-  const B = builder(), wood = lin('#6d5139');
-  B.box(-.9, .9, .7, .82, -.55, .55, wood);
-  for (const [x, z] of [[-.8, -.45], [.8, -.45], [-.8, .45], [.8, .45]]) B.box(x - .04, x + .04, 0, .72, z - .04, z + .04, wood);
-  const goods = ['#c23b22', '#e2a012', '#4d7d2b', '#d86b1f', '#7b3f8c', '#d9c9a3'].map(lin);
-  for (let i = 0; i < 6; i++) { const x = -.8 + (i % 3) * .56, z = i < 3 ? -.45 : .05; B.loft([x, x + .5, .001, .82], [x, x + .5, .001, .82], goods[i]); B.box(x, x + .48, .82, .96 + (i % 2) * .08, z, z + .4, goods[(i + kind * 2) % 6]); }
-  if (kind === 0) {                                            // a big umbrella
-    B.box(-.03, .03, .8, 2.3, -.63, -.57, BLACK);
-    const n = 8; for (let i = 0; i < n; i++) { const a = i / n * 6.283, b = (i + 1) / n * 6.283; B.tri([0, 2.55, -.3], [Math.cos(b) * 1.35, 2.05, -.3 + Math.sin(b) * 1.35], [Math.cos(a) * 1.35, 2.05, -.3 + Math.sin(a) * 1.35], i % 2 ? WHITE : lin('#2f6fb0'), 1); }
-  } else {                                                     // a tarpaulin on bamboo
-    for (const [x, z] of [[-1.1, -.9], [1.1, -.9], [-1.1, .75], [1.1, .75]]) B.box(x - .025, x + .025, 0, z < 0 ? 2.35 : 2.05, z - .025, z + .025, lin('#8a743f'));
-    B.quad([-1.25, 2.36, -1], [-1.25, 2.04, .9], [1.25, 2.04, .9], [1.25, 2.36, -1], WHITE, 1);
-  }
-  B.box(-.05, .05, 1.85, 1.95, -.05, .05, [1, .9, .7], 0, 5);
-  return B.geometry(THREE);
-}
 
 /* ---------- boats, ships, cranes ---------- */
 function hull(B, L, W, y0, y1, col, paint, deck) {

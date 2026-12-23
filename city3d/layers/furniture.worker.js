@@ -14,7 +14,6 @@ export async function cell(url, ix, iz, grid) {
     const [kind, px, pz, a, lift, text, routes, end] = row, x = px-ix*size, z = pz-iz*size;
     if (x < 0 || z < 0 || x >= size || z >= size) continue;
     const hash = Math.sin(px*9.1+pz*41.72)*43758.54, r = hash-Math.floor(hash);
-    if (kind === 'letter' && r > .14 || kind === 'bin' && r > .55) continue;
     const c = Math.cos(a/1e4), s = Math.sin(a/1e4), y = ground(x,z), base = lift/1000;
     const mark = () => [boxes.length, drums.length], start = mark();
     let far, near;
@@ -38,8 +37,8 @@ export async function cell(url, ix, iz, grid) {
       const pillar = 0x879598;
       pad(4.44,1.4);
       for (const u of both) box(u*1.94,1.47,-.52,.105,2.95,.12,pillar);
-      box(0,2.96,0,4.5,.14,1.42,red);
-      box(0,2.8,.62,4.38,.42,.11,red, label(['stop',text]));
+      box(0,2.96,-.055,4.5,.14,1.31,red);
+      box(0,2.8,.65,4.45,.42,.115,red, label(['stop',text]));
       far = mark();
       box(0,1.56,-.565,3.8,1.47,.055,0x6c8589,1);
       box(0,2.84,.07,3.35,.055,.09,cream,2);
@@ -59,7 +58,7 @@ export async function cell(url, ix, iz, grid) {
         box(u,.98,-.19,.052,.045,.46,iron);
         box(u,.88,.02,.046,.19,.05,iron);
       }
-      for (let i = -7; i <= 7; i++) box(i*.29,3.041,0,.025,.025,1.31,0x96291f);
+      for (let i = -7; i <= 7; i++) box(i*.29,3.041,-.055,.025,.025,1.31,0x96291f);
     } else if (kind === 'sign') {
       for (const u of both) box(.99*u,1.32,0,.064,2.84,.068,steel);
       const blue = r < .44;
@@ -131,7 +130,10 @@ export async function cell(url, ix, iz, grid) {
       for (const h of [.51,1.16]) box(0,h,0,5.65,.051,.055,paint);
       for (let i = -3; i <= 3; i++) if (i) box(i*.7,.843,0,.044,.65,.044,paint);
       near = mark();
-      for (let i = -4; i < 4; i++) for (const k of both) beam(i*.7,.835,0,i*.7+.35,.835+k*.31,0,.028,paint);
+      for (let i = -4; i < 4; i++) for (const k of both) {
+        beam(i*.7,.835,0,i*.7+.35,.835+k*.31,0,.028,paint);
+        beam(i*.7+.35,.835+k*.31,0,i*.7+.7,.835,0,.028,paint);
+      }
     } else if (kind === 'posts') {
       for (const u of [-1.3,0,1.3]) box(u,.53,0,.158,1.21,.158,black,5);
       far = mark();
@@ -173,6 +175,11 @@ export async function cell(url, ix, iz, grid) {
       } else {
         for (const u of both) box(.85*u,1.65,.516,.046,1.15,.047,iron);
         box(0,1.23,.53,.13,.16,.05,black);
+        for (const u of [-.55,.47]) {
+          const h = u < 0 ? .19 : .12;
+          box(u,1.065+h/2,.652,.42,h,.273,cream,6);
+          box(u,1.065+h/2,.652,.016,h+.01,.28,0x836443);
+        }
       }
     } else if (kind === 'pot') {
       far = mark();
@@ -182,12 +189,17 @@ export async function cell(url, ix, iz, grid) {
       } else {
         drum(0,.26,0,.356,.65,.356,0xaf5536); drum(0,.58,0,.421,.095,.421,0xc16b46);
       }
-      const h = r < .4 ? .99 : .63;
-      for (let i = 0; i < 5; i++) {
-        const a = i*2.4+r*6;
-        beam(0,h,0,.145*Math.cos(a),h+.37-.052*i,.145*Math.sin(a),.087,i%2 ? 0x71923b : 0x426825);
+      const h = r < .4 ? .98 : .63;
+      box(0,h+.159,0,.019,.34,.019,0x574931);
+      for (const i of [0,3,6,9,1,2,4,5,7,8]) {
+        if (i === 1) near = mark();
+        const a = i*2.4+r*6, t = h+i*.031, w = .13-.005*i;
+        beam(0,t,0,w*Math.cos(a),t+.06,w*Math.sin(a),.037,0x527532);
+        drum(w*Math.cos(a),t+.067,w*Math.sin(a),.098,.043,.098,i%2 ? 0x729438 : 0x466b29);
       }
+      if (r < .4) drum(0,h+.38,0,.024,.15,.024,0x867447);
     } else {
+      if (both.some((i) => both.some((j) => Math.abs(ground(x+c*i*.5-s*j*.39,z+s*i*.5+c*j*.39)-y) > .007))) continue;
       far = mark();
       box(0,base+.003,0,.99,.012,.77,r < .5 ? 0x857c70 : 0x716e63,kind === 'cover' ? 8 : 9);
     }

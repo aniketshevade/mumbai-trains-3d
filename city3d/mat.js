@@ -2,8 +2,10 @@
    reflections) with places to add GLSL, the shared uniforms U and the shared air (atmos.js) already in it. */
 import * as THREE from 'three';
 import { ATMOS } from './atmos.js';
+import { uRain, wet } from './layers/rain.weather.js';
 
 export const U = {
+  uRain,                                     // amount of monsoon rain, lightning, its direction; 0 in fair weather
   uTime: { value: 0 },                       // seconds, for waves, wind and flicker; stands still with reduced motion
   uDark: { value: 0 },                       // 0 day .. 1 night
   uWarm: { value: 0 },                       // 1 at sunrise and sunset
@@ -14,6 +16,7 @@ export const U = {
   uHaze: { value: new THREE.Vector2(1 / 14000, 1 / 900) },   // density per metre at sea level, fall-off per metre of height
 };
 export const HEAD = `
+uniform vec4 uRain;
 uniform float uTime, uDark, uWarm, uAlt; uniform vec3 uSun, uLight, uSunCol, uHazeCol, uHazeSun; uniform vec2 uHaze;
 float h11(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
 float h21(vec2 p) { vec3 q = fract(vec3(p.xyx) * .1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -47,7 +50,9 @@ export function material(spec) {
       .replace('#include <common>', `#include <common>\nvarying vec3 vWorld; varying vec3 vWorldN;\n${HEAD}\n${ATMOS}\n${spec.fragmentHead || ''}`)
       .replace('#include <map_fragment>', '#include <map_fragment>\nfloat roughnessFactor = roughness, metalnessFactor = metalness, ao = 1.0; vec3 emis = vec3(0.0);')
       .replace('#include <roughnessmap_fragment>', '').replace('#include <metalnessmap_fragment>', '')
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n{ ${spec.color || ''} }\n${spec.normal ? `{ ${spec.normal} }` : ''}`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\n{ ${spec.color || ''} }\n${spec.normal ? `{ ${spec.normal} }` : ''}${wet(spec.key)}`)
+      // light from the sky, half as blue: the eye allows for it, and without this every shaded street looks like slate
+      .replace('#include <lights_fragment_maps>', '#include <lights_fragment_maps>\niblIrradiance = mix(vec3(dot(iblIrradiance, vec3(.21, .72, .07))), iblIrradiance, .45) * vec3(1.05, 1., .93);')
       .replace('#include <aomap_fragment>', '#include <aomap_fragment>\nreflectedLight.indirectDiffuse *= ao; reflectedLight.indirectSpecular *= ao;')
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += emis;')
       .replace('#include <opaque_fragment>', 'outgoingLight = c3dAir(outgoingLight, vWorld);\n#include <opaque_fragment>')

@@ -190,6 +190,89 @@ def channel(a, b, radius, speed, phase):
     routes.append([round(a.real, 2), round(a.imag, 2), math.atan2(u.imag, u.real), abs(b-a), radius, speed, phase])
 
 
+def fishing(buildings):
+    # The two banks of the creek must leave the same passage open.
+    creek = local(72.80355, 19.14434)
+    across = unit(math.radians(-158))
+    occupied = []
+    for name, lon, lat, angle, span, groups in [
+        ('Sassoon', 72.82710, 18.91140, 46, 89, 15), ('Versova', 72.80355, 19.14434, -158, 80, 9),
+        ('Madh', 72.80235, 19.14492, 25, 73, 7), ('Madh beach', 72.7891, 19.146, 170, 45, 6),
+        ('Worli', 72.81594, 19.02174, 174, 60, 8), ('Mahim', 72.83754, 19.04418, 159, 60, 8)]:
+        start, out = local(lon, lat), unit(math.radians(angle))
+        rand = random.Random(name)
+        pick = rand.uniform
+        narrow = name in ('Versova', 'Madh')
+        if name != 'Madh':
+            occupied.clear()
+        if narrow:
+            path = [creek + across*complex(49+9*math.sin(j/29), j) for j in range(-150, 151, 5)]
+        else:
+            path = [start + out*complex(j, 13*math.sin(j/23)) for j in range(-20, 161, 5)]
+        lane = sh.LineString([(p.real, p.imag) for p in path]).buffer(9)
+
+        def coast(j):
+            a = start + 1j*j*out
+            return next((a+d*out for d in range(-48, 69) if shore(a+d*out) < 0 <= shore(a+(d-1)*out)), None)
+
+        # Leave a few canoes heeled over right at the wet edge.
+        j = -span
+        while j < span:
+            bank = coast(j)
+            j += pick(6, 15)
+            if bank is None:
+                continue
+            if rand.random() < .39:
+                q = bank + out*complex(-pick(5, 10), pick(-4, 4))
+                if shore(q) > 3 and not len(buildings.query(point(q), 'dwithin', 4)):
+                    add('net', q, 1j*out*unit(pick(-.4, .4)))
+            u = -out*unit(pick(-.88, .88))
+            roll = rand.choice([-1, 1])*pick(.17, .32) if rand.random() < .43 else 0
+            p = bank + out*(4.6 if roll else pick(6, 11))
+            if lane.distance(point(p)) <= 4 or any(shore(p+i*u) >= -1.6 for i in range(-3, 4)):
+                continue
+            if all(g.distance(point(p)) > 3.3 for g in occupied):
+                add('canoe', p, u, pick(.82, 1), round(roll, 3))
+                occupied.append(point(p).buffer(3.3))
+
+        # Scatter whole rafts. Reserve room for each boat's swing and a wider gap between rafts.
+        sizes = []
+        for n in [rand.randint(3, 7) for _ in range(groups)] + [1]*3:
+            single = n == 1
+            for _ in range(90):
+                j = pick(-span, span)
+                distance = pick(0, 65) if narrow else pick(22, 150 if single else 118)
+                p = start + out*complex(distance, j)
+                if shore(p) > -10 or lane.contains(point(p)):
+                    continue
+                u = out * unit(pick(1.1, 2.1) if single else pick(-.95, .95))
+                if rand.random() < .22:
+                    u = -u
+                raft, offset = [], 0
+                for _ in range(n):
+                    size, yaw = pick(.81, 1.05), pick(-.081, .081)
+                    side = size*(2.3 + 7.5*abs(yaw))
+                    offset += side
+                    raft.append((complex(pick(-1.8, 1.8), offset), u*unit(yaw), size))
+                    offset += side + pick(.1, .52)
+                # A single at anchor swings further than a boat tied to its neighbours.
+                half = 3.4 if single else offset/2
+                corners = [p + u*complex(x, z) for x, z in [(-10, half), (10, half), (10, -half), (-10, -half)]]
+                area = sh.Polygon([(q.real, q.imag) for q in corners])
+                gap = pick(3, 9)
+                if area.intersects(lane) or any(area.distance(g) < gap for g in occupied):
+                    continue
+                fleet = [(p + u*(q - .5j*offset), v, size) for q, v, size in raft]
+                if any(shore(q+i*v) > -5.5 for q, v, _ in fleet for i in range(-8, 9, 2)):
+                    continue
+                for q, v, size in fleet:
+                    add('fish', q, v, size, int(not single))
+                occupied.append(area)
+                sizes.append(n)
+                break
+        print(name, sum(sizes), sizes)
+
+
 def boats(buildings):
     channel((72.842, 18.91988), (72.864, 18.9267), 76, 6, .16)
     channel((72.843, 18.905), (72.860, 18.865), 105, 7, .65)
@@ -235,39 +318,7 @@ def boats(buildings):
         p = local(72.8361, 18.92155) + complex(rng.uniform(-80, 100), rng.uniform(-90, 85))
         berth('launch', p, unit(rng.uniform(-.9, -.3)), rng.uniform(.72, 1), 24, 6)
 
-    # Tied in rafts, narrow gaps between boats. Find each row from the local shore normal.
-    rafts = []
-    for name, lon, lat, angle, count in [
-        ('Sassoon', 72.82710, 18.91140, 46, 12), ('Versova', 72.80355, 19.14434, -158, 9),
-        ('Madh', 72.80235, 19.14492, 25, 7), ('Madh beach', 72.7891, 19.146, 170, 5),
-        ('Worli', 72.81594, 19.02174, 174, 8), ('Mahim', 72.83754, 19.04418, 159, 8)]:
-        start, out = local(lon, lat), unit(math.radians(angle))
-        before = len(items.get('fish', []))
-        here = []
-        for j in range(-count, count+1):
-            a = start + out*complex(0, j*6.7)
-            coast = next((a+d*out for d in range(-65, 86, 2) if shore(a+d*out) < 0), None)
-            if coast is None or shore(coast - 7*out) < 0:
-                continue
-            if j % 3 == 1:
-                q = coast - 7*out
-                if shore(q) > 3 and not len(buildings.query(point(q), 'dwithin', 4)):
-                    add('net', q, 1j*out)
-            if j % 3 != 1:
-                p = coast + 5.5*out
-                if all(shore(p+i*out) < -1.6 for i in range(-3, 4)) and all(abs(p-q) > 13 for q in rafts):
-                    add('canoe', p, -out, rng.uniform(.86, 1))
-                    here.append(p)
-            for row in range(4 if count > 8 else 3):
-                if rng.random() < .17:
-                    continue
-                p = coast + (20+row*18+rng.uniform(-1, 1))*out
-                u = out * unit(rng.uniform(-.06, .06))
-                if all(shore(p + i*u) < -5 for i in (-8, -4, 0, 4, 8)) and all(abs(p-q) > 17 for q in rafts):
-                    add('fish', p, u, rng.uniform(.84, 1.04))
-                    here.append(p)
-        rafts.extend(here)
-        print(name, len(items.get('fish', []))-before, 'trawlers')
+    fishing(buildings)
 
     for lon, lat, n in [(72.882, 18.931, 12), (72.902, 18.968, 6), (72.875, 18.88, 8), (72.913, 18.928, 5)]:
         for i in range(n):

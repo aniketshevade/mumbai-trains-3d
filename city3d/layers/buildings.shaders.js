@@ -201,7 +201,7 @@ wall = mix(wall, wall * vec3(.62, .64, .6), old * topz * damp * .7);
 
 vec3 col = wall; float rough = .92, metal = 0.; vec3 light = vec3(0.);
 float cov = 0.;                                                          // share of the pixel that is glass or opening
-float night = uDark;
+float night = uDark, awake = clamp(uLit.x * 1.7, .22, 1.);
 vec3 warm = vec3(1., .68, .36), cool = vec3(.78, .88, 1.);
 
 if (vFace > .5) {                                                        // coping and the inside of the parapet
@@ -237,7 +237,7 @@ if (vFace > .5) {                                                        // copi
   float pane = mix(step(h21(floor(vec2(xc / 3., yc)) * 1.7 + 3.), .7), .7, smoothstep(.4, 1., fw / pw));
   lit = mix(lit * pane, uLit.y * .56, smoothstep(.35, .9, fv / fh));
   float bright = mix(.35 + .9 * h21(id * 3.1 + 9.), .8, smoothstep(.4, 1., fw / pw));
-  light = mix(cool, warm, s4 * .7) * lit * bright * (1. - mull) * (1. - spand) * (1. - .45 * smoothstep(.5, 1., fract(yc))) * .2 * night * step(v, H);
+  light = mix(cool, warm, s4 * .7) * lit * bright * (1. - mull) * (1. - spand) * (1. - .45 * smoothstep(.5, 1., fract(yc))) * .2 * (1. + 2. * smoothstep(.4, 1., fw / pw)) * night * step(v, H);
 } else {
   /* the grid of floors and bays */
   float gf = shops ? 3.5 : 0.;
@@ -389,9 +389,9 @@ if (vFace > .5) {                                                        // copi
   float on = step(hu(ws, uint(kx * 13. + ky * 7.) + 61u), rate);
   float each = smoothstep(.45, 1.1, max(fx, fy));
   float kc = hu(ws, uint(kx + ky * 41.) + 83u);
-  vec3 lc = mix(kc < .72 ? warm : cool, mix(cool, warm, .72), each);
+  vec3 lc = mix(kc < .72 ? warm : cool, mix(cool, warm, .45 + .5 * s3), each);     // far off, a building is warm or white
   float shape = mix(1. - .7 * isReveal * (1. - far), 1., each);
-  light += lc * mix(on * (.15 + .85 * kc * kc), rate * .43, each) * cov * shape * night * (kind == 3. ? .18 : .46) * (.6 + dot(inside, vec3(3.)) * (1. - far) + .2 * far);
+  light += lc * mix(on * (.15 + .85 * kc * kc), rate * (.5 + 1.6 * s4), each) * cov * shape * night * (kind == 3. ? .18 : mix(.3, .46, each)) * (1. + .8 * each) * (.6 + dot(inside, vec3(3.)) * (1. - far) + .2 * far);
   if (style == 2. && far < 1.) light += warm * night * .3 * step(hu(ws, uint(ky) + 5u), .7) * pul(xc * .5, .2, .25, fx * .5) * pul(yc, .76, .84, fy) * inY;
 
   if ((style == 4. || style == 3.) && H > 40.) {
@@ -462,7 +462,7 @@ if (vFace > .5) {                                                        // copi
     }
     // far off a shopfront is its average
     sc = mix(sc, mix(wall * .35, vec3(.09, .075, .065), .5), farS * open2);
-    glow = mix(glow, vec3(1., .8, .55) * .28 * uLit.z * (1. - uShut) * night * open2, farS);
+    glow = mix(glow, vec3(1., .84, .62) * .95 * uLit.z * (1. - uShut) * night * open2, farS);
     float m = band(v, -2., gf, fv);
     col = mix(col, sc, m); rough = mix(rough, .75, m); cov = mix(cov, open2, m); metal *= 1. - m;
     light = mix(light, glow, m);
@@ -545,6 +545,18 @@ if (vFace > .5) {                                                        // copi
   if (v > H) { col = wall; col = mix(col, col * 1.3, band(v, H + .02, H + .14, fv)); col = mix(col, col * 1.25, band(v, vW.w - .12, vW.w + .2, fv));
     col *= 1. - .3 * smoothstep(.4, .75, streak) * old; rough = .93; metal = 0.; light = vec3(0.); cov = 0.; }
 
+  /* evening: lamps and shops light the lower floors, stairwells stay on, some towers carry a lit band (no names) */
+  if (night > 0. && vFace < .5) {
+    vec3 lamps = mix(vec3(1., .6, .28), vec3(.82, .9, 1.), step(.7, hu(bs, 31u)));
+    light += wall * lamps * night * (1. - cov) * (.07 + (shops ? .55 : .25) * exp(-max(v, 0.) / 8.)) * (.6 + .8 * s4) * mix(.5, .85, smoothstep(.05, .4, fw)) * awake * awake;
+    if (len > 6. && len < 45. && H > 6. && style != 5. && style != 6. && hu(ws, 41u) < .3) {
+      float at = len * (.15 + .7 * hu(ws, 42u));
+      light += vec3(.75, .9, 1.) * band(u, at - .3, at + .3, fu) * pul(v / 3., .4, .75, fv / 3.) * step(v, H) * night * 1.1 * awake;
+    }
+    float q = hu(bs, 51u);
+    if (H > 48. && q < .34) light += (q < .1 ? vec3(1., .12, .08) : q < .18 ? vec3(.2, .45, 1.) : q < .28 ? vec3(.9, .95, 1.) : vec3(1., .65, .2)) * band(v, H - 3., H - 1.4, fv) * night * 1.7 * mix(.5, 1., awake);
+  }
+
   /* grain of the surface, close up */
   float nk = (1. - smoothstep(.015, .05, fw)) * (1. - cov);
   if (nk > 0.) {
@@ -622,7 +634,13 @@ if (type > 1.5 && type < 2.5) {                                           // tin
   float nk = 1. - smoothstep(.02, .07, fw);
   if (nk > 0.) { vec2 d = (nrm(12., p / 4.).xy * 2. - 1.) * nk * .8; vec3 wn = normalize(vec3(ca * d.x - sa * d.y, 1., sa * d.x + ca * d.y)); normal = normalize(mat3(viewMatrix) * wn); }
 }
-diffuseColor.rgb = col; roughnessFactor = rough; metalnessFactor = metal; emis = vec3(0.); ao = .92;
+vec3 up = vec3(0.);
+if (uDark > 0.) {                                                          // the glow that rises off the streets, and lamps left on the terrace
+  vec2 c = p / 8., ic = floor(c);
+  float on = step(h21(ic + h3 * 23.), .1), pool = max(0., 1. - length(fract(c) - .5) * 2.2), far = smoothstep(.8, 3., fw);
+  up = (col * vec3(1., .68, .4) * .16 + mix(vec3(1., .7, .38), vec3(.85, .93, 1.), step(.6, h1)) * mix(on * pool * pool, .014, far) * .9) * uDark * clamp(uLit.x * 1.7, .22, 1.);
+}
+diffuseColor.rgb = col; roughnessFactor = rough; metalnessFactor = metal; emis = up; ao = .92;
 `;
 
 /* ---------- things: instanced box, cylinder, gable and panel ---------- */

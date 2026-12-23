@@ -138,7 +138,7 @@ function pool(ctx, geometry, material, max) {
 }
 
 export default {
-  id:'furniture', grid:16, lods:[{ d:600 }],
+  id: 'furniture', grid: 16, lods: [{ d:600 }],
   async init(ctx) {
     const T = ctx.THREE;
     this.tiles = new Set((await (await fetch(ctx.asset('data/3d/furniture/index.json'))).json()).tiles);
@@ -161,6 +161,7 @@ export default {
   quality() { this.dirty = true; },
   update(ctx) {
     const p = ctx.camera.position;
+    if (!this.cells.size && !this.dirty) return;
     if (!this.dirty && Math.hypot(p.x-this.x,p.y-this.y,p.z-this.z) < 8) return;
     this.dirty = false; this.x = p.x; this.y = p.y; this.z = p.z;
     const list = [], q = Math.min(1,ctx.quality.far);
@@ -187,12 +188,14 @@ export default {
         }
       }
     }
+    const changed = this.meshes.some((m,i) => m.visible || count[i]);
     this.meshes.forEach((m,i) => {
       m.visible = count[i] > 0; m.count = count[i];
+      if (!m.visible) return;
       for (const a of [m.instanceMatrix,m.geometry.attributes.aPaint]) {
-        a.clearUpdateRanges(); if (m.count) a.addUpdateRange(0,m.count*a.itemSize); a.needsUpdate = true;
+        a.clearUpdateRanges(); a.addUpdateRange(0,m.count*a.itemSize); a.needsUpdate = true;
       }
     });
-    ctx.shadowsChanged();
+    if (changed) ctx.shadowsChanged();
   },
 };

@@ -2,7 +2,7 @@
    awnings and sheds as instances; further: walls and roofs only; beyond that the taller ones as boxes (skyline.bin).
    buildings.worker.js builds the buffers, buildings.shaders.js paints them. Ground floors: shops and doors are painted
    as rooms by the wall shader; signs, steps, piers and clutter are two near-camera pools (buildings.street.js). */
-import { MARGIN, SUB } from './buildings.worker.js';
+import { MARGIN, SUB, TURNS } from './buildings.worker.js';
 import * as G from './buildings.shaders.js';
 import { atlas, streetPool } from './buildings.street.js';
 
@@ -10,23 +10,27 @@ const WORKER = new URL('./buildings.worker.js', import.meta.url);
 const SURFACES = 'painted_plaster_wall plastered_wall_04 worn_plaster_wall beige_wall_001 concrete_wall_008 red_brick_03 sandstone_blocks_05 corrugated_iron corrugated_iron_02 rusty_metal_02 clay_roof_tiles_02 roof_07 concrete_floor_worn_001'.split(' ');
 const GRID = 15, GROUP = 4;
 
-let frustum, view, T3, index, clear = [], mats, sky, cover, bases, pool;
-const live = new Set();                                        // cells with close-up detail
+let frustum, view, box, T3, index, clear = [], mats, sky, cover, bases, pool;
+const live = new Set(), far = new Set(), skyline = [];          // cells with close-up detail, far cells, skyline groups
 
 /* the surfaces as two texture arrays, so one material can use all of them */
 async function surfaces(ctx) {
   const S = 512, n = SURFACES.length, c = new Uint8Array(S * S * 4 * n), nm = new Uint8Array(S * S * 4 * n), mean = [];
   const canvas = new OffscreenCanvas(S, S), g = canvas.getContext('2d', { willReadFrequently: true });
-  const read = async (path, out, i) => {
+  const load = async (path) => {                                 // all at once: one after the other took seconds online
     const r = await fetch(ctx.asset(path)); if (!r.ok) throw new Error(`${path}: ${r.status}`);
-    const bmp = await createImageBitmap(await r.blob(), { resizeWidth: S, resizeHeight: S, resizeQuality: 'high' });
+    return createImageBitmap(await r.blob(), { resizeWidth: S, resizeHeight: S, resizeQuality: 'high' });
+  };
+  const maps = SURFACES.map((s) => ['c', 'n'].map((k) => load(`data/3d/tex/${s}_${k}.webp`)));
+  const read = async (from, out, i) => {
+    const bmp = await from;
     g.drawImage(bmp, 0, 0); const d = g.getImageData(0, 0, S, S).data; out.set(d, i * S * S * 4); return d;
   };
   for (let i = 0; i < n; i++) {
-    const d = await read(`data/3d/tex/${SURFACES[i]}_c.webp`, c, i);
+    const d = await read(maps[i][0], c, i);
     const m = [0, 0, 0]; for (let k = 0; k < d.length; k += 64) for (let j = 0; j < 3; j++) m[j] += (d[k + j] / 255) ** 2.2;
     mean.push(new T3.Vector3(...m.map((v) => v / (d.length / 64))));
-    await read(`data/3d/tex/${SURFACES[i]}_n.webp`, nm, i);
+    await read(maps[i][1], nm, i);
   }
   const make = (data, srgb) => {
     const t = new T3.DataArrayTexture(data, S, S, n); t.wrapS = t.wrapT = T3.RepeatWrapping; t.magFilter = T3.LinearFilter; t.minFilter = T3.LinearMipmapLinearFilter;
@@ -55,7 +59,8 @@ function shapes() {
   const a = [-.5, 0, -.5], b = [.5, 0, -.5], c = [.5, 0, .5], d = [-.5, 0, .5], e = [-.5, 1, 0], f = [.5, 1, 0];
   const gable = flat([[a, e, f], [a, f, b], [d, c, f], [d, f, e], [a, d, e], [b, f, c]]);
   const panel = flat([[[-.5, 0, -.5], [.5, 1, .5], [.5, 0, -.5]], [[-.5, 0, -.5], [-.5, 1, .5], [.5, 1, .5]]]);
-  return { wall: [wall(3), wall(2), wall(1)], box: fromThree(box), cyl: fromThree(both(cyl, lid)), gable: fromThree(gable), panel: fromThree(panel) };
+  const solid = fromThree(box), open = { ...solid, idx: solid.idx.filter((v, i) => i < 18 || i >= 24) };   // without the underside
+  return { wall: [wall(3), wall(2), wall(1)], box: solid, open, cyl: fromThree(both(cyl, lid)), gable: fromThree(gable), panel: fromThree(panel) };
 }
 
 function instanced(base, n, attrs, sphere) {
@@ -70,7 +75,7 @@ function mesh(g, m, cast = true) {
   const o = new T3.Mesh(g, m); o.castShadow = cast; o.receiveShadow = true; if (m.depth) o.customDepthMaterial = m.depth;
   o.matrixAutoUpdate = false; return o;
 }
-const prop = (kind, d, sphere, cast) => mesh(instanced(bases[kind], d.n, [['iP', d.p, 4], ['iD', d.d, 4], ['iC', d.c, 4, true]], sphere), mats[kind], cast);
+const prop = (kind, d, sphere, cast) => mesh(instanced(bases[kind], d.n, [['iP', d.p, 4], ['iD', d.d, 4], ['iC', d.c, 4, true]], sphere), mats[kind === 'open' ? 'box' : kind], cast);
 
 /* walls and roofs of one packed shell */
 function shell(s, parts, M, sphere, cast) {
@@ -83,7 +88,7 @@ function shell(s, parts, M, sphere, cast) {
   g.setAttribute('iC', new T3.BufferAttribute(r.c, 4, true));
   g.setIndex(new T3.BufferAttribute(nv > 65535 ? r.idx : Uint16Array.from(r.idx), 1));
   g.boundingSphere = sphere;
-  return [walls, mesh(g, M.roof, cast)];
+  return [walls, mesh(g, M.roof, false)];          // a flat roof adds nothing to the shadow map, which keeps back faces
 }
 
 function materials(ctx, tex) {
@@ -107,16 +112,86 @@ function clearCircles(node, out) {                             // any `clear: [[
   return out;
 }
 
+/* What need not be drawn, without any change to the picture. Instances are copied stretch by stretch to the front of
+   their buffer. Far walls turned away from the camera go last; skyline cells covered or out of sight are dropped. */
+const WALL_ATTRS = ['iA', 'iY', 'iM', 'iC', 'iS'];
+function gather(g, src, stretches) {
+  let n = 0;
+  WALL_ATTRS.forEach((name, k) => {
+    const to = g.attributes[name]; let m = 0;
+    for (const [a, b] of stretches) if (b > a) { to.array.set(src[k].subarray(a * 4, b * 4), m * 4); m += b - a; }
+    to.clearUpdateRanges(); to.addUpdateRange(0, m * 4); to.needsUpdate = true; n = m;
+  });
+  g.instanceCount = n;
+}
+const originals = (g) => WALL_ATTRS.map((k) => g.attributes[k].array.slice());
+
+/* which of the sixteen ways a wall can face may be seen from the camera, for walls within a square */
+function turnsSeen(cam, x, z, size) {
+  const dx = cam.x - x - size / 2, dz = cam.z - z - size / 2, d = Math.hypot(dx, dz), R = size * .71 + 80;
+  const half = d <= R ? 4 : Math.PI / 2 + Math.asin(R / d) + Math.PI / TURNS, dir = Math.atan2(dz, dx);
+  let mask = 0;
+  for (let k = 0; k < TURNS; k++) { const mid = (k + .5) / TURNS * 2 * Math.PI - Math.PI; if (Math.abs(Math.atan2(Math.sin(mid - dir), Math.cos(mid - dir))) < half) mask |= 1 << k; }
+  return mask;
+}
+function faceCamera(o, cam, cell) {
+  const mask = turnsSeen(cam, cell.ox, cell.oz, cell.size), u = o.userData;
+  if (mask === u.mask) return;
+  u.mask = mask;
+  const list = [], back = []; let n = 0;
+  for (let k = 0; k < TURNS; k++) if (mask & 1 << k) { list.push([u.ends[k], u.ends[k + 1]]); n += u.ends[k + 1] - u.ends[k]; } else back.push([u.ends[k], u.ends[k + 1]]);
+  gather(o.geometry, u.src, u.casts ? list.concat(back) : list);       // those turned away still throw their shadows
+  if (u.casts) { u.all = o.geometry.instanceCount; o.geometry.instanceCount = n; }
+}
+
+function trimSkyline(s, cam) {
+  const { walls, roof, ends, turns, side, x, z } = s, size = sky.userData.size, seen = [], masks = [];
+  for (let i = 0; i <= side * side; i++) {
+    let on = i === side * side;                                   // the last run: buildings that straddle cells
+    if (!on) {
+      const cx = x + (i % side) * size, cz = z + Math.floor(i / side) * size, a = Math.round((cx + cover.off.x) / size), b = Math.round((cz + cover.off.y) / size);
+      box.min.set(cx, -20, cz); box.max.set(cx + size, 450, cz + size);
+      on = !(a >= 0 && b >= 0 && a < cover.w && b < cover.h && cover.data[b * cover.w + a]) && frustum.intersectsBox(box);
+    }
+    seen.push(on ? 1 : 0);
+    masks.push(!on ? 0 : i === side * side ? turnsSeen(cam, x, z, size * side) : turnsSeen(cam, x + (i % side) * size, z + Math.floor(i / side) * size, size));
+  }
+  const key = seen.join('') + masks.join();
+  if (key === s.key) return;
+  s.key = key;
+  const list = []; masks.forEach((mask, i) => { for (let k = 0; k < TURNS; k++) if (mask & 1 << k) list.push([turns[i][k], turns[i][k + 1]]); });
+  gather(walls.geometry, s.src, list);
+  const idx = roof.geometry.index; let n = 0;                     // six roof indices a building, in the same order
+  seen.forEach((on, i) => { if (on && ends[i + 1] > ends[i]) { idx.array.set(s.idx.subarray(ends[i] * 6, ends[i + 1] * 6), n); n += (ends[i + 1] - ends[i]) * 6; } });
+  idx.clearUpdateRanges(); idx.addUpdateRange(0, n); idx.needsUpdate = true; roof.geometry.setDrawRange(0, n);
+}
+
+/* a cell too far from the shadow box to throw a shadow into it sits the shadow pass out */
+function shadowCull(ctx, o, cell, top) {
+  let kept;
+  o.onBeforeShadow = () => {
+    const g = o.geometry, box = ctx.layers.sky?.shadowBox, L = ctx.U.uLight.value;
+    kept = [g.instanceCount, g.drawRange.count];
+    if (box && Math.hypot(Math.max(cell.ox - box.x, 0, box.x - cell.ox - cell.size), Math.max(cell.oz - box.z, 0, box.z - cell.oz - cell.size))
+      > box.half * 1.5 + 100 + Math.min(2000, top * Math.hypot(L.x, L.z) / Math.max(.08, L.y))) { g.instanceCount = 0; g.drawRange.count = 0; }
+    else if (o.userData.cast !== undefined) g.instanceCount = o.userData.cast;   // close-up things: the thin far ones cast nothing anyone can see
+    else if (o.userData.all !== undefined) g.instanceCount = o.userData.all;
+    if (g.attributes.iY) g.drawRange.count = 6;                   // a wall's plain face; the coping throws no shadow worth drawing
+  };
+  o.onAfterShadow = () => { [o.geometry.instanceCount, o.geometry.drawRange.count] = kept; };
+}
+
 /* copy the wanted stretches of a kind's buffer together: near blocks whole, then the big things of the others (these
    cast shadows), then the rest of those */
 function refill(mesh, blocks) {
   const g = mesh.geometry, src = mesh.userData.src, to = ['iP', 'iD', 'iC'].map((k) => g.attributes[k]), from = [src.p, src.d, src.c];
   let n = 0;
   const copy = (a, b) => { if (b > a) { for (let k = 0; k < 3; k++) to[k].array.set(from[k].subarray(a * 4, b * 4), n * 4); n += b - a; } };
-  blocks.forEach((b, i) => { if (b.seen && b.lvl === 3) copy(src.ends[i][0], src.ends[i][3]); });
+  blocks.forEach((b, i) => { if (b.seen && b.lvl === 3) copy(src.ends[i][0], src.ends[i][b.near ? 3 : 2]); });
   blocks.forEach((b, i) => { if (b.seen && b.lvl < 3) copy(src.ends[i][0], src.ends[i][1]); });
   mesh.userData.cast = n;
   blocks.forEach((b, i) => { if (b.seen && b.lvl === 2) copy(src.ends[i][1], src.ends[i][2]); });
+  blocks.forEach((b, i) => { if (b.seen && b.lvl === 3 && !b.near) copy(src.ends[i][2], src.ends[i][3]); });
   g.instanceCount = n; mesh.visible = n > 0;
   for (const a of to) { a.clearUpdateRanges(); a.addUpdateRange(0, n * a.itemSize); a.needsUpdate = true; }
 }
@@ -130,13 +205,18 @@ function setCover(cell, on) {
 
 async function buildSkyline(ctx) {
   const unit = (GROUP * ctx.geo.TILE + 2 * MARGIN) / 65535;
-  const groups = await ctx.pool.run(WORKER, 'skyline', [{ url: new URL(ctx.asset('data/city/skyline.bin'), location.href).href, clear, group: GROUP, unit: 1 / unit }]);
+  const groups = await ctx.pool.run(WORKER, 'skyline', [{ url: new URL(ctx.asset('data/city/skyline.bin'), location.href).href, air: new URL(ctx.asset('data/airports.json'), location.href).href, clear, group: GROUP, unit: 1 / unit }]);
   const own = { uUnit: { value: unit }, uCover: { value: cover.tex }, uCoverOff: { value: cover.off }, uCoverCell: { value: ctx.geo.cellSize(GRID) } };
   const M = { wall: mats.make('wall', own, {}, '#define SKY\n'), roof: mats.make('roof', own, {}, '#define SKY\n') };
   const size = GROUP * ctx.geo.TILE;
   for (const s of groups) {
     const sphere = new T3.Sphere(new T3.Vector3(size / 2, 200, size / 2), size * .75);
-    for (const o of shell(s, 2, M, sphere, false)) { o.position.set(s.ox, 0, s.oz); o.updateMatrix(); sky.add(o); }
+    const [walls, roof] = shell(s, 2, M, sphere, false);
+    for (const o of [walls, roof]) { o.position.set(s.ox, 0, s.oz); o.updateMatrix(); sky.add(o); }
+    const src = originals(walls.geometry), idx = roof.geometry.index.array.slice();
+    for (const a of WALL_ATTRS) walls.geometry.attributes[a].setUsage(T3.DynamicDrawUsage);
+    roof.geometry.index.setUsage(T3.DynamicDrawUsage);
+    skyline.push({ walls, roof, src, idx, turns: s.turns, ends: s.ends, side: s.side, x: s.ox, z: s.oz, key: '' });
   }
   ctx.wake();
 }
@@ -146,7 +226,7 @@ export default {
   lods: [{ d: 720 }, { d: 2400 }, { d: 8500 }],
 
   async init(ctx) {
-    T3 = ctx.THREE; frustum = new T3.Frustum(); view = new T3.Matrix4();
+    T3 = ctx.THREE; frustum = new T3.Frustum(); view = new T3.Matrix4(); box = new T3.Box3();
     const json = async (p) => { try { const r = await fetch(ctx.asset(p)); return r.ok ? await r.json() : null; } catch { return null; } };
     const [idx, lm, tex] = await Promise.all([json('data/city/index.json'), json('data/3d/landmarks.json'), surfaces(ctx)]);
     index = idx.tiles;
@@ -159,7 +239,7 @@ export default {
     const data = new Uint8Array(w * h), t = new T3.DataTexture(data, w, h, T3.RedFormat); t.unpackAlignment = 1; t.needsUpdate = true;
     const [cx, cz] = ctx.geo.cellOrigin(GRID, x0, y0);
     cover = { x0, y0, w, h, data, tex: t, off: new T3.Vector2(-cx, -cz) };
-    sky = new T3.Group(); sky.name = 'skyline'; ctx.scene.add(sky);
+    sky = new T3.Group(); sky.name = 'skyline'; sky.userData.size = ctx.geo.cellSize(GRID); ctx.scene.add(sky);
     buildSkyline(ctx).catch((e) => console.error('city3d skyline:', e));
   },
 
@@ -171,30 +251,34 @@ export default {
     const urls = [{ url: new URL(ctx.asset(`data/city/${key}.bin`), location.href).href, x: px, y: py }];
     const N = 40, step = (cell.size + 2 * MARGIN) / N, grid = new Float32Array((N + 1) ** 2);
     for (let j = 0, k = 0; j <= N; j++) for (let i = 0; i <= N; i++, k++) grid[k] = geo.groundHeight(cell.ox - MARGIN + i * step, cell.oz - MARGIN + j * step);
-    const d = await ctx.pool.run(WORKER, 'build', [{ urls, rail: ['data/rails.json', 'data/platforms.json'].map((p) => new URL(ctx.asset(p), location.href).href), level, ox: cell.ox, oz: cell.oz, size: cell.size, grid, clear, unit: 1 / mats.uUnit.value }]);
+    const d = await ctx.pool.run(WORKER, 'build', [{ urls, air: new URL(ctx.asset('data/airports.json'), location.href).href, rail: ['data/rails.json', 'data/platforms.json'].map((p) => new URL(ctx.asset(p), location.href).href), level, ox: cell.ox, oz: cell.oz, size: cell.size, grid, clear, unit: 1 / mats.uUnit.value }]);
     const group = new T3.Group(), top = d.shell ? d.shell.top : 0; group.name = 'buildings';
     const sphere = new T3.Sphere(new T3.Vector3(cell.size / 2, top / 2, cell.size / 2), Math.hypot(cell.size * .75 + 100, top / 2 + 30));
     const cast = level < 2;
-    if (d.shell) shell(d.shell, level, mats, sphere, cast).forEach((o, i) => group.add(Object.assign(o, { name: (i ? 'roof' : 'wall') + level })));
-    for (const k of ['box', 'cyl', 'gable']) if (d[k]) group.add(Object.assign(prop(k, d[k], sphere, cast), { name: k + level }));
+    if (d.shell) shell(d.shell, level && 2, mats, sphere, cast).forEach((o, i) => group.add(Object.assign(o, { name: (i ? 'roof' : 'wall') + level })));
+    for (const k of ['box', 'cyl', 'gable']) if (d[k]) group.add(Object.assign(prop(k === 'box' && level === 2 ? 'open' : k, d[k], sphere, cast), { name: k + level }));
     if (d.detail) {                                              // balconies, tanks and the like: refilled with the blocks near enough to see
       const meshes = [];
       for (const k of ['box', 'cyl', 'panel']) {
         const q = d.detail[k]; if (!q) continue;
         const o = prop(k, { n: q.n, p: q.p.slice(), d: q.d.slice(), c: q.c.slice() }, sphere, true); o.name = 'd:' + k; o.visible = false;
         o.userData.src = q;
-        // thin things far off cast no shadow anyone can see
-        let all; o.onBeforeShadow = () => { all = o.geometry.instanceCount; o.geometry.instanceCount = o.userData.cast; };
-        o.onAfterShadow = () => { o.geometry.instanceCount = all; };
         for (const a of ['iP', 'iD', 'iC']) o.geometry.attributes[a].setUsage(T3.DynamicDrawUsage);
         group.add(o); meshes.push(o);
       }
       const size = cell.size / SUB;
       group.userData.detail = { meshes, key: '', levels: '', blocks: d.detail.blocks.map((b) => ({ x: cell.ox + b.x, z: cell.oz + b.z, sphere: new T3.Sphere(new T3.Vector3(cell.ox + b.x, b.top / 2, cell.oz + b.z), Math.hypot(size * .75 + 30, b.top / 2)), half: size / 2, top: b.top, lvl: 0 })) };
     }
+    if (cast) for (const o of group.children) shadowCull(ctx, o, cell, top + 10);
+    if (level > 0 && d.shell) {
+      const o = group.children[0];
+      o.userData.src = originals(o.geometry); o.userData.ends = d.shell.walls.ends; o.userData.casts = cast;
+      for (const a of WALL_ATTRS) o.geometry.attributes[a].setUsage(T3.DynamicDrawUsage);
+      group.userData.far = o;
+    }
     if (d.street.length) group.userData.street = { ox: cell.ox, oz: cell.oz, blocks: d.street };
     group.userData.dispose = () => {
-      setCover(cell, false); live.delete(group); pool.remove(group);
+      setCover(cell, false); live.delete(group); far.delete(group); pool.remove(group);
       group.traverse((o) => { if (o.geometry) o.geometry.dispose(); });
     };
     group.children.forEach((o) => o.updateMatrix());
@@ -204,6 +288,7 @@ export default {
   placed(cell) {
     setCover(cell, true);
     if (cell.obj.userData.detail) live.add(cell.obj);
+    if (cell.obj.userData.far) far.add(cell.obj);
     pool.add(cell.obj);
   },
 
@@ -211,22 +296,24 @@ export default {
     // who is up: homes, offices and shops by the hour
     const h = ctx.time.sec / 3600, at = (pts) => { let a = pts[pts.length - 1]; for (const b of [...pts, [pts[0][0] + 24, pts[0][1]]]) { if (h < b[0]) { const t0 = a[0] > h ? a[0] - 24 : a[0]; return a[1] + (b[1] - a[1]) * (h - t0) / (b[0] - t0); } a = b; } return a[1]; };
     mats.uLit.value.set(
-      at([[1, .16], [3, .05], [5, .07], [6.5, .24], [9, .06], [17, .1], [19.5, .4], [22, .46], [23.5, .3]]),
+      at([[.5, .18], [2, .1], [5, .08], [6.5, .24], [9, .06], [17, .1], [18.5, .4], [19.5, .62], [21, .6], [22.5, .45], [23.5, .3]]),
       at([[1, .07], [6, .08], [9, .3], [17, .6], [19.5, .48], [22, .18]]),
       at([[1, .04], [8, .1], [11, .6], [17, .85], [21.5, .85], [23, .35]]));
     // how many shutters are down
     mats.uShut.value = at([[1, .93], [6, .9], [8.5, .5], [10.5, .1], [20.5, .14], [22, .45], [23, .72]]);
     pool.update(ctx);
+    for (const g of far) faceCamera(g.userData.far, ctx.camera.position, g.userData.cell);
     // close-up things by distance, block by block: everything, then the larger ones, then the largest
-    const cam = ctx.camera.position, far = ctx.quality.far; let changed = false;
+    const cam = ctx.camera.position, reach = ctx.quality.far; let changed = false;
     frustum.setFromProjectionMatrix(view.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse));
+    for (const s of skyline) trimSkyline(s, ctx.camera.position);
     for (const g of live) {
       const D = g.userData.detail; let key = '', levels = '';
       for (const b of D.blocks) {
         const d = Math.hypot(Math.max(Math.abs(b.x - cam.x) - b.half, 0), Math.max(Math.abs(b.z - cam.z) - b.half, 0), Math.max(0, cam.y - b.top * .5 - 10));
-        b.lvl = d < 270 * far ? 3 : d < 450 * far ? 2 : d < 700 * far ? 1 : 0;
-        b.seen = b.lvl > 0 && frustum.intersectsSphere(b.sphere);
-        levels += b.lvl; key += b.seen ? b.lvl : 0;
+        b.lvl = d < 270 * reach ? 3 : d < 450 * reach ? 2 : d < 700 * reach ? 1 : 0;
+        b.near = d < 130 * reach; b.seen = b.lvl > 0 && frustum.intersectsSphere(b.sphere);
+        levels += b.near ? 4 : b.lvl; key += !b.seen ? 0 : b.near ? 4 : b.lvl;
       }
       if (levels !== D.levels) { D.levels = levels; changed = true; }
       if (key !== D.key) { D.key = key; for (const m of D.meshes) refill(m, D.blocks); }

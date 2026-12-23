@@ -312,10 +312,19 @@ function calls(m) {
   };
 }
 
+/* ---------- monsoon: hiss of the drops, patter on roofs, thunder ---------- */
+function monsoon(m) {
+  const out = m.gain(m.mix, 1), hiss = m.band(out, 5200, .5), patter = m.band(out, 1150, .7), rumble = m.band(out, 62, .8), crack = m.band(out, 240, .6);
+  return {
+    rain(t, amount, h) { const a = amount * near(h, 380); ease(hiss.level, .05 * a, t, .5); ease(patter.level, .06 * a, t, .5); },
+    thunder(t, wait, strength) { note(rumble.level, t + wait, .8 * strength, .35, 1.6, 4.2); note(crack.level, t + wait, .13 * strength, .09, .3, 1.9); },
+  };
+}
+
 export function makeSound({ ctx }) {
   const ear = { x: 0, z: 0, y: 0, h: 0, sec: 43200, day: 1, rightX: 1, rightZ: 0 };
   const doc = globalThis.document;
-  let ac, mix, tick, timer, stop, playing = false, disposed = false, volume = 1;
+  let ac, mix, storm, tick, timer, stop, playing = false, disposed = false, volume = 1;
   function update(dt) {
     if (!playing) return;
     const v = ctx.view, p = ctx.camera?.position || v?.target, b = Number.isFinite(v?.bearing) ? v.bearing * Math.PI / 180 : 0;
@@ -327,12 +336,13 @@ export function makeSound({ ctx }) {
   }
   function setup() {
     mix = mixer(ac); mix.volume.value = volume;
-    const look = places(ctx, ear), air = outside(mix), road = street(mix, ear), rail = railway(mix, ear, ctx), birds = calls(mix);
+    const look = places(ctx, ear), air = outside(mix), road = street(mix, ear), rail = railway(mix, ear, ctx), birds = calls(mix); storm = monsoon(mix);
     let place, check = 0;
     tick = () => {
       const t = ac.currentTime, hour = ear.sec / 3600;
       if (t >= check) { place = look(t); check = t + .24; }
       air(t, place, ear.h, ear.day); road(t, place.road, hour); rail(t, place); birds(t, place, ear.h, hour, ear.day);
+      storm.rain(t, ctx.layers?.rain?.amount || 0, ear.h);
     };
     doc?.addEventListener('visibilitychange', sync);
   }
@@ -362,6 +372,7 @@ export function makeSound({ ctx }) {
     }
     playing = true; sync();
   }
+  function thunder(wait, strength) { if (playing && storm) storm.thunder(ac.currentTime, wait, strength); }
   function off() { if (playing) { playing = false; sync(); } }
   function setVolume(v) {
     if (!Number.isFinite(v)) return;
@@ -374,5 +385,5 @@ export function makeSound({ ctx }) {
     doc?.removeEventListener('visibilitychange', sync);
     if (ac) sync();
   }
-  return { on, off, get playing() { return playing; }, update, setVolume, dispose };
+  return { on, off, thunder, get playing() { return playing; }, update, setVolume, dispose };
 }

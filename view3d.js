@@ -6,7 +6,7 @@
   const MTL = window.MTL; if (!MTL) return;
   const KEY = 'mtl-view', qs = new URLSearchParams(location.search), $ = (id) => document.getElementById(id);
   const me = document.currentScript && document.currentScript.src, ver = me ? new URL(me).search : '';
-  let map = null, city = null, on = false, busy = false, keep = null, box = null, names = null, sound = null, snd = null, heard = 0;
+  let map = null, city = null, on = false, busy = false, keep = null, box = null, names = null, sound = null, snd = null, heard = 0, rainy = null;
   const able = () => { try { return !!document.createElement('canvas').getContext('webgl2'); } catch (e) { return false; } };
   const wanted = () => { const q = qs.get('view'); if (q) return q === '3d'; let s = null; try { s = localStorage.getItem(KEY); } catch (e) { /* private mode */ } if (s) return s === '3d'; return !matchMedia('(max-width: 760px)').matches && (navigator.deviceMemory || 8) > 4; };
 
@@ -24,20 +24,29 @@
   }
   const say = (text) => { const el = $('v3-load'); el.textContent = text || ''; el.hidden = !text; };
 
+  // the engine can start while the hidden map is still loading: it needs only the map's camera
+  let starting = null;
+  function engine() {
+    return starting = starting || (async () => {
+      say('Building the city…');
+      const { start } = await import(`./city3d/core.js${ver}`);
+      const c = await start({ canvas: $('city3d'), asset: MTL.asset, reduceMotion: MTL.reduceMotion, quality: qs.get('q') || 'auto',
+        layers: ['sky', 'ground', 'roads', 'buildings', 'landmarks', 'trees', 'rail', 'life', 'airport', 'harbour', 'furniture', 'rain', 'vehicles'],
+        view: () => { const t = map.transform; const o = t.centerOffset; return { eye: MTL.streetEye ? MTL.streetEye() : null, lng: t.center.lng, lat: t.center.lat, zoom: t.zoom, pitch: t.pitch, bearing: t.bearing, sx: o.x, sy: o.y }; }, now });
+      c.ctx.vehiclesLive = true; return window.city = c;
+    })();
+  }
+  function opening() { if (!location.hash && map.getZoom() < 12) map.jumpTo({ center: [72.8262, 18.9405], zoom: 14.6, pitch: 66, bearing: 38 }); }   // open on the bay: Marine Drive, Fort, the harbour behind
+
   async function enter() {
     if (on || busy) return; busy = true; paint();
     try {
       if (!city) {
-        say('Building the city…');
-        const { start } = await import(`./city3d/core.js${ver}`);
-        city = await start({ canvas: $('city3d'), asset: MTL.asset, reduceMotion: MTL.reduceMotion, quality: qs.get('q') || 'auto',
-          layers: ['sky', 'ground', 'roads', 'buildings', 'landmarks', 'trees', 'rail', 'life', 'airport', 'harbour', 'vehicles'],
-          view: () => { const t = map.transform; const o = t.centerOffset; return { eye: MTL.streetEye ? MTL.streetEye() : null, lng: t.center.lng, lat: t.center.lat, zoom: t.zoom, pitch: t.pitch, bearing: t.bearing, sx: o.x, sy: o.y }; }, now });
-        city.ctx.vehiclesLive = true; window.city = city;
+        city = await engine();
         names = (await import(`./city3d/names.js${ver}`)).names({ city, MTL, map, root: $('names3d') });
       } else city.resume();
       on = true; MTL.city3d = true; idle(); document.body.classList.add('in3d');
-      MTL.v3d.eye = (it) => { const p = city.ctx.layers.vehicles.height(city.ctx, it); return city.project(p[0], p[1] + (it.hh || 2), p[2]); };
+      MTL.v3d.eye = (it) => { const L = city.ctx.layers.vehicles; if (!L) return null; const p = L.height(city.ctx, it); return city.project(p[0], p[1] + (it.hh || 2), p[2]); };
       const t0 = performance.now(); (function wait() { if (!on || city.idle || performance.now() - t0 > 15000) say(''); else setTimeout(wait, 250); })();
     } catch (err) {
       console.error('3D view:', err); say('');  on = false; const m = $('v3-load'); m.hidden = false; m.textContent = '3D could not start here. Showing the map.'; setTimeout(() => say(''), 5000);
@@ -58,6 +67,13 @@
     snd.disabled = false; snd.setAttribute('aria-pressed', String(want)); snd.title = want ? 'Turn the sound off' : 'Hear the city'; snd.innerHTML = speaker(want);
   }
   const speaker = (loud) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/>${loud ? '<path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>' : '<path d="m22 9-6 6"/><path d="m16 9 6 6"/>'}</svg><span>Sound</span>`;
+
+  // the monsoon: a switch, off until pressed
+  function pour(want) {
+    const rain = city && city.ctx.layers.rain; if (!rain) return;
+    rain.onThunder = (wait, strength) => { if (sound && sound.playing && sound.thunder) sound.thunder(wait, strength); };
+    rain.set(want); rainy.setAttribute('aria-pressed', String(want)); rainy.title = want ? 'Stop the rain' : 'Make it rain';
+  }
 
   // the clock of the app: real time, or the time chosen on the time bar
   function now() {
@@ -96,17 +112,24 @@
       onAdd() {
         const el = document.createElement('div'); el.className = 'maplibregl-ctrl maplibregl-ctrl-group v3-switch v3-sound'; snd = document.createElement('button');
         snd.type = 'button'; snd.setAttribute('aria-pressed', 'false'); snd.title = 'Hear the city'; snd.innerHTML = speaker(false);
-        snd.addEventListener('click', () => { if (city) hear(!sound || !sound.playing); }); el.append(snd); return el;
+        snd.addEventListener('click', () => { if (city) hear(!sound || !sound.playing); });
+        rainy = document.createElement('button'); rainy.type = 'button'; rainy.setAttribute('aria-pressed', 'false'); rainy.title = 'Make it rain';
+        rainy.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 14.9A7 7 0 1 1 15.7 8h1.8a4.5 4.5 0 0 1 2.5 8.2"/><path d="M16 14v6"/><path d="M8 14v6"/><path d="M12 16v6"/></svg><span>Rain</span>';
+        rainy.addEventListener('click', () => pour(rainy.getAttribute('aria-pressed') !== 'true')); el.append(snd, rainy); return el;
       }
       onRemove() {}
     }
     map.addControl(new SoundControl(), 'top-right');
     if (!able()) { box.hidden = true; return; }
     if (wanted()) {
-      if (!location.hash && !qs.has('t') && map.getZoom() < 12) map.jumpTo({ center: [72.8262, 18.9405], zoom: 14.6, pitch: 66, bearing: 38 });   // open on the bay: Marine Drive, Fort, the harbour behind
+      opening();
       enter();
     }
   }
   MTL.layers.push({ id: 'view3d', init, draw() { if (!on) return; if (names) names.update(); if (sound && sound.playing) { const t = performance.now(); sound.update(Math.min(0.1, (t - heard) / 1000)); heard = t; } } });
+  if (able() && wanted()) (function early() {
+    if (!MTL.map) { setTimeout(early, 30); return; }
+    map = MTL.map; opening(); engine().then(() => document.body.classList.add('in3d'), () => { starting = null; });     // enter() tries again and says so if it fails
+  })();
   MTL.view3d = { enter, leave, get on() { return on; } };
 })();

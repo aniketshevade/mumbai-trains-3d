@@ -78,7 +78,7 @@ async function neighbours(x, y) {
   const t = trees.has(k) && gunzipSync(fs.readFileSync('data/3d/trees/' + k + '.bin'));
   const { stalls, folk } = (await life(root, x, y, grid, ox, oz, spots)).value;
   const a = { ox, oz, walls: shell?.walls, t, stalls, folk };
-  cache.set(k, a); if (cache.size > 16) cache.delete(cache.keys().next().value);
+  cache.set(k, a); if (cache.size > 180) cache.delete(cache.keys().next().value);
   return a;
 }
 function buildings(w, ox, oz, within, solid, doors) {
@@ -124,7 +124,7 @@ function forest(t, ox, oz, within, fixed) {
   };
 }
 
-const placed = new Index(), counts = {}, files = [];
+const seams = new Index(), counts = {}, files = [];
 async function tile(key, names, crossings, land) {
   const [tx, ty] = key.split('_').map(Number), [ox, oz] = cellOrigin(14, tx, ty);
   const within = (x,z,m=0) => x >= ox-m && z >= oz-m && x < ox+TILE+m && z < oz+TILE+m;
@@ -175,10 +175,10 @@ async function tile(key, names, crossings, land) {
     solid.poly(p, 4, k === 4 ? 'walk' : cls < 10 ? 'lane' : 'path', road.pos[i+1]);
   }
 
-  const rows = [];
+  const rows = [], placed = new Index();
   function free(x,z,r,type) {
     const i = 1 + Math.floor((x-ox)*512/TILE) + 514 * (1 + Math.floor((z-oz)*512/TILE));
-    if (!(land[i>>3] & 128 >> (i&7)) || fixed.blocked(x,z,r) || placed.blocked(x,z,r) || stands.some((f) => f(x,z,r))) return false;
+    if (!(land[i>>3] & 128 >> (i&7)) || fixed.blocked(x,z,r) || placed.blocked(x,z,r) || seams.blocked(x,z,r) || stands.some((f) => f(x,z,r))) return false;
     const flat = type === 'cover' || type === 'patch';
     for (const a of solid.at(x,z)) {
       if (a.kind === 'walk') continue;
@@ -202,7 +202,7 @@ async function tile(key, names, crossings, land) {
       samples.push([a,b]);
     }
     if (Math.abs(h-groundHeight(x+dx*w/2,z+dz*w/2)) > .09 || Math.abs(h-groundHeight(x-dx*w/2,z-dz*w/2)) > .09) return false;
-    for (const [a,b] of samples) placed.disc(a,b,r+.35);
+    for (const [a,b] of samples) (within(a,b,-10) ? placed : seams).disc(a,b,r+.35);
     rows.push([type,round(x-ox),round(z-oz),Math.round(Math.atan2(dz,dx)*1e4),Math.round(y*1000),...extra]);
     return true;
   }
@@ -235,7 +235,7 @@ async function tile(key, names, crossings, land) {
       place('ad',a[0],a[1],a[2]*Math.cos(turn)-a[3]*Math.sin(turn),a[3]*Math.cos(turn)+a[2]*Math.sin(turn),10.6,2.3);
     }
     if (p.pave < 1.2 || l < 2) continue;
-    const vintage = p.cls >= 2 && old.some(([a,b,r]) => (x-a)**2+(z-b)**2 < r*r);
+    const vintage = p.cls >= 2 && old.some(([a,b,r]) => (x-a)**2+(z-b)**2 < r*r && (x+ux*hi-a)**2+(z+uz*hi-b)**2 < r*r);
     const mx = x+ux*(lo+hi)/2, mz = z+uz*(lo+hi)/2;
     const name = streets.at(mx,mz).find(({p:q}) => {
       const a = q[2]-q[0], b = q[3]-q[1];
@@ -246,7 +246,7 @@ async function tile(key, names, crossings, land) {
       for (const s of sides(p)) if (place('sign',...edge(g,t,s,p.hw+Math.max(1.84,p.pave-.17)),2.45,.16,[name])) break;
     }
     for (const s of sides(p)) {
-      const at = (t,d) => edge(g,t,s,p.hw + Math.max(1.6+d/2,p.pave-d/2));
+      const at = (t,d) => edge(g,t,s,p.hw + Math.max(1.75,1.6+d/2,p.pave-d/2));
       if (vintage && l > 14 && rnd(x+s,z) < .64) {
         let prev;
         for (let t = lo+2; t < hi-1; t += 22) {
@@ -269,9 +269,9 @@ async function tile(key, names, crossings, land) {
         const r = rnd(x+t,z+s);
         if (r < .24 && busy && t > lo+3 && t < hi-3) place('rail',...at(t,.16),5.8,.16);
         else if (r < .36 && busy && t > lo+1.5 && t < hi-1.5) place('posts',...at(t,.23),2.9,.23);
-        else if (r < .54) place('bin',...at(t,.56),.66,.56);
-        else if (r < .62) place('letter',...at(t,.48),.5,.48);
-        else if (r < .77) place('feeder',...at(t,.53),1.12,.53);
+        else if (r < .54) { if (rnd(t,z) < .55) place('bin',...at(t,.56),.66,.56); }
+        else if (r < .62) { if (rnd(t,z) < .14) place('letter',...at(t,.48),.5,.48); }
+        else if (r < .77 && vintage) place('feeder',...at(t,.53),1.12,.53);
         else if (r < .83 && vintage && t > lo+1.5 && t < hi-1.5) place('cage',...at(t,1.8),2.8,1.8);
         else if (r > .91 && p.pave >= 1.7 && t > lo+1.3 && t < hi-1.3) place(r > .955 ? 'milk' : 'paper',...at(t,1.6),2.5,1.6);
       }
@@ -289,9 +289,12 @@ async function tile(key, names, crossings, land) {
 
 fs.mkdirSync(out,{recursive:true});
 for await (const input of createInterface({ input: process.stdin })) {
+  if (input === 'done') {
+    fs.writeFileSync(out+'/index.json',JSON.stringify({ tiles: files }));
+    console.log(files.length,counts);
+    break;
+  }
   const [key,names,crossings,mask] = JSON.parse(input);
   await tile(key,names,crossings,Buffer.from(mask,'base64'));
   if (files.length && files.length % 200 === 0) console.log(key,files.length);
 }
-fs.writeFileSync(out+'/index.json',JSON.stringify({ tiles: files }));
-console.log(files.length,counts);

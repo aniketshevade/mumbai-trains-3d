@@ -153,7 +153,7 @@ def platform(poly, st):
         if len(ax) < 3: continue
         p = dict(poly=shape, axis=ax, hw=hw, line=line, st=st, stairs=[])
         plats.append(p)
-        if st: by_st[st].append(p)
+        by_st[st].append(p)
 
 
 for enc, ref in load('platforms'):
@@ -208,18 +208,23 @@ flyovers = STRtree([LineString([loc(*p) for p in decode(b[3], 1e5)]).buffer(b[1]
 def walk(line, fallback=False):
     line = sh.remove_repeated_points(line.simplify(.42), 1.2)
     if line.length < 3: return
+    # Use the same rounded path as the worker when measuring the landings.
+    line = LineString(np.array(dm(line.coords)).reshape(-1, 2) / 10)
     nearby = ptree.query(line, predicate='intersects')
     if not len(nearby) and line.length < 9: return
     half = 1.85 if len(nearby) else 1.55
     stairs = []
+    vertices = np.array(line.coords)
+    along_s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(vertices, axis=0), axis=1))]
     for j in nearby:
         p = plats[j]
         hit = p['line'].intersection(line)
         if hit.geom_type != 'Point' or hit.is_empty: continue
         # Start at the edge of the bridge. Skew the flight along the platform, leaving the yellow strips clear.
         s, t = line.project(hit), p['line'].project(hit)
-        if s < 1.6 or line.length - s < 1.6: continue
-        v = np.array(line.interpolate(s + 1.5).coords[0]) - line.interpolate(s - 1.5).coords[0]
+        if s < 1 or line.length - s < 1: continue
+        i = np.searchsorted(along_s, s) - 1
+        v = vertices[i + 1] - vertices[i]
         v /= np.linalg.norm(v)
         for e in (1, -1):
             if t + e * 17 < 0 or t + e * 17 > p['line'].length: continue
@@ -228,10 +233,13 @@ def walk(line, fallback=False):
             across = v[0] * delta[1] - v[1] * delta[0]
             if abs(across) < 13: continue
             flight = LineString([hit, end])
-            hw = min(1.35, flight.distance(p['poly'].boundary) - .55)
-            if hw < .72 or any(flight.distance(other) < 4 for other in p['stairs']): continue
+            clearance = flight.distance(p['poly'].boundary)
+            hw = min(1.35, clearance - (.3 if clearance < 1.3 else .55))
+            if hw < .7 or any(flight.distance(other) < 4 for other in p['stairs']): continue
+            landing = s + half * (delta @ v) / abs(across)
+            if min(landing - along_s[i], along_s[i + 1] - landing) < hw + .1: continue
             p['stairs'].append(flight)
-            stairs.append([round(s, 2), round(hw, 2), int(np.sign(across)), round(delta @ v / abs(across), 4)])
+            stairs.append([round(landing, 2), round(hw, 2), int(np.sign(across)), *dm(end.coords)])
             break
     if fallback and not stairs: return
     fobs.append(dict(p=dm(line.coords), w=half, s=stairs, roof=bool(len(nearby))))
@@ -246,16 +254,19 @@ for line in sh.get_parts(sh.line_merge(sh.MultiLineString(walks))):
 # Fill gaps in the survey only where a platform has no landing.
 for st, group in by_st.items():
     for p in sorted(group, key=lambda p: -p['line'].length):
-        if p['stairs'] or p['line'].length < 38: continue
-        for frac in (.5, .3, .7):
-            i = round((len(p['axis']) - 1) * frac)
+        if p['stairs'] or p['line'].length < 24: continue
+        for frac in (.5, .3, .7, .18, .82, .4, .6, .1, .9):
+            i = max(1, min(len(p['axis']) - 2, round((len(p['axis']) - 1) * frac)))
             q = p['axis'][i]
             u = p['axis'][i + 1] - p['axis'][i - 1]
             n = np.array([-u[1], u[0]]) / np.linalg.norm(u)
             cross = LineString([q - n * 115, q + n * 115])
-            cuts = [a['poly'].intersection(cross) for a in group if a['poly'].intersects(cross)]
+            cuts = [plats[j]['poly'].intersection(cross) for j in ptree.query(cross, predicate='intersects')]
             offsets = (sh.get_coordinates(cuts) - q) @ n
             line = LineString([q + n * offsets.min(), q + n * offsets.max()])
+            if line.length < 12:
+                # A lone island still needs a crossing out over the neighbouring track.
+                line = LineString([q + n * (offsets.min() - 9), q + n * (offsets.max() + 9)])
             if len(flyovers.query(line, predicate='dwithin', distance=3)) or any(line.distance(l) < 7 for l in paths): continue
             walk(line, True)
             if p['stairs']: break
@@ -278,7 +289,7 @@ for p in plats:
     if len(ax) > 8: roof[0] = roof[-1] = False
     for l in p['stairs']: roof[sh.distance(bays, l) < 2] = False
     for tree, pad in ((flyovers, 0), (walk_tree, 2)):
-        i, j = tree.query(bays, predicate='dwithin', distance=hw[:-1] + pad)
+        i, j = tree.query(bays, predicate='dwithin', distance=np.maximum(hw[:-1], hw[1:]) + pad)
         roof[i] = False
     platforms.append(dict(x=np.rint(np.column_stack([ax, hw]) * 100).astype(int).flatten().tolist(),
                           r=roof.astype(int).tolist(), k=round(k, 3), n=p['st']))
@@ -287,6 +298,20 @@ for p in plats:
 roads = parquet('roads', columns=['class', 'geometry'])
 streets = STRtree(local(sh.from_wkb(roads['geometry'].to_numpy()[~np.isin(roads['class'].to_numpy(),
                      ['steps', 'path', 'footway', 'pedestrian', 'cycleway', 'track'])])))
+# Keep skywalk piers out of traffic, the running lines and stair landings.
+flights = STRtree([l for p in plats for l in p['stairs']])
+for f in fobs:
+    if f.get('steps'): continue
+    line = LineString(np.array(f['p']).reshape(-1, 2) / 10)
+    piers = []
+    for q, _, _ in along(line, 5, 3):
+        p = Point(q)
+        if piers and p.distance(piers[-1]) < 21: continue
+        if any(len(tree.query(p, predicate='dwithin', distance=r)) for tree, r in
+               ((track_tree, 3.1), (streets, 4), (flights, 2.2), (flyovers, .5))): continue
+        piers.append(p)
+    f['piers'] = dm([(p.x, p.y) for p in piers])
+
 buildings, stations = [], []
 for batch in pq.ParquetFile(os.path.join(ROOT, 'raw/city/building.parquet')).iter_batches(
         columns=['geometry', 'name', 'class', 'x0', 'x1', 'y0', 'y1'], use_threads=False):
@@ -343,7 +368,8 @@ def entrances(st, group):
         if count >= (2 if len(group) >= 4 else 1): break
 
 
-for st, group in by_st.items(): entrances(st, group)
+for st, group in by_st.items():
+    if st: entrances(st, group)
 htree = STRtree(occupied)
 print('halls', len(halls))
 

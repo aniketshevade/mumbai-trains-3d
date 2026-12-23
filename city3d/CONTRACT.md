@@ -92,14 +92,26 @@ Read it only through `layers/roads.data.js` (pure JS, main thread or worker):
 - It leaves out buildings whose centroid is inside a `clear: [[lon, lat, r m]]` circle anywhere in `data/3d/landmarks.json`.
 - A roof sits at `max(stored ground, ground at the centroid) + height`; flat roofs have a parapet 0.25 to 1.5 m above that.
   Walls run down to 0.6 m below the lowest ground under the footprint.
-- `layers/buildings.street.js` adds two near-camera instance pools (signs and boxes, within about 115 m, meshes named `street`).
+- `layers/buildings.street.js` adds three near-camera instance pools (signs, boxes and window surrounds, within about 115 m, meshes named `street`).
 - Ground floors of many houses are shops: awnings reach about 0.85 m out from the wall at 2.4 to 2.7 m, steps and goods 0.5 m, hanging signs 0.8 m
   at 2.45 to 3.3 m; balconies 1.1 m, gallery railings 1 m out higher up. Street trees, poles and vehicles should keep about 1.5 m off footprints.
+- Out from the wall higher up: chawl galleries about 1.1 m, Art Deco balconies 0.85 m, window grilles 0.45 m, ladders and drums 0.35 to 0.6 m.
+- On the airfields (`data/airports.json`, the shapes and widths of `scripts/airfield.py`) only what stands in a terminal or hangar footprint is drawn.
+- Night lighting follows `uLit` (homes about 60 % at 19:30, 10 % at 02:00); street spill, stair lights and roof glow fade with it.
+- To save cost, far walls facing away and covered or unseen skyline runs are compacted out of the buffers on the CPU, and buildings cast no
+  shadow from roofs or copings. A buildings mesh's `instanceCount` and `drawRange` therefore change with the camera.
 - Stored buildings under 10 m that stand on a platform or between the lines of a rail yard (`data/rails.json`, `data/platforms.json`) are not drawn.
 
 ### Trees and life (owner: trees and life layers)
 Nothing for others to read. They assume: roads are drawn at ground + at most 0.16 m (footpaths about 0.17 m higher), and buildings stay inside their
-footprints. Life draws decorative BEST buses only while `ctx.vehiclesLive` is unset. Vehicles do not run on pieces flagged as bridge or tunnel.
+footprints. Life draws decorative BEST buses only while `ctx.vehiclesLive` is unset. Moving vehicles run on bridge pieces too (height from
+`rail.deck.js` `deckIndex` in the life worker), not in tunnels; people and parked things stay off bridges.
+
+### Road vehicles (owner: `layers/life.models.js`, vehicle parts of `life.js`)
+- `TYPES[i] = { name, len, far, make(level) }`, order fixed (BOX, MIX, PAINTS index by it). Levels 0 to 30 m, 1 to 120 m, 2 to 420 m
+  (`LEVELS`), dither cross-fade; then one box to 2.2 km and light streaks to 6 km at night. Small cars share one far mesh.
+- Own material `life-vehicle`; surface codes in `aLamp` are listed at the top of the vehicle section. `aAnim` = (metres driven,
+  seed + .25 braking or .5 parked, 0). Parked ones carry no riders.
 
 ### Ground (owner: ground layer)
 - Land and water are one mesh on the height lattice (`ctx.groundHeight`, 72 m cells split along the x=z diagonal), pushed back with
@@ -121,7 +133,14 @@ footprints. Life draws decorative BEST buses only while `ctx.vehiclesLive` is un
 - Surface rail (tracks on `data/rails.json`): rail TOP is at `groundHeight + deckHeight(.., 1) + ctx.layers.rail.railTop` (0.35 m). Put train wheels there.
   Platform tops are 1.15 m above the ground.
 - Metro and monorail: rail (beam) top at `groundHeight + ELEV[line]` exactly (13, 11, 10 m as in app.js), no railTop added. Line 3 is underground: nothing drawn.
-- Keep buildings and trees off `data/rails.json` (about 4 m each side of a line) and `data/platforms.json`; the rail layer draws station roofs and foot overbridges.
+- Keep buildings and trees off `data/rails.json` (about 4 m each side of a line) and `data/platforms.json`. Rail draws platform roofs, furniture,
+  entrance halls, foot overbridges and elevated OSM footways. Walk decks sit 8.1 m above ground. They are separate from vehicle deckHeight.
+- `scripts/build_3d_rail.py` bakes `data/3d/rail/rail.json.gz` in local metres. Divide `platforms[].x` triples (x, z, half width) by 100.
+  `r[i]` marks a roof bay from point i to i+1. Runs of two or more bays share one section. `halls[].p` and `fobs[].p` are x,z pairs in decimetres.
+  Hall half width `w` is in metres along unit vector `u`, depth 7 m, front towards (-uz, ux). Crossings follow mapped bridges with gaps filled
+  from platform outlines. Stair landings and clear sites for halls are inferred. Signs use station names with Marathi and Hindi where both are available.
+- Static rail chunks use the zoom returned by `rail.worker.js` (12). Subtract that chunk's origin before converting positions to Float32.
+  Deck and detail indices are grouped at zoom 14 and 15 for culling. The Sea Link and Atal Setu stay visible at long range.
 - Road bridge decks, their asphalt, markings, barriers, piers and lamp posts are the rail layer's; the roads layer skips pieces flagged 4.
 
 ### Sound
@@ -153,6 +172,45 @@ footprints. Life draws decorative BEST buses only while `ctx.vehiclesLive` is un
   railway lines and the ground water mask. Ports and shorelines are mapped. Berths, cargo and civilian traffic are estimates.
   The naval dockyard gets plain quay edges only.
 - `data/3d/harbour/harbour.json` has `items` by kind, each `[x,z,angle,size,extra]` in local metres, angle in radians
-  from east towards south. Size is model scale or quay length. Extra is stack tiers or quay depth scale.
+  from east towards south. Size is model scale or quay length. Extra is stack tiers, quay depth scale,
+  trawler mooring (1 tied in a raft, 0 alone) or canoe roll in radians.
   Each route is `[x,z,angle,legLength,turnRadius,speed,phase]` with speed in m/s and phase in turns.
   The clock is `U.uTime`. Instances share batches across tiles, with less detail past 2 and 6 km.
+
+### People (owner: life.people.js; placing in life.js and life.worker.js)
+- `new People(ctx, group)`, then each frame `begin()`, `add(seed, x, y, z, fx, fz, mode, walked)`, `end()`. Mode 0 standing,
+  1 walking (`walked` in metres drives the legs, so feet do not slide), 3 talking, 5 sitting on the ground (2, a chair-height
+  seat, is unused until something to sit on exists).
+- Three levels, dithered across 22-28 m and 80-98 m, none past 300 m: about 1,800 / 270 / 70 triangles.
+- Walkers take the footpath of each road piece where `pave >= .5`, else the road's edge. Stalls stand at the kerb facing
+  the road, long side along it; seller and buyers are placed by `life.stalls.js` (below).
+
+### Stalls (owner: `layers/life.stalls.js`; spots baked by life.worker.js)
+- `STALLS[i] = { id, weight, seller: [x, z, facing], seated, geo(THREE, level) }`; `pick(seed, place)` -> index (`place` 'koli' is mostly fish).
+  Twelve kinds: vegetables, fruit, flowers, vadapav, clothes, bags, canejuice, coconut, newspapers, household, fish, cobbler.
+- Model space: x along the kerb, -z towards the road, y = 0; drawn 0.11 m above ground. `facing` is radians from the road towards +x.
+  Level 0 (under 60 m, at most 60 stalls) is at most 3,500 triangles; level 1 under 150.
+- `new Stalls(ctx, group)`, each frame `begin()`, `add(x, y, z, fx, fz, seed, d, folk)`, `end()`. Two `THREE.BatchedMesh`es,
+  one material (`life-stalls`), so two draw calls plus one in the shadow pass; only the near ones cast. Rewritten only when the set changes.
+- `aPaint` 1 = tarpaulin or umbrella, coloured in the shader by where the stall stands. `aLamp`: 5 the bulb, 6 goods it lights, 7 steel.
+
+### Street furniture
+- Add `furniture` to the layer list. On the bench use `layers=sky,ground,roads,buildings,trees,life,furniture`.
+  It leaves lamps, signals and kerbs to roads, stalls to life and shop signs to buildings.
+- Run `raw/city/venv/bin/python -B scripts/build_3d_furniture.py` after baking roads, ground, trees and life.
+  Python reads local OpenFreeMap name lines, crossings, land and airport masks. It pipes these to
+  `layers/furniture.bake.js`, which runs the city workers under Node with local files.
+- Shelters use `bus_stops.json` and up to 12 matching route numbers from `bus.json`. A stop needs a clear site
+  within 18 m. Street boards require an aligned named road. Both use one shared canvas atlas. Other placements
+  are estimates. Upright objects leave 1.2 m beyond the kerb. Power equipment and wires use older neighbourhoods.
+- `data/3d/furniture/index.json` lists populated z14 tiles in `tiles`. Each `{x}_{y}.bin` is gzip JSON with rows
+  `[kind, x, z, angle, lift, ...]` in metres from the tile's north-west corner. Angle is the local +x axis from
+  east towards south in 0.0001 radians. Local +z faces the road. Lift is footpath height in mm. Extra fields are
+  stop name and route list, street name, or wire end dx, dz and height above ground in metres.
+- The worker makes z16 cells. Two instance pools draw fittings within 80 m, street detail to 250 m and
+  silhouettes to 600 m at high quality. The pools hold at most 124,000 triangles per pass.
+
+### Rain (layers/rain*.js)
+- `ctx.layers.rain.set(true | false)` starts and stops the monsoon over three seconds; `.on`, `.amount` 0..1, `.onThunder(wait, strength)`. Off costs nothing: no meshes, no draws.
+- `uRain` (rain.weather.js, in `U` and HEAD): x amount, y lightning, zw its direction. `material()` wets every opaque surface by itself; pools form only on the keys
+  `city3d-ground`, `roads-near` and `rail`. The layer owns `uHaze` while it rains: thick in the street, thin from high up.

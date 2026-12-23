@@ -57,6 +57,7 @@ function light(ctx) {
   // the engine lights from the sun above 1.5 degrees and from the moon below, so both fade to nothing at the change
   if (el > 1.5) { sun.color.copy(p.sun); sun.intensity = 4.6 * smooth(1.5, 5.5, el); }
   else { sun.color.copy(MOON); sun.intensity = 0.45 * smooth(1.5, -6, el); }
+  if (ctx.layers.rain?.light?.(sun, mu)) probedSun.negate();         // rain greys the light; true: redraw the probe
   U.uSunCol.value.copy(sun.color).multiplyScalar(sun.intensity / 4.4);
   ctx.renderer.toneMappingExposure = p.exp;
   mu.uMoon.value.set(U.uLight.value.x, 0, U.uLight.value.z).normalize().multiplyScalar(Math.cos(9 * RAD)).setY(Math.sin(9 * RAD));
@@ -118,6 +119,7 @@ function adapt(amount, dt) {
 export default {
   id: 'sky',
   shadowBox: fitted,                          // { x, z, half } metres: where shadows are drawn now
+  get noise() { return mats.uniforms.uNoise.value; },
   get eye() { return { level: post.level, exposure: eyeNow }; },
   async init(ctx) {
     const { renderer, scene, camera } = ctx;

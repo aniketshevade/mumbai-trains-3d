@@ -23,7 +23,7 @@ if (q.has('eye')) {
 }
 const [hh, mm] = (q.get('t') || '16:30').split(':').map(Number), day = q.get('day') || '2026-12-23';
 const ms = Date.parse(`${day}T00:00:00+05:30`) + (hh * 60 + mm) * 6e4, t0 = performance.now(), cv = document.getElementById('c');
-const layers = (q.get('layers') || 'sky,ground,roads,buildings,landmarks,trees,rail,life,airport,harbour').split(',');
+const layers = (q.get('layers') || 'sky,ground,roads,buildings,landmarks,trees,rail,life,airport,harbour,furniture,rain').split(',');
 window.city = await start({ canvas: cv, view: () => v, now: () => ms + (performance.now() - t0), asset: (p) => `../${p}`, layers, quality: q.get('q') || 'high' });
 let d = null; cv.oncontextmenu = (e) => e.preventDefault();
 cv.onpointerdown = (e) => { d = [e.clientX, e.clientY, e.button === 2 || e.shiftKey]; cv.setPointerCapture(e.pointerId); };

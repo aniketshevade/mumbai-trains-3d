@@ -128,6 +128,18 @@ if (wet < .999) {
       }
       float stain = smoothstep(.52, .78, fbm(wp / 4.2 + 2.));
       ground *= 1. - stain * .22 * city * detail;
+      // stood on, it is darker and made of something: worn slabs in some places, cast concrete with joints and cracks in others
+      float foot = city * (1. - smoothstep(25., 110., uAlt)) * (1. - smoothstep(.02, .16, fp));
+      if (foot > .01) {
+        vec2 g = R1 * wp; float slab = smoothstep(.42, .5, vnoise(wp / 19. + 3.)), size = mix(2.4, .6, step(.5, slab));
+        g /= size; g.x += .5 * mod(floor(g.y), 2.);
+        vec2 e = min(fract(g), 1. - fract(g)) * size; float one = h21(floor(g) + 7.);
+        float joint = 1. - smoothstep(.006, .012 + fp * 1.2, min(e.x, e.y));
+        vec2 kink = wp + .35 * vec2(vnoise(wp * 3.1), vnoise(wp * 3.1 + 9.));       // hairlines that jerk about, only here and there
+        float crack = (1. - smoothstep(.002, .006 + fp * .5, abs(vnoise(kink * 1.3 + 4.) - .5) * .6)) * smoothstep(.55, .7, vnoise(wp / 5.)) * (1. - smoothstep(.004, .03, fp));
+        float dirt = smoothstep(.35, .75, fbm(wp / 1.7 + 9.));
+        ground *= mix(1., (.60 + .2 * one) * (1. - .45 * joint) * (1. - .3 * crack) * (1. - .22 * dirt), foot);
+      }
     }
     // ---------- steep ground: laterite and black rock through dry scrub ----------
     float slope = 1. - vWorldN.y;
@@ -200,13 +212,14 @@ if (wet < .999) {
 // ---------- water ----------
 gWet = wet;
 if (wet > .001) {
-  float open_ = smoothstep(120., 2200., -ovd) * step(kind, 1.5);
+  float open_ = smoothstep(120., 2200., -ovd) * step(kind, 2.5);
   float west = westOf(wp);
   float swell = open_ * (.25 + .75 * west);
   float deep = smoothstep(4., 420., -d);
-  vec3 wc = kind < 1.5 ? mix(vec3(.115, .12, .072), mix(vec3(.04, .085, .072), vec3(.017, .055, .068), swell), deep)
-          : kind < 2.5 ? vec3(.07, .066, .03) : kind < 3.5 ? vec3(.012, .035, .028) : kind < 4.5 ? vec3(.04, .31, .38) : vec3(.19, .17, .12);
-  if (kind < 2.5) wc = mix(wc, ovc * .75, kind < 1.5 ? .4 : .2);
+  // a creek is the sea's own water near a shore: a colour of its own showed as a stepped edge at every river mouth
+  vec3 wc = kind < 2.5 ? mix(vec3(.115, .12, .072), mix(vec3(.04, .085, .072), vec3(.017, .055, .068), swell), deep)
+          : kind < 3.5 ? vec3(.012, .035, .028) : kind < 4.5 ? vec3(.04, .31, .38) : vec3(.19, .17, .12);
+  if (kind < 2.5) wc = mix(wc, ovc * .75, .4);
   // waves
   float amp = kind > 2.5 ? (kind > 3.5 && kind < 4.5 ? .12 : .09) : .11 + .17 * swell;
   vec2 slope = vec2(0.); float lost = 0.;

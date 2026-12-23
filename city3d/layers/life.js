@@ -3,10 +3,11 @@
 // after dark the far ones are points of white (coming) and red (going). U.uTime stands still with reduced motion.
 import * as THREE from 'three';
 import { People } from './life.people.js';
-import { TYPES, LEVELS, stallGeo, boatGeo, craneGeo } from './life.models.js';
+import { Stalls } from './life.stalls.js';
+import { TYPES, LEVELS, boatGeo, craneGeo } from './life.models.js';
 
 const workerURL = new URL('./life.worker.js', import.meta.url);
-const NEAR = 420, MID = 2200, LIGHTS = 6000, PEOPLE = 300, TILES = 2600, NEAR_CAP = 260, BOX_CAP = 6000, LIGHT_CAP = 9000, STALL_CAP = 900, B = 250;
+const NEAR = 420, MID = 2200, LIGHTS = 6000, PEOPLE = 300, TILES = 2600, NEAR_CAP = 260, BOX_CAP = 6000, LIGHT_CAP = 9000, B = 250;
 const HOURS = [[0, .2], [3, .08], [5, .16], [7, .6], [9, 1], [11, .85], [14, .72], [17, .9], [19, 1], [21, .75], [23, .38], [24, .2]];
 const lin = (hex) => new THREE.Color(hex).toArray();
 const hash = (a, b) => { let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263); h = Math.imul(h ^ h >>> 13, 1274126177); return (h ^ h >>> 16) >>> 0; };
@@ -31,7 +32,6 @@ const PAINTS = [PAINT.white, PAINT.cab, PAINT.car, PAINT.car, PAINT.car, PAINT.w
 const BOX = [[3.7, 1.62, 1.5, '#17181a', '#e8b400'], [4.15, 1.72, 1.48], [3.7, 1.62, 1.5], [4.4, 1.74, 1.45], [4.35, 1.82, 1.8], [2.6, 1.32, 1.75, '#17181a', '#e8b400'], [1.9, .6, 1.4, null, '#4a4a50'], [1.8, .6, 1.4, null, '#4a4a50'],
   [3.9, 1.6, 1.8, null, '#1d5fb4'], [7.5, 2.4, 2.8, null, '#8a7a60'], [7.5, 2.3, 2.9, null, '#b9bcc0'], [10.4, 2.55, 2.9, '#b21f1b', '#b21f1b'], [10.4, 2.55, 4.4, '#b21f1b', '#b21f1b'], [3, 1.3, 1.3, '#7a5a3a', '#b49a66']];
 const SHIRT = ['#e6e3da', '#9db7d6', '#2f4a73', '#7c2f2c', '#d9a23a', '#3d6b52', '#b9b3a6', '#31343a', '#c96f8a', '#eae7df', '#5d86b0'].map(lin);
-const SAREE = ['#b0203a', '#d7641d', '#1f7a70', '#7b2d80', '#2f5aa8', '#d8a315', '#3f7d3a', '#c2457a', '#8c1f1f', '#e3d7b0'].map(lin);
 
 // road vehicles have their own material. aAnim = (metres driven, hash + .25 braking or .5 parked, 0); see life.models.js for aLamp
 const VEHICLE = {
@@ -182,7 +182,7 @@ if (vLamp > .5) {
       this.boxes = inst(g, BOX_CAP, { use: vmat });
     }
     this.folk = new People(ctx, this.group);
-    this.stalls = [0, 1].map((k) => inst(stallGeo(THREE, k), STALL_CAP, { shadow: true }));
+    this.stalls = new Stalls(ctx, this.group);
     this.lights = this.lightMesh(ctx); this.group.add(this.lights);
     if (spots && !ctx.asked?.includes('harbour')) this.moored(inst, spots);   // the harbour layer has better boats and cranes
     this.crowd = new Map();
@@ -220,7 +220,7 @@ if (vLamp > .5) {
 void main() {
   vec3 to = cameraPosition - aAt; float d = length(to);
   float facing = dot(aDir, normalize(to.xz + 1e-4));
-  vC = mix(vec3(1.0, .04, .015) * 3.6, vec3(1.0, .86, .62) * 2.8, smoothstep(-.35, .35, facing));
+  vC = mix(vec3(1.0, .045, .012) * 5.5, vec3(1.0, .82, .55) * 1.7, smoothstep(-.35, .35, facing)) * (.45 + .55 * abs(facing));   // red reads as well as white
   vC *= smoothstep(120.0, 420.0, d) * exp(-d / 9000.0) * (1.0 - smoothstep(4500.0, 6000.0, d));
   // a streak along the road, never thinner than a pixel and a half
   vec4 a = projectionMatrix * viewMatrix * vec4(aAt - vec3(aDir.x, 0.0, aDir.y) * 2.6, 1.0), b = projectionMatrix * viewMatrix * vec4(aAt + vec3(aDir.x, 0.0, aDir.y) * 2.6, 1.0);
@@ -261,9 +261,9 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     const P = T.data.pts, ball = (L, stride) => {
       const out = new Float32Array(L.length / stride * 4);
       for (let i = 0; i * stride < L.length; i++) {
-        const a = L[i * stride], n = L[i * stride + 1]; let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9;
-        for (let k = a; k < a + n; k++) { x0 = Math.min(x0, P[k * 3]); x1 = Math.max(x1, P[k * 3]); z0 = Math.min(z0, P[k * 3 + 2]); z1 = Math.max(z1, P[k * 3 + 2]); }
-        out.set([(x0 + x1) / 2, P[a * 3 + 1], (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2 + 6], i * 4);
+        const a = L[i * stride], n = L[i * stride + 1]; let x0 = 1e9, x1 = -1e9, z0 = 1e9, z1 = -1e9, y0 = 1e9, y1 = -1e9;
+        for (let k = a; k < a + n; k++) { x0 = Math.min(x0, P[k * 3]); x1 = Math.max(x1, P[k * 3]); y0 = Math.min(y0, P[k * 3 + 1]); y1 = Math.max(y1, P[k * 3 + 1]); z0 = Math.min(z0, P[k * 3 + 2]); z1 = Math.max(z1, P[k * 3 + 2]); }
+        out.set([(x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, y1 - y0, z1 - z0) / 2 + 6], i * 4);
       }
       return out;
     };
@@ -283,7 +283,6 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     this.frustum.setFromProjectionMatrix(this.pm.multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse));
     const near = NEAR * far, mid = MID * far, lit = dark > .15, reach = lit ? LIGHTS * far : mid, up = ctx.view.alt;
     for (const m of this.cars) m.userData.n = 0;
-    const ns = [0, 0];
     let nb = 0, nl = 0;
     const LA = this.lights.geometry.attributes.aAt.array, LD = this.lights.geometry.attributes.aDir.array, noBus = ctx.vehiclesLive;
     const write = (mesh, i, x, y, z, fx, fy, fz, sx, sy, sz) => {
@@ -318,12 +317,15 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     };
     this.box ||= BOX.map(([L, W, H, body, top]) => ({ L, W, H, body: body && lin(body), top: top && lin(top) }));
     const folk = this.folk, person = (seed, x, y, z, fx, fz, mode, walked) => folk.add(seed, x, y, z, fx, fz, mode, walked);
-    folk.begin();
+    folk.begin(); this.stalls.begin();
     const out = this.out ||= [0, 0, 0, 0, 0, 0];
+    // the slope under a vehicle is taken over its length, never from two points close together, and no road is steeper than 12 %
+    const height = (P, C, a, n, s) => { let lo = a, hi = a + n - 1; while (hi - lo > 1) { const m = lo + hi >> 1; if (C[m] > s) hi = m; else lo = m; } return P[lo * 3 + 1] + (P[hi * 3 + 1] - P[lo * 3 + 1]) * Math.max(0, Math.min(1, (s - C[lo]) / (C[hi] - C[lo] || 1))); };
+    const pitch = (P, C, a, n, s) => { const s0 = Math.max(C[a], s - 3), s1 = Math.min(C[a + n - 1], s + 3); return Math.max(-.12, Math.min(.12, (height(P, C, a, n, s1) - height(P, C, a, n, s0)) / (s1 - s0 || 1))); };
     const sample = (P, C, a, n, s) => {                          // the point and heading at s metres along a line
       let lo = a, hi = a + n - 1; while (hi - lo > 1) { const m = lo + hi >> 1; if (C[m] > s) hi = m; else lo = m; }
       const l = C[hi] - C[lo] || 1, f = (s - C[lo]) / l, dx = (P[hi * 3] - P[lo * 3]) / l, dy = (P[hi * 3 + 1] - P[lo * 3 + 1]) / l, dz = (P[hi * 3 + 2] - P[lo * 3 + 2]) / l;
-      out[0] = P[lo * 3] + dx * l * f; out[1] = P[lo * 3 + 1] + dy * l * f; out[2] = P[lo * 3 + 2] + dz * l * f; out[3] = dx; out[4] = dy; out[5] = dz;
+      out[0] = P[lo * 3] + dx * l * f; out[1] = P[lo * 3 + 1] + dy * l * f; out[2] = P[lo * 3 + 2] + dz * l * f; out[3] = dx; out[4] = pitch(P, C, a, n, s); out[5] = dz;
     };
     const seen = (S, i, limit) => {
       const x = S[i * 4], y = S[i * 4 + 1], z = S[i * 4 + 2], r = S[i * 4 + 3];
@@ -363,7 +365,7 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
           if (Math.hypot(out[0] - cam.x, out[1] - cam.y, out[2] - cam.z) > PEOPLE) continue;
           const side = ((r >>> 23 & 15) - 7.5) / 60;
           person(r, out[0] - out[5] * side, out[1], out[2] + out[3] * side, out[3], out[5], 1, walked);
-          if ((r >>> 4 & 7) === 3 && cls <= 5) person(hash(r, 9), out[0] + out[5] * .48, out[1], out[2] - out[3] * .48, out[3], out[5], 1, walked + .3);   // two together
+          if ((r >>> 4 & 7) === 3 && cls <= 5) person(hash(r, 9), out[0] + out[5] * .36, out[1], out[2] - out[3] * .36, out[3], out[5], 1, walked + .3);   // two together
         }
       }
       // twos and threes talking at the back of a wide footpath
@@ -373,14 +375,9 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
         this.sph.center.set(x, y, z); this.sph.radius = 4; if (!this.frustum.intersectsSphere(this.sph)) continue;
         vehicle(parked[i + 5], hash(parked[i + 6], 3), x, y, z, parked[i + 3], 0, parked[i + 4], d, false);
       }
-      if (d0 < 700) for (let i = 0; i < stalls.length; i += 6) {
+      if (d0 < 700) for (let i = 0; i < stalls.length; i += 6) {      // each with its seller and buyers (life.stalls.js)
         const x = stalls[i], y = stalls[i + 1], z = stalls[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > 600) continue;
-        const seed = stalls[i + 5], kind = seed & 1; if (ns[kind] >= STALL_CAP) continue;
-        const mesh = this.stalls[kind], m = ns[kind]++, fx = stalls[i + 3], fz = stalls[i + 4], a = mesh.geometry.attributes;
-        write(mesh, m, x, y, z, -fz, 0, fx, 1, 1, 1);
-        a.aTint.array.set(kind ? STALL[seed % 3 ? 0 : 1 + seed % 2] : SAREE[seed % SAREE.length], m * 3);
-        // the seller behind, and someone buying
-        if (d < PEOPLE) { person(hash(seed, 1), x - fx * .9, y, z - fz * .9, fx, fz, 0); if (seed % 3) person(hash(seed, 2), x + fx * 1.0, y, z + fz * 1.0, -fx, -fz, 0); }
+        this.stalls.add(x, y, z, stalls[i + 3], stalls[i + 4], stalls[i + 5], d, d < PEOPLE ? folk : null);
       }
     }
     // people who have somewhere to be still: beaches, maidans, station fronts
@@ -401,12 +398,9 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       const a = mesh.geometry.attributes;
       for (const [attr, size] of [[mesh.instanceMatrix, 16], [a.aTint, 3], [a.aTint2, 3], ...(anim ? [[a.aAnim, 3]] : [])]) { attr.clearUpdateRanges(); attr.addUpdateRange(0, n * size); attr.needsUpdate = true; }
     };
-    this.cars.forEach((m) => send(m, m.userData.n, true)); send(this.boxes, nb); folk.end(); this.stalls.forEach((m, i) => send(m, ns[i]));
-    const stallCount = ns[0] + ns[1];
-    if (stallCount !== this.stallCount) { this.stallCount = stallCount; ctx.shadowsChanged(); }
+    this.cars.forEach((m) => send(m, m.userData.n, true)); send(this.boxes, nb); folk.end(); this.stalls.end();
     const g = this.lights.geometry; g.instanceCount = nl; this.lights.visible = nl > 0;
     for (const [a, size] of [[g.attributes.aAt, 3], [g.attributes.aDir, 2]]) if (nl) { a.clearUpdateRanges(); a.addUpdateRange(0, nl * size); a.needsUpdate = true; }
   },
 };
 const GLASS = lin('#22303b'), SILVER = lin('#b9bcbf'), BLUE = lin('#1e55a8'), TAXI_BODY = lin('#17181a'), TAXI_TOP = lin('#eeb300');
-const STALL = ['#1e63b5', '#c9b27a', '#3c7a50'].map(lin);

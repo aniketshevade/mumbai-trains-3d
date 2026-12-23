@@ -352,6 +352,7 @@ button.line .lname .muted { font-weight: 500; }
 .v3-sound { display: none; }
 .in3d .v3-sound { display: block; }
 .v3-sound button { display: flex !important; flex-direction: column; align-items: center; justify-content: center; gap: 1px; height: 50px !important; font-size: 13px; }
+@media (max-width: 640px) and (max-height: 780px) { .v3-switch:not(.v3-sound) { grid-auto-flow: column; } .in3d .v3-sound { display: flex; } .v3-switch button + button { border-top: 0; border-left: 1px solid #ddd; } }
 .v3-switch button[aria-pressed="true"] { background: var(--ink); color: var(--board); }
 .v3-load { position: absolute; z-index: 3; left: calc(50% + 200px); top: 24px; transform: translateX(-50%); padding: 10px 16px; border-radius: 8px; background: var(--indicator); color: #f3f1ea; font-weight: 600; }
 .v3-load[hidden] { display: none; }

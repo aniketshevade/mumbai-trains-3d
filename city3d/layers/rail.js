@@ -117,28 +117,24 @@ const LAMP_FS = `uniform float uDark; varying vec3 vC; varying float vA;
 void main() { vec2 p = gl_PointCoord - .5; float r = dot(p, p) * 4.0; float a = max(0.0, 1.0 - r); a *= a; gl_FragColor = vec4(vC * a * vA * uDark * 1.4, 1.0); }`;
 
 /* ---------- station name boards: yellow with black capitals, drawn once into one sheet ---------- */
-function boardSheet(names) {
-  const W = 2048, H = 4096, cw = 256, ch = 84, canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
+function boardSheet(labels, names) {
+  const W = 2048, cw = 256, ch = 84, H = Math.ceil(labels.length / 8) * ch;
+  const canvas = document.createElement('canvas'); canvas.width = W; canvas.height = H;
   const g = canvas.getContext('2d'), slots = new Map();
   const tex = new THREE.CanvasTexture(canvas); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
-  return { tex, uv(name) {
-    let i = slots.get(name);
-    if (i === undefined) {
-      i = slots.size; slots.set(name, i);
-      const x = (i % 8) * cw, y = Math.floor(i / 8) * ch;
-      g.fillStyle = '#111214'; g.fillRect(x, y, cw, ch); g.fillStyle = '#f7c915'; g.fillRect(x + 4, y + 4, cw - 8, ch - 8);
-      g.fillStyle = '#121212'; g.textAlign = 'center'; g.textBaseline = 'middle';
-      const rows = [...(names[name] || []), name.toUpperCase()];
-      rows.forEach((t, j) => {
-        const px = rows.length === 1 ? 37 : 20;
-        g.font = `700 ${px}px "Helvetica Neue", Arial, sans-serif`;
-        g.fillText(t, x + cw / 2, y + 6 + (j + 0.5) * 72 / rows.length, cw - 20);
-      });
-      tex.needsUpdate = true;
-    }
+  labels.forEach((name, i) => {
     const x = (i % 8) * cw, y = Math.floor(i / 8) * ch;
-    return [x / W, 1 - (y + ch) / H, (x + cw) / W, 1 - y / H];
-  } };
+    g.fillStyle = '#111214'; g.fillRect(x, y, cw, ch); g.fillStyle = '#f7c915'; g.fillRect(x + 4, y + 4, cw - 8, ch - 8);
+    g.fillStyle = '#121212'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    const rows = [...(names[name] || []), name.toUpperCase()];
+    rows.forEach((t, j) => {
+      const px = rows.length === 1 ? 37 : 20;
+      g.font = `700 ${px}px "Helvetica Neue", Arial, sans-serif`;
+      g.fillText(t, x + cw / 2, y + 6 + (j + 0.5) * 72 / rows.length, cw - 20);
+    });
+    slots.set(name, [x / W, 1 - (y + ch) / H, (x + cw) / W, 1 - y / H]);
+  });
+  return { tex, slots };
 }
 
 let mat, farMat, boardMat, lampMat, sheet, sleeperGeo, sleeperMat, deck = null, keys = null, base = '';
@@ -153,8 +149,7 @@ function geometry(a) {
   g.setAttribute('aUv', new THREE.BufferAttribute(a.uv, 3));
   g.setAttribute('aK', new THREE.BufferAttribute(a.k, 1));
   if (a.f) g.setAttribute('aFat', new THREE.BufferAttribute(a.f, 3));
-  g.setIndex(new THREE.BufferAttribute(a.i, 1));
-  g.computeBoundingSphere();
+  if (a.i) { g.setIndex(new THREE.BufferAttribute(a.i, 1)); g.computeBoundingSphere(); }
   return g;
 }
 function mesh(a, m, cast) {
@@ -164,7 +159,7 @@ function mesh(a, m, cast) {
 function boardsMesh(list, ox, oz) {
   const pos = [], nor = [], uv = [], idx = [], led = [];
   list.forEach(([x, y, z, ux, uz, name, w = 1.55, offset = 0.07, indicator = false]) => {
-    const [u0, v0, u1, v1] = sheet.uv(name), h = w * 0.32;
+    const [u0, v0, u1, v1] = sheet.slots.get(name), h = w * 0.32;
     for (const s of [1, -1]) {
       const nx = -uz * s, nz = ux * s, rx = nz, rz = -nx, cx = x - ox + nx * offset, cz = z - oz + nz * offset, v = pos.length / 3;
       for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { pos.push(cx + rx * w * a, y + h * b, cz + rz * w * a); nor.push(nx, 0, nz); led.push(+indicator); }
@@ -185,17 +180,18 @@ function pump(ctx) {
     const { key, ox, oz } = chunkQueue.shift(); running++;
     ctx.pool.run(WORKER, 'statics', [base, key, ox, oz]).then((r) => {
       const g = new THREE.Group(); g.position.set(ox, 0, oz); g.matrixAutoUpdate = false; g.updateMatrix();
-      if (r.deck) g.add(mesh(r.deck, mat, true));
-      if (r.fine) {                                    // near detail: one geometry's vertices, an index per block
-        const whole = geometry({ ...r.fine.g, i: r.fine.lists[0] });
-        for (const index of r.fine.lists) {
+      for (const part of [r.deck, r.fine]) {
+        if (!part) continue;
+        const whole = geometry(part.g);
+        for (const [i, index] of part.lists.entries()) {
           const geo = new THREE.BufferGeometry();
           for (const n in whole.attributes) geo.setAttribute(n, whole.attributes[n]);
-          geo.setIndex(new THREE.BufferAttribute(index, 1)); geo.boundingSphere = sphereOf(r.fine.g.p, index);
-          const o = new THREE.Mesh(geo, mat); o.matrixAutoUpdate = false; o.receiveShadow = o.castShadow = true; o.customDepthMaterial = mat.depth; o.visible = false; g.add(o); fine.push(o);
+          geo.setIndex(new THREE.BufferAttribute(index, 1)); geo.boundingSphere = sphereOf(part.g.p, index);
+          const o = new THREE.Mesh(geo, mat); o.matrixAutoUpdate = false; o.receiveShadow = o.castShadow = true; o.customDepthMaterial = mat.depth; o.visible = false; g.add(o);
+          if (i === part.horizon) o.visible = true; else (part === r.deck ? decks : fine).push(o);
         }
       }
-      if (r.far) { const f = mesh(r.far, farMat, false); f.renderOrder = 1; g.add(f); }
+      if (r.far) { const f = mesh(r.far, farMat, false); f.renderOrder = 1; g.userData.far = f; g.add(f); }
       if (r.boards.length) { const b = boardsMesh(r.boards, ox, oz); g.userData.boards = b; g.add(b); }
       if (r.lamps.length) {
         const buf = new THREE.InterleavedBuffer(r.lamps, 6), lg = new THREE.BufferGeometry();
@@ -207,7 +203,7 @@ function pump(ctx) {
     }, (err) => console.error(`city3d rail chunk ${key}:`, err)).finally(() => { running--; ctx.pending--; pump(ctx); });
   }
 }
-const chunks = [], fine = [], box = new THREE.Box3(), pt = new THREE.Vector3();
+const chunks = [], decks = [], fine = [], box = new THREE.Box3(), pt = new THREE.Vector3();
 function sphereOf(p, index) {
   box.makeEmpty(); for (const v of index) box.expandByPoint(pt.fromArray(p, v * 3));
   return box.getBoundingSphere(new THREE.Sphere());
@@ -227,15 +223,9 @@ export default {
     const t = (n) => ctx.tex(n);
     const uniforms = { tGravel: { value: t('gravel_floor').c }, tGravelN: { value: t('gravel_floor').n }, tConc: { value: t('concrete_wall_008').c },
       tAsph: { value: t('asphalt_02').c }, tIron: { value: t('corrugated_iron_02').c }, tPave: { value: t('pavement_02').c } };
-    const spec = () => ({ key: 'rail', params: { vertexColors: true }, uniforms, vertexHead: VERTEX_HEAD, vertex: VERTEX, depthVertex: 'if (aK == 16.) transformed.y = -1000.;', fragmentHead: FRAGMENT_HEAD, color: COLOR, normal: NORMAL });
+    const spec = () => ({ key: 'rail', params: { vertexColors: true }, uniforms, vertexHead: VERTEX_HEAD, vertex: VERTEX, depthVertex: 'if (aK == 16.) transformed = vec3(0.);', fragmentHead: FRAGMENT_HEAD, color: COLOR, normal: NORMAL });
     mat = ctx.material(spec());
     farMat = ctx.material(spec()); farMat.polygonOffset = true; farMat.polygonOffsetFactor = -1; farMat.polygonOffsetUnits = -4;
-    const names = {}; sheet = boardSheet(names);
-    boardMat = ctx.material({ key: 'railboard', params: { map: sheet.tex, roughness: 0.55 }, vertexHead: 'attribute float aLed; varying float vLed;', vertex: 'vLed = aLed;', fragmentHead: 'varying float vLed;',
-      color: `if (vLed > .5) {
-        float ink = 1. - smoothstep(.01, .85, diffuseColor.r);
-        diffuseColor.rgb = vec3(.009); emis = vec3(1., .37, .035) * ink * (1.2 + .6 * uDark);
-      } else emis = diffuseColor.rgb * uDark * .7;` });
     lampMat = new THREE.ShaderMaterial({ uniforms: { uDark: ctx.U.uDark, uScale: { value: 1000 } }, vertexShader: LAMP_VS, fragmentShader: LAMP_FS,
       blending: THREE.AdditiveBlending, transparent: true, depthWrite: false });
     // a sleeper: 2.75 m across the track, top just under the rail foot; no underside
@@ -246,7 +236,13 @@ export default {
       color: 'diffuseColor.rgb *= (.75 + .4 * vnoise(vWorld.xz * 1.7)) * (1. - .25 * vnoise(vWorld.xz * .23));' });
     ctx.pending++;                                   // hold "idle" until the list of chunks is in
     ctx.pool.run(WORKER, 'keys', [base]).then((k) => {
-      Object.assign(names, k.names); keys = new Set(k.cells);
+      sheet = boardSheet(k.labels, k.names);
+      boardMat = ctx.material({ key: 'railboard', params: { map: sheet.tex, roughness: 0.55 }, vertexHead: 'attribute float aLed; varying float vLed;', vertex: 'vLed = aLed;', fragmentHead: 'varying float vLed;',
+        color: `if (vLed > .5) {
+          float ink = 1. - smoothstep(.01, .85, diffuseColor.r);
+          diffuseColor.rgb = vec3(.009); emis = vec3(1., .37, .035) * ink * (1.2 + .6 * uDark);
+        } else emis = diffuseColor.rgb * uDark * .7;` });
+      keys = new Set(k.cells);
       const size = ctx.geo.cellSize(k.zoom);
       for (const key of k.chunks) {
         const [x, y] = key.split('_').map(Number), [ox, oz] = ctx.geo.cellOrigin(k.zoom, x, y);
@@ -281,20 +277,25 @@ export default {
     }
     const cam = ctx.camera.position, dark = ctx.time.dark > 0.02;
     lampMat.uniforms.uScale.value = ctx.renderer.domElement.height;
-    for (const o of fine) {
+    const far = ctx.quality.far, alt = ctx.view.alt;
+    const within = (o, d) => {
       const s = o.geometry.boundingSphere, q = o.parent.position;
-      o.visible = Math.hypot(q.x + s.center.x - cam.x, s.center.y - cam.y, q.z + s.center.z - cam.z) - s.radius < 750 * ctx.quality.far;
-    }
+      return (q.x + s.center.x - cam.x) ** 2 + (s.center.y - cam.y) ** 2 + (q.z + s.center.z - cam.z) ** 2 < (s.radius + d) ** 2;
+    };
+    for (const o of fine) o.visible = within(o, 650 * far);
+    for (const o of decks) o.visible = within(o, 4300 * far + alt * 2);
     for (const c of chunks) {
-      if (c.userData.lamps) c.userData.lamps.visible = dark;
-      const b = c.userData.boards; if (b) { const s = b.geometry.boundingSphere; b.visible = Math.hypot(c.position.x + s.center.x - cam.x, cam.y, c.position.z + s.center.z - cam.z) - s.radius < 900; }
+      const { lamps, boards, far: band } = c.userData;
+      if (lamps) lamps.visible = dark && within(lamps, 14000 * far + alt * 2);
+      if (band) band.visible = within(band, 14000 * far + alt * 2);
+      if (boards) boards.visible = within(boards, 900 * far);
     }
     for (const g of sleeperSets) {
       if (!g.parent) { if (g.userData.seen) sleeperSets.delete(g); continue; }
       g.userData.seen = true;
       for (const im of g.userData.sleepers) {
         const s = im.boundingSphere, d = Math.hypot(g.position.x + s.center.x - cam.x, s.center.y - cam.y, g.position.z + s.center.z - cam.z) - s.radius;
-        im.visible = d < 230 * ctx.quality.far;
+        im.visible = d < 230 * far;
       }
     }
   },

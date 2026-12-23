@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { U, HEAD } from '../mat.js';
 import { ATMOS } from '../atmos.js';
+import { overcast } from './rain.weather.js';
 
 // tileable noise for clouds, made here so there is nothing to download: r, g = value fbm, b = puffy (inverted cell) noise
 export function noiseTexture(N = 256) {
@@ -84,6 +85,7 @@ void main() {
   col = mix(vec3(dot(col, vec3(.21, .72, .07))), col, .62) * (1.55 + uDark * 1.6);   // bounce light: less blue and stronger than the sky looks
   col = mix(col, uGround, smoothstep(.0, -.12, d.y));              // the probe sees the lit city below
 #endif
+  ${overcast}
   gl_FragColor = vec4(col, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

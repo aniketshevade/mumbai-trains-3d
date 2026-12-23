@@ -1,0 +1,38 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>city3d dev</title>
+<!-- Test bench: dev.html?layers=sky,ground&at=18.9398,72.8354&zoom=16&pitch=60&bearing=30&t=16:30&q=high&ui=0
+     eye=lat,lng[,heading[,tilt[,h]]] stands in the street at eye height; walk=1 on the footpath, else in the lane. Without a heading it looks along the nearest road.
+     drag moves, right-drag or shift-drag turns, wheel zooms. window.city = engine, city.idle, city.stats() -->
+<style>html,body{margin:0;height:100%;background:#889;overflow:hidden}canvas{width:100vw;height:100vh;display:block}#s{position:fixed;left:8px;bottom:8px;font:12px/1.5 ui-monospace,monospace;color:#fff;background:#000a;padding:4px 8px;white-space:pre}</style>
+<canvas id="c"></canvas><div id="s"></div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+const q = new URLSearchParams(location.search), num = (k, d) => (q.has(k) ? +q.get(k) : d);
+const { start } = await import('./core.js');
+const geo = await import('./geo.js');
+const [lat, lng] = (q.get('at') || '18.9398,72.8354').split(',').map(Number);
+const v = window.view = { lng, lat, zoom: num('zoom', 15.5), pitch: num('pitch', 62), bearing: num('bearing', 20) };
+if (q.has('eye')) {
+  const [la, ln, yaw, tilt, h] = q.get('eye').split(',').map(Number), [X, Z] = geo.toLocal(ln, la), n = 2 ** 14, { roadsOf } = await import('./layers/roads.data.js');
+  const tx = Math.floor((X / geo.WORLD + geo.MX0) * n), ty = Math.floor((Z / geo.WORLD + geo.MY0) * n), [ox, oz] = geo.cellOrigin(14, tx, ty); let best = [60, X, Z, 0];
+  for (const p of (await roadsOf((s) => `../${s}`, tx, ty)).pieces) if (p.cls < 10 && !(p.flags & 12)) for (let i = 2; i < p.pts.length; i += 2) {
+    const ax = p.pts[i - 2] + ox, az = p.pts[i - 1] + oz, dx = p.pts[i] + ox - ax, dz = p.pts[i + 1] + oz - az, L = Math.hypot(dx, dz) || 1, u = Math.max(0, Math.min(1, ((X - ax) * dx + (Z - az) * dz) / L / L));
+    const x = ax + dx * u, z = az + dz * u, e = Math.hypot(X - x, Z - z), o = q.has('walk') ? p.hw + p.pave / 2 : p.hw * .5;                   // India drives on the left
+    if (e < best[0]) best = [e, x + dz / L * o, z - dx / L * o, Math.atan2(dx, -dz) * 180 / Math.PI];
+  }
+  v.eye = { x: best[1], z: best[2], yaw: Number.isFinite(yaw) ? yaw : best[3], tilt: tilt || 0, h: h || 1.65 };
+}
+const [hh, mm] = (q.get('t') || '16:30').split(':').map(Number), day = q.get('day') || '2026-12-23';
+const ms = Date.parse(`${day}T00:00:00+05:30`) + (hh * 60 + mm) * 6e4, t0 = performance.now(), cv = document.getElementById('c');
+const layers = (q.get('layers') || 'sky,ground,roads,buildings,landmarks,trees,rail,life,airport,harbour').split(',');
+window.city = await start({ canvas: cv, view: () => v, now: () => ms + (performance.now() - t0), asset: (p) => `../${p}`, layers, quality: q.get('q') || 'high' });
+let d = null; cv.oncontextmenu = (e) => e.preventDefault();
+cv.onpointerdown = (e) => { d = [e.clientX, e.clientY, e.button === 2 || e.shiftKey]; cv.setPointerCapture(e.pointerId); };
+cv.onpointerup = () => { d = null; };
+cv.onpointermove = (e) => { if (!d) return; const dx = e.clientX - d[0], dy = e.clientY - d[1]; d[0] = e.clientX; d[1] = e.clientY;
+  if (v.eye) { v.eye.yaw -= dx * .15; v.eye.tilt = Math.max(-60, Math.min(70, v.eye.tilt + dy * .15)); return; }
+  if (d[2]) { v.bearing += dx * .3; v.pitch = Math.max(0, Math.min(85, v.pitch - dy * .3)); return; }
+  const m = geo.WORLD / (512 * 2 ** v.zoom), b = v.bearing * Math.PI / 180, [x, z] = geo.toLocal(v.lng, v.lat), sy = dy / Math.max(.25, Math.cos(v.pitch * Math.PI / 180));
+  [v.lng, v.lat] = geo.toLonLat(x - (dx * Math.cos(b) - sy * Math.sin(b)) * m, z - (dx * Math.sin(b) + sy * Math.cos(b)) * m); };
+cv.onwheel = (e) => { e.preventDefault(); v.zoom = Math.max(9, Math.min(22, v.zoom - e.deltaY * .003)); };
+if (q.get('ui') !== '0') setInterval(() => { const s = city.stats(); document.getElementById('s').textContent = `${s.fps} fps  ${s.calls} calls  ${(s.tris / 1e6).toFixed(2)} M tris  ${s.quality}  queue ${s.queued}\n${v.lat.toFixed(5)},${v.lng.toFixed(5)} z${v.zoom.toFixed(1)} p${v.pitch.toFixed(0)} b${v.bearing.toFixed(0)}`; }, 500); else document.getElementById('s').remove();
+</script></html>

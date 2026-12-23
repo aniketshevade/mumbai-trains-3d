@@ -9,11 +9,15 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&family=Barlow+Condensed:wght@600;700;800&family=Doto:wght@800&family=Noto+Sans+Devanagari:wght@600&display=swap">
-<link rel="stylesheet" href="style.css?v=726ad57">
+<link rel="stylesheet" href="style.css?v=3d12231420">
+<link rel="stylesheet" href="street.css?v=3d12231420">
 </head>
 <body>
 <div id="app">
+  <canvas id="city3d" aria-hidden="true"></canvas>
+  <div id="names3d"></div>
   <div id="map" role="application" aria-label="3D map of Mumbai with moving trains, buses and aircraft"></div>
+  <p id="v3-load" class="v3-load" role="status" hidden></p>
   <button id="unfollow" class="unfollow" type="button" hidden>
     <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
     Stop following
@@ -207,25 +211,29 @@
         <p class="muted">Ferries: first and last sailings, frequency and fares from a compiled list of Mumbai-region ferry routes; boats are spaced evenly at the stated frequency, not tracked. Jetties and ferry paths © OpenStreetMap contributors; where OSM has no path the crossing is drawn straight. Routes whose sailings depend on passengers are not shown. Monorail: suspended since 20 September 2025, so its track is shown without trains.</p>
         <p class="muted">Long-distance trains: times, running days and usual lateness worked out from ten days (13 to 22 December 2026) of the <a href="https://huggingface.co/datasets/pjay-in/indian-railways-delays" target="_blank" rel="noopener">Indian Railways delays archive</a> by pjay-in (CC BY 4.0). Trains keep to their timetable here even when late; "Check where it is now" asks <a href="https://loko.devh.in" target="_blank" rel="noopener">Loko</a>, an unofficial service, for the latest report. Which platform a train is drawn at is often a guess, and a platform number appears only where one was published.</p>
         <p class="muted">3D city: building outlines and roads from <a href="https://overturemaps.org" target="_blank" rel="noopener">Overture Maps</a> (OpenStreetMap contributors and Microsoft, ODbL; Google Open Buildings, CC BY 4.0). Most heights are satellite estimates from Google's Open Buildings 2.5D Temporal data for 2023 (CC BY 4.0), so single buildings can be wrong. Roof colours contain modified Copernicus Sentinel-2 data 2026; trees follow ESA WorldCover 2021 (CC BY 4.0, contains modified Copernicus Sentinel data) and are not single real trees. Windows, roof tanks and night lights are illustrative. Landmarks are simplified models made for this map.</p>
+        <p class="muted">3D view: coast, land use, water and street details from <a href="https://overturemaps.org" target="_blank" rel="noopener">Overture Maps</a> base layers (OpenStreetMap contributors, ODbL). Surface photographs from <a href="https://polyhaven.com" target="_blank" rel="noopener">Poly Haven</a> (CC0). People, traffic, moored boats, shops and most building fronts are invented to fit the place; trains, buses and aircraft are not.</p>
         <p class="muted">Aircraft: transponder positions picked up by volunteers' receivers on <a href="https://adsb.lol" target="_blank" rel="noopener">adsb.lol</a> (ODbL) and <a href="https://adsb.fi" target="_blank" rel="noopener">adsb.fi</a>, fetched every 30 seconds through a small relay and drawn about 45 seconds behind. ≈ marks estimates between sparse taxi reports, projected flight positions and simulated runway movements. Estimated stands are unconfirmed. No receiver here hears aircraft on the ground, so a heard take-off is drawn from an estimated stand, with its pushback and taxi, some minutes late, until it catches up. Tugs, jet bridge movements, service vehicles and airside traffic are illustrative: nobody publishes them. Navi Mumbai's jet bridges are placed by guesswork, as the map data has none. A parked aircraft stays for up to 45 minutes after an estimated landing; one heard on the ground stays where it was last heard for 20 minutes. Few receivers hear aircraft low over Navi Mumbai, so many of its landings and take-offs are estimated or missing. Routes by callsign from <a href="https://www.adsbdb.com" target="_blank" rel="noopener">adsbdb.com</a> and, for Navi Mumbai, <a href="https://github.com/vradarserver/standing-data" target="_blank" rel="noopener">Virtual Radar Server's standing data</a> (CC0), shown only when they start or end at the airport the aircraft is at. Weather: METAR reports from <a href="https://aviationweather.gov" target="_blank" rel="noopener">aviationweather.gov</a>. Runway in use is worked out from aircraft lined up with a runway; when none has been seen, the page says which runway the wind favours. Runways, taxiways with their letters, stands, gates, terminals and airport buildings © OpenStreetMap contributors.</p>
       </details>
     </footer>
   </aside>
 </div>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
 <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="vehicles.js?v=726ad57"></script>
-<script src="air.js?v=726ad57"></script>
-<script src="airside.js?v=726ad57"></script>
-<script src="bus.js?v=726ad57"></script>
-<script src="ferry.js?v=726ad57"></script>
-<script src="bridges.js?v=726ad57"></script>
-<script src="gta.js?v=726ad57"></script>
-<script src="sun.js?v=726ad57"></script>
-<script src="city.js?v=726ad57"></script>
-<script src="landmarks.js?v=726ad57"></script>
-<script src="ride.js?v=726ad57"></script>
-<script src="trips.js?v=726ad57"></script>
-<script src="app.js?v=726ad57"></script>
+<script src="vehicles.js?v=3d12231420"></script>
+<script src="air.js?v=3d12231420"></script>
+<script src="airside.js?v=3d12231420"></script>
+<script src="bus.js?v=3d12231420"></script>
+<script src="ferry.js?v=3d12231420"></script>
+<script src="bridges.js?v=3d12231420"></script>
+<script src="gta.js?v=3d12231420"></script>
+<script src="sun.js?v=3d12231420"></script>
+<script src="city.js?v=3d12231420"></script>
+<script src="landmarks.js?v=3d12231420"></script>
+<script src="ride.js?v=3d12231420"></script>
+<script src="trips.js?v=3d12231420"></script>
+<script src="view3d.js?v=3d12231420"></script>
+<script src="street.js?v=3d12231420"></script>
+<script src="app.js?v=3d12231420"></script>
 </body>
 </html>

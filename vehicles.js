@@ -22,7 +22,8 @@
   MTL.sunShadow = SUN;                              // air.js casts its flat aircraft shadows the same way
   const models = {}, defs = {}, lists = {}, batches = new Map(), shadows = new Map();
   let map = null, renderer = null, scene = null, camera = null, ready = false, lastMatrix = null, failed = !window.THREE;
-  const V = MTL.v3d = { define, put, pick, project, addStatic, setSun, centre: () => centre(), ground: (lon, lat) => ground(lon, lat), layer: makeLayer, get ready() { return ready; }, get failed() { return failed; } };
+  const V = MTL.v3d = { define, put, pick, project, addStatic, setSun, centre: () => centre(), ground: (lon, lat) => ground(lon, lat), layer: makeLayer, get ready() { return ready; }, get failed() { return failed; },
+    lists, defs, models, DEFAULT, eye: null };       // read by the 3D city (city3d/layers/vehicles.js); eye: its own project(it) while it is on screen
   // static scenery (bridges.js): build(anchor, kx, ground) -> THREE.Object3D for the area around the anchor, rebuilt when
   // the anchor moves, the terrain frame shifts or ground tiles arrive (throttled); visible(zoom) says when to draw it
   const statics = [];
@@ -154,7 +155,7 @@
   /* ---------- instances ---------- */
   // instance matrices are rebuilt only when a module hands over new positions or the view drifts far from the anchor
   let dirty = true, anchor = null, lastCentre = 0;
-  function put(group, items) { lists[group] = items; dirty = true; if (map) map.triggerRepaint(); }
+  function put(group, items) { lists[group] = items; V.changed = (V.changed || 0) + 1; dirty = true; if (map) map.triggerRepaint(); }
   function batch(key) {
     let b = batches.get(key);
     if (b) return b;
@@ -217,7 +218,7 @@
     let best = null, bd = radius;
     for (const it of lists[group] || []) {
       if (it.ref == null) continue;
-      const p = project(it.lon, it.lat, (it.y || 0) + (it.abs ? -centre() : ground(it.lon, it.lat, it)) + (it.hh || 2) * (it.sy || 1));
+      const p = V.eye ? V.eye(it) : project(it.lon, it.lat, (it.y || 0) + (it.abs ? -centre() : ground(it.lon, it.lat, it)) + (it.hh || 2) * (it.sy || 1));
       if (!p) continue;
       const d = Math.hypot(p.x - pt.x, p.y - pt.y);
       if (d < bd) { bd = d; best = it; }

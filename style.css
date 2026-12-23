@@ -333,3 +333,29 @@ button.line .lname .muted { font-weight: 500; }
   .cams { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
   .ride { padding: var(--s2) var(--s3) var(--s3); }
 }
+
+/* 3D view (view3d.js): the city's canvas and names lie under the map, whose own picture is hidden while its controls stay */
+#city3d, #names3d { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+.in3d #city3d, .in3d #names3d { display: block; }
+.in3d #map { background: none; }
+.in3d #map .maplibregl-canvas { opacity: 0; }
+#names3d { overflow: hidden; pointer-events: none; z-index: 2; }
+#names3d button { position: absolute; left: 0; top: 0; padding: 2px 8px; border-radius: 4px; font: 700 14px/1.3 var(--sans); white-space: nowrap; cursor: pointer; pointer-events: auto; will-change: transform; }
+#names3d button[hidden] { display: none; }
+#names3d .st { background: var(--board); color: var(--ink); border: 1.5px solid var(--ink); }
+#names3d .pl { background: rgba(17, 18, 20, .74); color: #fff; border: 0; font-weight: 600; }
+#names3d button:hover { z-index: 1; background: #fff; color: var(--ink); }
+#names3d button:focus-visible { outline: 3px solid #fff; outline-offset: 1px; z-index: 1; }
+.in3d .gta-toggle, .in3d .sun-toggle, .in3d .maplibregl-ctrl-terrain, .in3d .maplibregl-ctrl-terrain-enabled { display: none; }
+.v3-switch { display: grid; }
+.v3-switch button { width: 44px; height: 40px; font: 700 15px var(--cond); color: var(--ink); }
+.v3-sound { display: none; }
+.in3d .v3-sound { display: block; }
+.v3-sound button { display: flex !important; flex-direction: column; align-items: center; justify-content: center; gap: 1px; height: 50px !important; font-size: 13px; }
+.v3-switch button[aria-pressed="true"] { background: var(--ink); color: var(--board); }
+.v3-load { position: absolute; z-index: 3; left: calc(50% + 200px); top: 24px; transform: translateX(-50%); padding: 10px 16px; border-radius: 8px; background: var(--indicator); color: #f3f1ea; font-weight: 600; }
+.v3-load[hidden] { display: none; }
+@media (max-width: 760px) {
+  #city3d, #names3d { grid-area: 1 / 1 / 2 / 2; position: relative; inset: auto; min-width: 0; min-height: 0; }
+  .v3-load { left: 50%; }
+}

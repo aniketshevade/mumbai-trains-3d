@@ -4,6 +4,8 @@ A 3D map of every Mumbai suburban local and metro train, placed by the published
 
 **Live:** https://aniketshevade.github.io/mumbai-trains-live/
 
+**Preview of the new 3D city (work in progress):** https://aniketshevade.github.io/mumbai-trains-3d/?view=3d
+
 Lines: Western, Central, Harbour, Trans-Harbour, Port (Uran), Metro 1, 2A, 2B, 3, 7/9 and Navi Mumbai Metro 1. The Vasai Road – Diva – Panvel line and the Monorail are drawn as track only.
 
 ## What it is and is not

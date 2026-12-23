@@ -14,22 +14,14 @@
   const U = {
     uCentre: { value: 0 }, uTerrain: { value: 1 }, uK: { value: 0.282 }, uSun: { value: new THREE.Vector3(-0.42, 0.84, -0.38) },
     uSunC: { value: new THREE.Color(1, 1, 1) }, uSky: { value: new THREE.Color(1, 1, 1) }, uDark: { value: 0 }, uGta: { value: 1 },
-    uEye: { value: new THREE.Vector3() }, uAim: { value: new THREE.Vector3() }, uCut: { value: 0 }, uHaze: { value: new THREE.Color('#dfe6ee') },
+    uEye: { value: new THREE.Vector3() }, uHaze: { value: new THREE.Color('#dfe6ee') },
     uShadow: { value: new THREE.Vector2(0.26, 0.26) }, uFar: { value: 9000 },
   };
   const HEAD = `
-    uniform float uCentre, uTerrain, uK, uDark, uGta, uCut, uFar; uniform vec3 uSun, uSunC, uSky, uEye, uAim, uHaze; uniform vec2 uShadow;`;
+    uniform float uCentre, uTerrain, uK, uDark, uGta, uFar; uniform vec3 uSun, uSunC, uSky, uEye, uHaze; uniform vec2 uShadow;`;
   const COMMON = `${HEAD}
     float h1(float n) { return fract(sin(n * 12.9898) * 43758.5453); }
     float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-    // a followed train stays in sight: buildings between it and the camera are thinned out
-    void window_() {
-      if (uCut < 0.5) return;
-      vec3 d = uAim - uEye; float t = dot(vWorld - uEye, d) / dot(d, d);
-      if (t <= 0.0 || t >= 0.97) return;
-      float r = distance(vWorld, uEye + d * t), R = 10.0 + 26.0 * t;
-      if (r < R && h2(floor(gl_FragCoord.xy)) > smoothstep(R * 0.55, R, r)) discard;
-    }
     vec3 lit(vec3 c, vec3 n) {
       float day = 1.0 - uDark, d = max(dot(n, uSun), 0.0);
       vec3 l = uSky * (0.74 + 0.10 * n.y + 0.06 * n.x) + uSunC * d * 0.42;
@@ -59,7 +51,6 @@
     }`;
   const wallF = `${COMMON.replace('float h1', 'varying vec3 vWorld; varying vec4 vF; varying float vH; varying vec3 vC; varying float vKind; varying vec3 vN;\n    float h1')}
     void main() {
-      window_();
       float seed = vF.w, kind = floor(vKind + .5), y = vF.y; vec3 n = normalize(vN), c = wallColour(seed, kind, vC), glow = vec3(0.0);
       float ao = mix(.80, 1.0, smoothstep(-1.0, 10.0, y));
       if (kind != 6.0) {
@@ -99,7 +90,6 @@
     }`;
   const roofF = `${COMMON.replace('float h1', 'varying vec3 vWorld; varying vec3 vC; varying float vKind;\n    float h1')}
     void main() {
-      window_();
       float g = dot(vC, vec3(.33)), k = floor(vKind + .5); vec3 c = mix(vec3(g), vC, .8); c = pow(clamp(c, 0.0, 1.0), vec3(.72));
       c = k == 6.0 ? vC : k == 3.0 ? mix(mix(c, vec3(.62,.68,.76), .3), h1(floor(vC.r * 97.0 + vC.b * 31.0)) < .3 ? vec3(.35,.55,.78) : vec3(.74,.66,.60), .3) : mix(c, vec3(.88,.86,.84), .5);
       c = mix(c, c * vec3(1.0,.985,1.05) + .02, uGta);
@@ -121,7 +111,7 @@
       gl_Position = projectionMatrix * viewMatrix * w;
     }`;
   const treeF = `${COMMON.replace('float h1', 'varying vec3 vWorld; varying vec3 vC; varying vec3 vN2;\n    float h1')}
-    void main() { window_(); gl_FragColor = vec4(haze(lit(vC, normalize(vN2))), 1.0); }`;
+    void main() { gl_FragColor = vec4(haze(lit(vC, normalize(vN2))), 1.0); }`;
   const mat = (v, f, o = {}) => new THREE.ShaderMaterial({ uniforms: U, vertexShader: v, fragmentShader: f, side: THREE.DoubleSide, extensions: { derivatives: true }, ...o });
   const once = { transparent: true, depthWrite: false, stencilWrite: true, stencilRef: 0, stencilFunc: THREE.EqualStencilFunc, stencilZPass: THREE.IncrementStencilOp };
   const M = { wall: mat(wallV, wallF), roof: mat(roofV, roofF), shWall: mat(shWall, shF, once), shRoof: mat(shRoof, shF, once), tree: mat(treeV, treeF) };
@@ -219,8 +209,6 @@
     U.uHaze.value.set('#dfe6ee').convertLinearToSRGB().lerp(new THREE.Color('#1a2244').convertLinearToSRGB(), U.uDark.value);
     const cam = map.transform.getCameraPosition ? map.transform.getCameraPosition() : null;
     if (cam) { const m = maplibregl.MercatorCoordinate.fromLngLat(cam.lngLat); U.uEye.value.set((m.x - f.origin.x) / f.s, cam.altitude - f.ce, (m.y - f.origin.y) / f.s); }
-    const aim = MTL.followed && MTL.followed(); U.uCut.value = aim && z > 14.5 ? 1 : 0;
-    if (aim) { const m = maplibregl.MercatorCoordinate.fromLngLat(aim); U.uAim.value.set((m.x - f.origin.x) / f.s, V.ground(aim[0], aim[1]) + 2, (m.y - f.origin.y) / f.s); }
     U.uFar.value = Math.max(5000, U.uEye.value.length() * 4);
     _f.setFromProjectionMatrix(_m.copy(f.camera.projectionMatrix));
     const seen = (g, k) => { const u = g.userData, m = g.position; _b.min.set(m.x, -400, m.z); _b.max.set(m.x + T * u.size * k, u.top + 60, m.z + T * u.size * k);

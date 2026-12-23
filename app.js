@@ -550,7 +550,7 @@
     if (document.hidden || !ready) return;
     const z = map.getZoom();
     let every = reduceMotion ? 1000 : z >= SOLID_Z ? 0 : z >= 13 ? 50 : z >= 11 ? 120 : 250;
-    if (map.isMoving()) every = Math.max(every, 160);
+    if (map.isMoving()) every = Math.max(every, ext.city3d ? 33 : 160);
     if (follow && !reduceMotion) every = 0;          // chase camera: redraw every screen frame
     if (ts - lastFrame < every) return;
     lastFrame = ts;
@@ -566,7 +566,8 @@
     const heads = trainFeatures(running, z, b);
     // MapLibre rebuilds symbol tiles on setData. Keep model movement independent of labels.
     const now = performance.now();
-    if (z < SOLID_Z || now - lastHeads >= 120 || dotsEverywhere) {
+    ext.heads = heads.features;                      // the 3D city draws its own dots and names
+    if (!ext.city3d && (z < SOLID_Z || now - lastHeads >= 120 || dotsEverywhere)) {
       map.getSource('heads').setData(heads);
       lastHeads = now;
     }
@@ -723,7 +724,7 @@
     followGestures(true); setSheet(false);
     chaseTo((!reduceMotion && get(FOLLOW_MS / 1000)) || t, true);   // to where it will be on arrival
   }
-  // where the followed vehicle is, for city.js to keep buildings out of its way
+  // where the followed vehicle is, or null (view3d.js: the W A S D keys rest while following)
   ext.followed = () => {
     if (!follow) return null;
     if (followGet) { const t = followGet(); return t && t.center; }

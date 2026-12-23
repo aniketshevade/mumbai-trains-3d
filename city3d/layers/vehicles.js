@@ -1,7 +1,7 @@
 /* Live trains, buses, ferries, aircraft and airside vehicles in the city: the same lists app.js, bus.js, ferry.js, air.js and
    airside.js give the map (vehicles.js, MTL.v3d.put), drawn with the city's light. Trains further off are dots in their
    line's colour. In dev.html, without the live map, there is nothing to show. */
-let V = null, seen = -1, dots = null, group = null, shown = [];
+let V = null, seen = -1, wait = 0, near = 0, cast = 0, dots = null, group = null, shown = [];
 const batches = new Map(), geos = new Map(), mats = new Map();
 
 // how a painted side lights up after dark: the drawings' dark panes glow, everything else stays paint
@@ -83,6 +83,12 @@ function rebuild(ctx) {
   }
   for (const b of batches.values()) if (b.mesh) { b.mesh.count = b.n; b.mesh.visible = b.n > 0; b.mesh.instanceMatrix.needsUpdate = true; }
   shown = list;
+  const c = ctx.camera.position; let every = 0; near = 0;       // redraw the shadows every so many frames; 0: nothing that casts one here has moved
+  for (const it of list) {
+    const [x, z] = ctx.geo.toLocal(it.lon, it.lat), d = Math.hypot(x - c.x, z - c.z); if (d > 2500) continue;
+    near += x + z * 1.7; const n = d < 60 ? 1 : d < 150 ? 2 : 6; every = every ? Math.min(every, n) : n;
+  }
+  return Math.abs(near - cast) < .05 ? 0 : every;
 }
 
 /* ---------- far off: a bead for every running train ---------- */
@@ -111,7 +117,7 @@ export default {
     if (!V || !V.ready) return;
     const show = Math.max(0, Math.min(1, (14.35 - ctx.view.zoom) / 0.5));
     dots.visible = show > 0; if (show) { dots.material.uniforms.uShow.value = show; dots.material.uniforms.uSize.value = (7 + 1.6 * Math.max(0, ctx.view.zoom - 10)) * ctx.renderer.getPixelRatio(); beads(ctx); }
-    if (V.changed !== seen) { seen = V.changed; rebuild(ctx); if (shown.length && ctx.view.dist < 1800) ctx.shadowsChanged(); }
+    if (V.changed !== seen) { seen = V.changed; const n = rebuild(ctx); if (ctx.view.dist < 1800 && n && ++wait >= n) { wait = 0; cast = near; ctx.shadowsChanged(); } }   // far off, a shadow may lag a few frames
   },
   height: (ctx, it) => spot(ctx, it),
 };

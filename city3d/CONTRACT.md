@@ -125,6 +125,10 @@ footprints. Life draws decorative BEST buses only while `ctx.vehiclesLive` is un
 ### Landmarks (owner: landmarks layer)
 `data/3d/landmarks.json` = `[{ id, name, lon, lat, rot, h, far, clear: [[lon, lat, r m], ...] }]` (baked by `scripts/build_3d_landmarks.py`;
 `rot` is unused, headings come from the footprints). `data/3d/landmarks/fp.json` holds the footprints the models are built on.
+- `layers/landmarks.west.js`: Chaitya Bhoomi, Bandra station, racecourse stands, Powai (six towers), Elephanta jetty and
+  cave. Its `fp.json` entries also hold mapped points: Chaitya's gate, Powai's per-tower ground (`lift`), Elephanta's pier,
+  walk and stairs as `[x, z, height above the origin's ground]`, and a ground grid round the cave front.
+- Trees do not read `clear`: forest trees still stand on the Elephanta stairs and hide the cave front.
 
 ### Rail (owner: rail layer: tracks, stations, metro viaducts, every bridge and flyover, road and rail)
 - `ctx.layers.rail.deckHeight(lon, lat, yaw, kind)`: metres of bridge deck ABOVE THE GROUND under a thing at lon/lat heading `yaw` (radians from east,

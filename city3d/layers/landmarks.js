@@ -68,6 +68,7 @@ const COLOR = `
   if (uDark > 0.001 && (s <= 3 || s == 5 || s == 10 || s == 13)) {
     float up = 1.0 - max(gn.y, 0.0) * 0.85;
     float lamp = 0.14 + 0.9 * exp(-max(vH, 0.0) / 15.0) * (0.62 + 0.38 * cos(m.x * 1.05)) + 0.22 * smoothstep(18.0, 34.0, vH);
+    if (s == 2 || s == 5) lamp *= 0.7 - 0.62 * smoothstep(8.0, 26.0, vH);       // painted towers: lit at the foot only
     emis += uDark * base * vec3(1.0, 0.6, 0.27) * lamp * up * (s == 3 ? 0.35 : 1.0) * 1.15;
   }
 

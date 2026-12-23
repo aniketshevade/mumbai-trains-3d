@@ -273,8 +273,9 @@ if (uDark > .01) {
   emis += warm * uDark * (1. - wet) * glow * (dots + .012) * (.35 + 1.3 * blot) * .55;
   if (wet > .01) {
     float shore = (1. - smoothstep(10., 260., -d)) * clamp(ovs.g * 2.5, 0., 1.);
-    float streak = vnoise(vec2(wp.x / 3. + uTime * .3, wp.y / 3.)) * smoothstep(.35, .8, vnoise(wp / 23.));
-    emis += vec3(1., .55, .2) * uDark * wet * shore * streak * .07;
+    vec2 rel = vWorld.xz - cameraPosition.xz; float a = atan(rel.x, rel.y);          // lamps on the far bank smear towards the viewer
+    float streak = smoothstep(.55, .9, vnoise(vec2(a * 150., length(rel) / 90.))) * (.55 + .45 * vnoise(wp / 1.6 + uTime * .5));
+    emis += mix(vec3(1., .55, .2), vec3(1., .82, .6), vnoise(vec2(a * 60., 3.))) * uDark * wet * shore * shore * streak * .06;
   }
 }
 `;

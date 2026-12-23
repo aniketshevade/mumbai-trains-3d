@@ -251,7 +251,7 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       const grid = geo.heightGrid({ ox, oz, size }, 32), root = new URL(ctx.asset(''), location.href).href;
       const near = { stands: this.spots?.stands || [], markets: this.spots?.markets || [], noAuto: this.noAuto };
       ctx.pool.run(workerURL, 'tile', [root, x, y, grid, ox, oz, near], [grid.buffer]).then((d) => {
-        this.loading--; if (this.tiles.get(key) === T) { T.data = d; this.index(T); }
+        this.loading--; if (this.tiles.get(key) === T) { T.data = d; this.index(T); this.arrived = (this.arrived || 0) + 1; }
       }, (e) => { this.loading--; console.error('life tile', key, e); });
     }
     for (const [key, T] of this.tiles) if (T.data && dist(T.ox, T.oz) > R * 1.3) this.tiles.delete(key);
@@ -316,7 +316,18 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       }
     };
     this.box ||= BOX.map(([L, W, H, body, top]) => ({ L, W, H, body: body && lin(body), top: top && lin(top) }));
-    const folk = this.folk, person = (seed, x, y, z, fx, fz, mode, walked) => folk.add(seed, x, y, z, fx, fz, mode, walked);
+    const folk = this.folk, person = (seed, x, y, z, fx, fz, mode, walked, as) => {
+      this.sph.center.set(x, y + 1, z); this.sph.radius = 2.5; if (this.frustum.intersectsSphere(this.sph)) folk.add(seed, x, y, z, fx, fz, mode, walked, as);
+    }, inView = { add: person };
+    // what stands still is looked through only when the viewer has moved a little; SLACK is what may come into reach before that
+    const old = this.stillAt, SLACK = 12;
+    const fresh = !old || old.tiles !== this.arrived || old.reach !== mid || Math.hypot(old.x - cam.x, old.y - cam.y, old.z - cam.z) > SLACK;
+    if (fresh) this.stillAt = { x: cam.x, y: cam.y, z: cam.z, tiles: this.arrived, reach: mid };
+    const close = (A, stride, r) => {
+      const out = [], rr = (r + SLACK) ** 2;
+      for (let i = 0; i < A.length; i += stride) if ((A[i] - cam.x) ** 2 + (A[i + 1] - cam.y) ** 2 + (A[i + 2] - cam.z) ** 2 < rr) out.push(i);
+      return out;
+    };
     folk.begin(); this.stalls.begin();
     const out = this.out ||= [0, 0, 0, 0, 0, 0];
     // the slope under a vehicle is taken over its length, never from two points close together, and no road is steeper than 12 %
@@ -369,15 +380,16 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
         }
       }
       // twos and threes talking at the back of a wide footpath
-      if (d0 < PEOPLE) for (let i = 0; i < F.length; i += 6) if (Math.hypot(F[i] - cam.x, F[i + 2] - cam.z) < PEOPLE && (F[i + 5] & 255) / 255 < busy + .1) person(F[i + 5], F[i], F[i + 1], F[i + 2], F[i + 3], F[i + 4], 3);
-      if (d0 < mid * .6) for (let i = 0; i < parked.length; i += 7) {
+      if (fresh || !T.still) T.still = { folk: close(F, 6, PEOPLE + 40), parked: close(parked, 7, mid * .5), stalls: close(stalls, 6, 600) };
+      if (d0 < PEOPLE) for (const i of T.still.folk) if (Math.hypot(F[i] - cam.x, F[i + 2] - cam.z) < PEOPLE && (F[i + 5] & 255) / 255 < busy + .1) person(F[i + 5], F[i], F[i + 1], F[i + 2], F[i + 3], F[i + 4], 3);
+      if (d0 < mid * .6) for (const i of T.still.parked) {
         const x = parked[i], y = parked[i + 1], z = parked[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > mid * .5) continue;
         this.sph.center.set(x, y, z); this.sph.radius = 4; if (!this.frustum.intersectsSphere(this.sph)) continue;
         vehicle(parked[i + 5], hash(parked[i + 6], 3), x, y, z, parked[i + 3], 0, parked[i + 4], d, false);
       }
-      if (d0 < 700) for (let i = 0; i < stalls.length; i += 6) {      // each with its seller and buyers (life.stalls.js)
+      if (d0 < 700) for (const i of T.still.stalls) {      // each with its seller and buyers (life.stalls.js)
         const x = stalls[i], y = stalls[i + 1], z = stalls[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > 600) continue;
-        this.stalls.add(x, y, z, stalls[i + 3], stalls[i + 4], stalls[i + 5], d, d < PEOPLE ? folk : null);
+        this.stalls.add(x, y, z, stalls[i + 3], stalls[i + 4], stalls[i + 5], d, d < PEOPLE ? inView : null);
       }
     }
     // people who have somewhere to be still: beaches, maidans, station fronts

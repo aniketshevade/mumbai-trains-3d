@@ -637,8 +637,8 @@ if (type > 1.5 && type < 2.5) {                                           // tin
 vec3 up = vec3(0.);
 if (uDark > 0.) {                                                          // the glow that rises off the streets, and lamps left on the terrace
   vec2 c = p / 8., ic = floor(c);
-  float on = step(h21(ic + h3 * 23.), .1), pool = max(0., 1. - length(fract(c) - .5) * 2.2), far = smoothstep(.8, 3., fw);
-  up = (col * vec3(1., .68, .4) * .16 + mix(vec3(1., .7, .38), vec3(.85, .93, 1.), step(.6, h1)) * mix(on * pool * pool, .014, far) * .9) * uDark * clamp(uLit.x * 1.7, .22, 1.);
+  float on = step(h21(ic + h3 * 23.), .06), pool = max(0., 1. - length(fract(c) - .5) * 2.2), far = smoothstep(.8, 3., fw);
+  up = (col * vec3(1., .68, .4) * .16 + mix(vec3(1., .7, .38), vec3(.85, .93, 1.), step(.6, h1)) * mix(on * pool * pool, .004, far) * .3) * uDark * clamp(uLit.x * 1.7, .22, 1.);
 }
 diffuseColor.rgb = col; roughnessFactor = rough; metalnessFactor = metal; emis = up; ao = .92;
 `;

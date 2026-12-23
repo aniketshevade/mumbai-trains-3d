@@ -105,7 +105,8 @@ export default {
   async init(ctx) {
     this.ctx = ctx; this.tiles = new Map(); this.loading = 0; this.dirty = true; this.last = new THREE.Vector3(1e9, 0, 0); this.lastB = 1e9; this.lastT = 0; this.tick = 0;
     ctx.pending++;
-    const idx = await (await fetch(ctx.asset('data/3d/trees/index.json'))).json(); ctx.pending--;
+    const [idx, marks] = await Promise.all(['data/3d/trees/index.json', 'data/3d/landmarks.json'].map(async (f) => (await fetch(ctx.asset(f))).json())); ctx.pending--;
+    this.open = marks.flatMap((l) => { const [x, z] = ctx.geo.toLocal(l.lon, l.lat); return (l.open || []).map(([a, b, r]) => [x + a, z + b, r]); });   // no trees in these circles
     this.have = new Set(idx.tiles);
     this.group = new THREE.Group(); this.group.name = 'trees'; ctx.scene.add(this.group);
     const atlas = leafAtlas(THREE), mats = treeMaterial(ctx, atlas);
@@ -125,7 +126,8 @@ export default {
     const size = ctx.geo.cellSize(14), [ox, oz] = ctx.geo.cellOrigin(14, x, y), T = { key, x, y, ox, oz, size, data: null, far: [] };
     this.tiles.set(key, T); this.loading++;
     const grid = ctx.geo.heightGrid({ ox, oz, size }, 32), url = new URL(ctx.asset(`data/3d/trees/${key}.bin`), location.href).href;
-    ctx.pool.run(workerURL, 'tile', [url, grid, size, x, y], [grid.buffer]).then((d) => {
+    const open = this.open.filter(([a, b, r]) => a > ox - r && a < ox + size + r && b > oz - r && b < oz + size + r).map(([a, b, r]) => [a - ox, b - oz, r]);
+    ctx.pool.run(workerURL, 'tile', [url, grid, size, x, y, open], [grid.buffer]).then((d) => {
       this.loading--; if (this.tiles.get(key) !== T) return;
       T.data = d.full; this.dirty = true;
       T.far = [d.full, d.sparse].map((l, i) => {
@@ -159,7 +161,7 @@ export default {
 
   // pick the trees for the two near levels round the camera
   rebuild(ctx) {
-    const cam = ctx.camera.position, far = ctx.quality.far, nearR = NEAR_R * far, midR = MID_R * far, BIN = 20, bins = new Int32Array(Math.ceil(midR * 1.2 / BIN) + 1);
+    const cam = ctx.camera.position, far = ctx.quality.far, nearR = NEAR_R * far, midR = MID_R * far * (ctx.view.alt > 150 ? .7 : 1), BIN = 20, bins = new Int32Array(Math.ceil(midR * 1.2 / BIN) + 1);
     const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(ctx.camera.projectionMatrix, ctx.camera.matrixWorldInverse)), sph = new THREE.Sphere();
     const runs = [];
     for (const T of this.tiles.values()) {

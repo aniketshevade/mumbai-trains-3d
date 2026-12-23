@@ -2,6 +2,7 @@
 import { S, TAU, offset, centre, box2, outward } from './landmarks.kit.js';
 import { face, facade, corners, turret, domeOn, rooftop, tower, wallQuad } from './landmarks.parts.js';
 export * from './landmarks.far.js';
+export * from './landmarks.west.js';
 
 // Venetian Gothic offices: arcaded floors, a steep tiled roof, spired corners
 function gothic(k, poly, o) {

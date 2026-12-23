@@ -10,12 +10,13 @@ const STREET = [S.rain, .2, S.copper, .24, S.gulmohar, .18, S.peepal, .1, S.asho
 const GREEN = [S.rain, .12, S.banyan, .08, S.peepal, .1, S.mango, .2, S.copper, .08, S.mixed, .36, S.coconut, .06];
 const HILL = [S.teak, .48, S.mixed, .38, S.mango, .07, S.banyan, .03, S.peepal, .04];
 
-export async function tile(url, grid, size, tx, ty) {
+export async function tile(url, grid, size, tx, ty, open) {
   const buf = await gunzip(url), n = new DataView(buf).getUint32(0, true), mask = new Uint8Array(buf, 4, M * M);
   let o = 4 + M * M; const u16 = () => { const v = new Uint16Array(buf.slice(o, o + 2 * n)); o += 2 * n; return v; };
   const sx = u16(), sy = u16(), sk = new Uint8Array(buf, o, n);
   const full = [], sparse = [];
   const add = (u, v, sp, h, k, list, grow, canopy) => {
+    if (open.some(([x, z, r]) => Math.hypot(u * size - x, v * size - z) < r)) return;
     const s = SPECIES[sp], r = hash(k, 17, 3), a = (r & 255) / 255, b = (r >>> 8 & 255) / 255, c = (r >>> 16 & 255) / 255;
     let [R, G, B] = s.tint; const val = canopy ? .9 + a * .2 : .84 + a * .32; R *= val; G *= val; B *= val;
     if (b < (canopy ? .03 : .07)) { R *= 1.22; G *= 1.08; B *= .82; }               // some going yellow

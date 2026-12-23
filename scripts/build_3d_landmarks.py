@@ -5,11 +5,14 @@
   data/3d/landmarks/fp.json   {id: {part: [[x, z], ...]}}  the real footprints the models are built on, local metres
                               (x east, z south) from the landmark's lon, lat
     raw/city/venv/bin/python scripts/build_3d_landmarks.py"""
-import json, math, os
+import gzip, json, math, os, sys
 import numpy as np
 import pyarrow.parquet as pq
 from shapely import wkb
 from shapely.geometry import Polygon, Point
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from road_graph import decode_lines
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
 R = math.radians
@@ -67,6 +70,47 @@ add('bkc_nse', 'National Stock Exchange', 42, {'main': (72.859878, 19.060286)}, 
 add('vashi', 'Vashi station and IT park', 44, {'main': (72.998792, 19.063278)}, 1)
 add('planetarium', 'Nehru Planetarium', 24, {'main': (72.814776, 18.990091)})
 
+# Chaitya Bhoomi, Bandra station, the racecourse stands, Powai and Elephanta (city3d/layers/landmarks.west.js)
+add('chaitya', 'Chaitya Bhoomi', 18, {'main': (72.833937, 19.025065)})
+add('bandrastn', 'Bandra station', 22, {'main': (72.840158, 19.055026)}, 1)
+add('racestands', 'Mahalaxmi Racecourse grandstands', 18, {'main': (72.819122, 18.981467), 'east': (72.821256, 18.981607)}, 1)
+add('powai', 'Hiranandani Gardens, Powai', 118, {'torino': (72.910704, 19.113288), 'avalon': (72.909828, 19.113465), 'verona': (72.90945, 19.11403),
+    'heights': (72.909803, 19.115118), 'classic': (72.910268, 19.115415), 'gate': (72.909445, 19.114911)}, 1)
+add('elejetty', 'Elephanta jetty and the stepped path', 8, {}, 1, at=(72.930374, 18.966714))
+add('elecave', 'Elephanta Caves, main cave', 16, {}, at=(72.931316, 18.963479))
+
+# metres above the sea, as city3d/geo.js groundHeight reads data/3d/height.bin
+G = json.load(open(f'{ROOT}/data/3d/height.json'))
+_b = np.frombuffer(gzip.decompress(open(f'{ROOT}/data/3d/height.bin', 'rb').read()), np.uint8).astype(np.uint16)
+H = (np.cumsum((_b[:_b.size // 2] | _b[_b.size // 2:] << 8).reshape(G['ny'], G['nx']), axis=1, dtype=np.int64) & 65535) / 10
+def ground(lon, lat):
+    u, v = (mx(lon) * 2 ** 14 - G['x0']) * G['step'], (my(lat) * 2 ** 14 - G['y0']) * G['step']
+    i, j = math.floor(u), math.floor(v); f, g = u - i, v - j
+    at = lambda i, j: float(H[min(G['ny'] - 1, max(0, j)), min(G['nx'] - 1, max(0, i))])
+    a, d = at(i, j), at(i + 1, j + 1)
+    return a + (at(i + 1, j) - a) * f + (d - at(i + 1, j)) * g if f > g else a + (at(i, j + 1) - a) * g + (d - at(i, j + 1)) * f
+
+def elephanta_lines():                                   # the pier and footpaths of OpenStreetMap, from the z14 road tile
+    x, y = int(mx(72.931) * 2 ** 14), int(my(18.968) * 2 ** 14)
+    for tags, ext, lines in decode_lines(open(f'{ROOT}/raw/roads/14_{x}_{y}.pbf', 'rb').read()):
+        if tags.get('class') not in ('path', 'pier'): continue
+        for l in lines:
+            yield tags, [((x + a / ext) / 2 ** 14 * 360 - 180, math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * (y + b / ext) / 2 ** 14))))) for a, b in l]
+def path_from(start, sub=None):                          # the line that begins (or ends) at start
+    for tags, l in elephanta_lines():
+        if sub and tags.get('subclass') != sub: continue
+        if metres(l[0], start) < 4: return l
+        if metres(l[-1], start) < 4: return l[::-1]
+    raise SystemExit(f'no path at {start}')
+def with_height(l, o, step):                             # points every `step` metres as [x, z, ground above the origin's]
+    y0, out = ground(*o), []
+    for a, b in zip(l, l[1:]):
+        n = max(1, round(metres(a, b) / step))
+        for k in range(n + (b == l[-1])):
+            p = (a[0] + (b[0] - a[0]) * k / n, a[1] + (b[1] - a[1]) * k / n)
+            out.append(local(*p, o) + [round(ground(*p) - y0, 2)])
+    return out
+
 def poly(g): return max(g.geoms, key=lambda a: a.area) if hasattr(g, 'geoms') else g
 def ring(p, o):
     p = p.simplify(0.000004)                                       # ~40 cm
@@ -114,6 +158,17 @@ def main():
             d = json.load(open(f'{ROOT}/raw/city/osm/haji.json')); N = {e['id']: (e['lon'], e['lat']) for e in d['elements'] if e['type'] == 'node'}
             w = next(e for e in d['elements'] if e['type'] == 'way' and e.get('tags', {}).get('name') == 'Haji Ali Causeway')
             fp['way'] = [local(*N[n], o) for n in w['nodes']]
+        if l['id'] == 'chaitya':                                   # the compound gate OpenStreetMap marks, where the path comes in
+            fp['gate'] = [local(72.833924, 19.025336, o)]
+        if l['id'] == 'powai':                                     # each tower stands on its own ground
+            fp['lift'] = {k: round(ground(G(i).centroid.x, G(i).centroid.y) - ground(*o), 2) for k, i in chosen.items()}
+        if l['id'] == 'elejetty':                                  # jetty head, the walk ashore, and the stairs up to the caves
+            fp['head'] = [local(*p, o) for p in path_from((72.93098, 18.972436), None)]
+            fp['walk'] = with_height(path_from((72.930958, 18.972406), 'footway'), o, 8)
+            fp['stairs'] = with_height(path_from((72.930374, 18.966714), 'steps'), o, 4)
+        if l['id'] == 'elecave':                                   # ground round the cave front: rows north (+) to south
+            y0 = ground(*o); dx, dz = 1 / KX, 1 / KY
+            fp['ground'] = [[round(ground(o[0] + x * dx, o[1] - z * dz) - y0, 2) for x in range(-24, 25, 6)] for z in range(-18, 31, 6)]
         # what the buildings layer must leave out: each replaced building, and the small ones standing inside its outline
         gone = set(int(i) for i in chosen.values())
         for i in list(chosen.values()):
@@ -136,6 +191,9 @@ def main():
         out.append(dict(id=l['id'], name=l['name'], lon=o[0], lat=o[1], rot=0, h=l['h'], far=l['far'], clear=clear))
         fps[l['id']] = fp
         print(f"{l['id']:14} {o}  " + ', '.join(f'{k}:{len(v)}' for k, v in fp.items()) + f'  clear {len(clear)}')
+    for l in out:                                                  # no trees in these: metres east and south of the landmark, radius
+        if l['id'] == 'elejetty': l['open'] = [[p[0], p[1], 6] for p in fps['elejetty']['stairs'][::2]]
+        if l['id'] == 'elecave': l['open'] = [[0, 2, 17], [0, -16, 17], [0, -34, 13]]
     json.dump(out, open(f'{ROOT}/data/3d/landmarks.json', 'w'), separators=(',', ':'))
     json.dump(fps, open(f'{ROOT}/data/3d/landmarks/fp.json', 'w'), separators=(',', ':'))
 

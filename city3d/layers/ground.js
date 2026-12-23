@@ -138,7 +138,7 @@ export default {
       const geom = new THREE.BufferGeometry();
       geom.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geom.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); geom.setIndex(index); geom.computeBoundingSphere();
       const mesh = new THREE.Mesh(geom, mat); mesh.position.set(ox, 0, oz); mesh.receiveShadow = true; mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-      mesh.renderOrder = 2;                  // behind the detail, so most of its pixels are never shaded
+      mesh.renderOrder = 12;                 // behind the detail, so most of its pixels are never shaded
       group.add(mesh);
     }
     ctx.scene.add(group); this.group = group;
@@ -151,7 +151,7 @@ export default {
     const [col, surf] = await Promise.all([this.picture(ctx, `${BASE}/c/${key}.webp`, true), this.picture(ctx, `${BASE}/s/${key}.webp`, false)]);
     const geom = this.tileGeometry(ctx, cell);
     const mat = this.material(ctx, col.tex, surf.tex, new THREE.Vector4(cell.ox, cell.oz, cell.size, cell.size), false, surf.bmp.width - 2);
-    const mesh = new THREE.Mesh(geom, mat); mesh.receiveShadow = true;
+    const mesh = new THREE.Mesh(geom, mat); mesh.receiveShadow = true; mesh.renderOrder = 11;   // after the buildings: what they hide is not shaded
     const o = new THREE.Group(); o.add(mesh);
     const info = { bmp: surf.bmp, data: null, on: false }, slot = (cell.y - this.index.y0) * this.index.nx + cell.x - this.index.x0;
     o.userData.info = info;

@@ -236,7 +236,7 @@ export default {
       g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(d.nor, 3));
       g.setAttribute('aR', new THREE.BufferAttribute(d.a, 4)); g.setAttribute('aK', new THREE.BufferAttribute(d.k, 4));
       g.computeBoundingSphere();
-      const mesh = new THREE.Mesh(g, S.near); mesh.receiveShadow = true; group.add(mesh); own.push(g);
+      const mesh = new THREE.Mesh(g, S.near); mesh.receiveShadow = true; mesh.renderOrder = 10; group.add(mesh); own.push(g);
     }
     const lamps = rowsOf(d.lamps, 6);
     for (const [geo, type] of [[S.lamp, 0], [S.lamp2, 1], [S.lampS, 2]]) {
@@ -276,7 +276,7 @@ export default {
         g.setAttribute('position', new THREE.BufferAttribute(d.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3, true));
         g.setAttribute('aW', new THREE.BufferAttribute(d.wid, 4)); g.setAttribute('aI', new THREE.BufferAttribute(d.info, 4));
         g.computeBoundingSphere(); g.boundingSphere.radius += 30;
-        const mesh = new THREE.Mesh(g, S.far); mesh.receiveShadow = true; mesh.position.set(b.ox, 0, b.oz); mesh.matrixAutoUpdate = false; mesh.updateMatrix();
+        const mesh = new THREE.Mesh(g, S.far); mesh.receiveShadow = true; mesh.renderOrder = 10; mesh.position.set(b.ox, 0, b.oz); mesh.matrixAutoUpdate = false; mesh.updateMatrix();
         b.mesh = mesh; ctx.scene.add(mesh);
       }, (err) => console.error('city3d roads far:', err)).finally(() => { S.busy--; b.busy = false; ctx.pending--; });
       S.frame = 1;

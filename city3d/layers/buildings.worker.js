@@ -432,9 +432,11 @@ function inShape({ p, r, ring, box }, x, z) {
 const onAirfield = (A, x, z) => !A.some((f) => f.keep && inShape(f, x, z)) && A.some((f) => !f.keep && inShape(f, x, z));
 
 /* ---------- one cell at one level ---------- */
+let onroad = null;                                               // small buildings on a carriageway (scripts/find_3d_onroad.mjs)
 export async function build(job) {
   const { urls, level, ox, oz, size, grid, clear, unit } = job;
-  const rail = await loadRailway(job.rail);
+  onroad ||= fetch(job.onroad).then((r) => (r.ok ? r.json() : {})).catch(() => ({}));
+  const rail = await loadRailway(job.rail), skip = await onroad;
   const air = (await loadAirfield(job.air)).filter(({ box }) => box[0] < ox + size && box[2] > ox && box[1] < oz + size && box[3] > oz);
   const U = unit, gw = Math.sqrt(grid.length) - 1, gs = (size + 2 * MARGIN) / gw;
   const ground = (x, z) => {                                   // x, z relative to the cell
@@ -451,8 +453,9 @@ export async function build(job) {
 
   for (const url of urls) {
     const D = await getTile(url.url);
-    const [tox, toz] = cellOrigin(14, url.x, url.y), dx = tox - ox, dz = toz - oz;
+    const [tox, toz] = cellOrigin(14, url.x, url.y), dx = tox - ox, dz = toz - oz, off = new Set(skip[`${url.x}_${url.y}`]);
     for (let b = 0; b < D.n; b++) {
+      if (off.has(b)) continue;
       const ccx = D.cx[b] + dx, ccz = D.cz[b] + dz;
       if (ccx < 0 || ccz < 0 || ccx >= size || ccz >= size) continue;
       const wx = ccx + ox, wz = ccz + oz;

@@ -17,6 +17,7 @@ const dir = mkdtempSync(join(tmpdir(), 'c3d-')), chrome = spawn('/Applications/G
   ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${dir}`, `--window-size=${W},${H}`, '--no-first-run', '--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist', '--hide-scrollbars', '--mute-audio', 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
 const done = () => { chrome.kill('SIGKILL'); rmSync(lock, { recursive: true, force: true }); try { rmSync(dir, { recursive: true, force: true }); } catch { /* still closing */ } };
 process.on('SIGINT', () => { done(); process.exit(1); }); process.on('SIGTERM', () => { done(); process.exit(1); });
+setTimeout(() => { console.log('GAVE UP after 4 minutes (a promise in the page never ended, or the tab died)'); done(); process.exit(3); }, 240e3).unref();   // so one stuck page never blocks everyone
 let bad = 0;
 try {
   const port = await new Promise((r) => chrome.stderr.on('data', (d) => { const m = /127\.0\.0\.1:(\d+)/.exec(d); if (m) r(m[1]); }));
@@ -39,4 +40,4 @@ try {
     ws.close(); await fetch(`http://127.0.0.1:${port}/json/close/${tab.id}`);
   }
 } finally { done(); }
-process.exit(bad ? 2 : 0);
+process.stdout.write('', () => process.exit(bad ? 2 : 0));   // long answers go down the pipe first

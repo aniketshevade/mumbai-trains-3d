@@ -98,6 +98,7 @@ export async function start({ canvas, view, now, asset = (p) => p, layers, quali
 
   /* standing in the street instead: { x, z, h: metres above the ground, yaw: heading, tilt: degrees up, y: optional floor height } */
   function stand(e, aspect, dt) {
+    if (e.free) return hang(e, aspect);
     const V = ctx.view, g = e.y ?? geo.groundHeight(e.x, e.z), h = e.h || 1.65, b = e.yaw * RAD, t = (e.tilt || 0) * RAD, d = 25;
     ground = ground === null || Math.abs(g - ground) > 30 ? g : ground + (g - ground) * Math.min(1, dt * 10);
     camera.position.set(e.x, ground + h, e.z); camera.up.set(0, 1, 0);
@@ -108,6 +109,20 @@ export async function start({ canvas, view, now, asset = (p) => p, layers, quali
     camera.updateProjectionMatrix(); camera.updateMatrixWorld();
     const s = [e.x, e.z, h, e.tilt || 0, e.yaw]; V.moving = s.some((q, i) => Math.abs(q - last[i]) > 0.01); s.forEach((q, i) => { last[i] = q; });
     U.uAlt.value = h;
+  }
+
+  /* the game's camera: anywhere, already smoothed. { free, x, y, z, yaw, tilt, roll (degrees), fov, at: [x, y, z] what it follows } */
+  function hang(e, aspect) {
+    const V = ctx.view, b = e.yaw * RAD, t = (e.tilt || 0) * RAD, alt = Math.max(.3, e.y - Math.max(0, geo.groundHeight(e.x, e.z))), at = e.at || [e.x, e.y - alt, e.z];
+    camera.position.set(e.x, e.y, e.z); camera.up.set(0, 1, 0);
+    camera.lookAt(e.x + Math.sin(b) * Math.cos(t), e.y + Math.sin(t), e.z - Math.cos(b) * Math.cos(t)); if (e.roll) camera.rotateZ(-e.roll * RAD);
+    V.target.set(at[0], at[1], at[2]); V.alt = alt; V.dist = Math.max(25, alt * 1.6); V.bearing = e.yaw; V.pitch = Math.max(0, Math.min(90, 90 + (e.tilt || 0))); ground = null;
+    V.zoom = alt < 30 ? 21.5 : Math.max(12, 21.5 - Math.log2(alt / 30));
+    camera.fov = e.fov || 58; camera.near = e.near ?? Math.max(.12, Math.min(4, alt * .012)); camera.far = 90000; camera.aspect = aspect; if (camera.view) camera.clearViewOffset();
+    if (e.sx || e.sy) camera.setViewOffset(canvas.clientWidth, canvas.clientHeight, -e.sx || 0, -e.sy || 0, canvas.clientWidth, canvas.clientHeight);
+    camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+    const s = [e.x, e.z, e.y, e.tilt || 0, e.yaw]; V.moving = s.some((q, i) => Math.abs(q - last[i]) > 0.01); s.forEach((q, i) => { last[i] = q; });
+    U.uAlt.value = alt;
   }
 
   /* ---------- clock and sun ---------- */

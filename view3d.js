@@ -64,7 +64,7 @@
     snd.disabled = true;
     try { if (!sound) sound = (await import(`./city3d/sound.js${ver}`)).makeSound({ ctx: city.ctx }); await (want ? sound.on() : sound.off()); }
     catch (err) { console.error('sound:', err); want = false; }
-    snd.disabled = false; snd.setAttribute('aria-pressed', String(want)); snd.title = want ? 'Turn the sound off' : 'Hear the city'; snd.innerHTML = speaker(want);
+    MTL.hears = want; snd.disabled = false; snd.setAttribute('aria-pressed', String(want)); snd.title = want ? 'Turn the sound off' : 'Hear the city'; snd.innerHTML = speaker(want);
   }
   const speaker = (loud) => `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5 6 9H2v6h4l5 4z"/>${loud ? '<path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>' : '<path d="m22 9-6 6"/><path d="m16 9 6 6"/>'}</svg><span>Sound</span>`;
 

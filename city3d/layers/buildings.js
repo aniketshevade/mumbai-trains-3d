@@ -251,7 +251,7 @@ export default {
     const urls = [{ url: new URL(ctx.asset(`data/city/${key}.bin`), location.href).href, x: px, y: py }];
     const N = 40, step = (cell.size + 2 * MARGIN) / N, grid = new Float32Array((N + 1) ** 2);
     for (let j = 0, k = 0; j <= N; j++) for (let i = 0; i <= N; i++, k++) grid[k] = geo.groundHeight(cell.ox - MARGIN + i * step, cell.oz - MARGIN + j * step);
-    const d = await ctx.pool.run(WORKER, 'build', [{ urls, air: new URL(ctx.asset('data/airports.json'), location.href).href, rail: ['data/rails.json', 'data/platforms.json'].map((p) => new URL(ctx.asset(p), location.href).href), level, ox: cell.ox, oz: cell.oz, size: cell.size, grid, clear, unit: 1 / mats.uUnit.value }]);
+    const d = await ctx.pool.run(WORKER, 'build', [{ urls, air: new URL(ctx.asset('data/airports.json'), location.href).href, rail: ['data/rails.json', 'data/platforms.json'].map((p) => new URL(ctx.asset(p), location.href).href), onroad: new URL(ctx.asset('data/3d/onroad.json'), location.href).href, level, ox: cell.ox, oz: cell.oz, size: cell.size, grid, clear, unit: 1 / mats.uUnit.value }]);
     const group = new T3.Group(), top = d.shell ? d.shell.top : 0; group.name = 'buildings';
     const sphere = new T3.Sphere(new T3.Vector3(cell.size / 2, top / 2, cell.size / 2), Math.hypot(cell.size * .75 + 100, top / 2 + 30));
     const cast = level < 2;

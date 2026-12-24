@@ -1,10 +1,12 @@
 // Life on the ground and on the water: traffic keeping left on the baked roads, parked vehicles, people, stalls, boats,
-// cranes. A vehicle's place is a pure function of the clock (U.uTime), worked out each frame for the lanes in view;
+// cranes. A vehicle's place is a pure function of the clock (U.uTime), worked out each frame for the lanes in view (except
+// round the player of the street game, where it can be held back: life.game.js);
 // after dark the far ones are points of white (coming) and red (going). U.uTime stands still with reduced motion.
 import * as THREE from 'three';
 import { People } from './life.people.js';
 import { Stalls } from './life.stalls.js';
 import { TYPES, LEVELS, boatGeo, craneGeo } from './life.models.js';
+import { makeTraffic } from './life.game.js';
 
 const workerURL = new URL('./life.worker.js', import.meta.url), ROUND = 45, BLOCK = 4, CELL = 1.5;   // ROUND: metres within which walkers step round things; CELL as in the worker
 const NEAR = 420, MID = 2200, LIGHTS = 6000, PEOPLE = 300, TILES = 2600, NEAR_CAP = 260, BOX_CAP = 6000, LIGHT_CAP = 9000, B = 250;
@@ -272,6 +274,22 @@ if (vLamp > .5) {
     this.crowd = new Map();
     for (const c of spots ? spots.crowds : []) { const k = `${Math.floor(c[0] / B)}_${Math.floor(c[1] / B)}`; if (!this.crowd.has(k)) this.crowd.set(k, []); this.crowd.get(k).push(c); }
     this.frustum = new THREE.Frustum(); this.pm = new THREE.Matrix4(); this.wide = new THREE.Matrix4(); this.sph = new THREE.Sphere();
+    this.game = this.traffic(ctx);
+  },
+
+  // the street game's side: traffic that stops for the player, people who step aside, what can be bumped into (life.game.js)
+  traffic(ctx) {
+    const kinds = TYPES.map((t, i) => ({ name: t.name, L: BOX[i][0], W: BOX[i][1], H: BOX[i][2] }));
+    return makeTraffic({
+      tiles: this.tiles, kinds, stall: lin('#7a6a52'), arrived: () => this.arrived | 0, changed: () => { this.arrived = (this.arrived || 0) + 1; },
+      onRoad: (x, z) => this.onRoad(x, z), seen: (x, y, z) => { this.sph.center.set(x, y + 1.5, z); this.sph.radius = 7; return this.frustum.intersectsSphere(this.sph); },
+      // the same type and paint vehicle() writes
+      look(k, seed, o) {
+        if (ctx.vehiclesLive && (k === 11 || k === 12)) k = 2 + seed % 3;
+        const blue = k === 1 && (seed >>> 5) % 5 < 2, paint = blue ? SILVER : PAINTS[k][(seed >>> 8) % PAINTS[k].length];
+        o.k = k; o.type = kinds[k].name; o.size = kinds[k]; o.tint = paint; o.tint2 = k === 1 ? (blue ? BLUE : paint) : SHIRT[seed % SHIRT.length];
+      },
+    });
   },
 
   // boats and cranes never leave their places: filled once
@@ -331,11 +349,11 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     want.sort((a, b) => a[0] - b[0]);
     for (const [, key, x, y, ox, oz] of want) {
       if (this.loading >= 3) break;
-      const T = { ox, oz, size, data: null }; this.tiles.set(key, T); this.loading++;
+      const T = { key, ox, oz, size, data: null }; this.tiles.set(key, T); this.loading++;
       const grid = geo.heightGrid({ ox, oz, size }, 32), root = new URL(ctx.asset(''), location.href).href;
       const near = { stands: this.spots?.stands || [], markets: this.spots?.markets || [], noAuto: this.noAuto };
       ctx.pool.run(workerURL, 'tile', [root, x, y, grid, ox, oz, near], [grid.buffer]).then((d) => {
-        this.loading--; if (this.tiles.get(key) === T) { T.data = d; this.index(T); this.arrived = (this.arrived || 0) + 1; }
+        this.loading--; if (this.tiles.get(key) === T) { T.data = d; this.index(T); this.game.tileIn(T); this.arrived = (this.arrived || 0) + 1; }
       }, (e) => { this.loading--; console.error('life tile', key, e); });
     }
     for (const [key, T] of this.tiles) if (T.data && dist(T.ox, T.oz) > R * 1.3) this.tiles.delete(key);
@@ -361,7 +379,7 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     for (const T of trees && trees.tiles ? trees.tiles.values() : []) if (T.data && inside(T, 90)) for (let i = 0, p = T.data.p; i < p.length; i += 4) put(T.ox + p[i], T.oz + p[i + 2], .3);
     for (const T of this.tiles.values()) if (T.data && inside(T, 90)) {
       const P = T.data.parked, S = T.data.stalls;
-      for (let i = 0; i < P.length; i += 7) { const [L, W] = BOX[P[i + 5]]; for (const s of L > 2.4 ? [-.33, 0, .33] : [0]) put(P[i] + P[i + 3] * L * s, P[i + 2] + P[i + 4] * L * s, W / 2 + .1); }
+      for (let i = 0; i < P.length; i += 7) { if (T.gone?.has(i)) continue; const [L, W] = BOX[P[i + 5]]; for (const s of L > 2.4 ? [-.33, 0, .33] : [0]) put(P[i] + P[i + 3] * L * s, P[i + 2] + P[i + 4] * L * s, W / 2 + .1); }
       for (let i = 0; i < S.length; i += 6) put(S[i], S[i + 2], .75);
     }
   },
@@ -393,6 +411,8 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     this.frustum.setFromProjectionMatrix(this.pm.multiplyMatrices(this.wide, ctx.camera.matrixWorldInverse));
     const near = NEAR * far, mid = MID * far, lit = dark > .15, reach = lit ? LIGHTS * far : mid, up = ctx.view.alt;
     for (const m of this.cars) m.userData.n = 0;
+    const game = this.game, pl = ctx.player;
+    if (pl) game.step(ctx, t, busy, this.tables, this.noAuto); else if (game.live) game.rest();
     let nb = 0, nl = 0;
     const LA = this.lights.geometry.attributes.aAt.array, LD = this.lights.geometry.attributes.aDir.array, noBus = ctx.vehiclesLive;
     const write = (mesh, i, x, y, z, fx, fy, fz, sx, sy, sz) => {
@@ -400,12 +420,15 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       m[o] = fx * sx; m[o + 1] = fy * sx; m[o + 2] = fz * sx; m[o + 3] = 0; m[o + 4] = 0; m[o + 5] = sy; m[o + 6] = 0; m[o + 7] = 0;
       m[o + 8] = ux * sz; m[o + 9] = 0; m[o + 10] = uz * sz; m[o + 11] = 0; m[o + 12] = x; m[o + 13] = y; m[o + 14] = z; m[o + 15] = 1;
     };
+    const inside = (type, x, y, z, fx, fz) => { const [L, W, H] = BOX[type], l = Math.hypot(fx, fz) || 1, dx = cam.x - x, dz = cam.z - z; return Math.abs(dx * fx + dz * fz) / l < L / 2 + .25 && Math.abs(dz * fx - dx * fz) / l < W / 2 + .25 && cam.y < y + H + .25; };
     // roll is metres driven (it turns the wheels); brake lights the tail lamps
     const vehicle = (type, seed, x, y, z, fx, fy, fz, d, moving, roll = 0, brake = false) => {
       if (noBus && (type === 11 || type === 12)) type = 2 + seed % 3;
       if (!whole && d >= near) return;
       if (whole && lit && moving && nl < LIGHT_CAP) { LA[nl * 3] = x; LA[nl * 3 + 1] = y + .8; LA[nl * 3 + 2] = z; const fl = Math.hypot(fx, fz) || 1; LD[nl * 2] = fx / fl; LD[nl * 2 + 1] = fz / fl; nl++; }
-      if (d > mid || (moving && d < 3.2 && ctx.view.alt < 5)) return;                 // never through the head of somebody standing in the lane
+      // never through the head of somebody standing in the lane. In the game it stops for the player and nothing vanishes in view:
+      // only one the camera is actually inside is left out
+      if (d > mid || (moving && ctx.view.alt < 5 && (pl ? d < 8 && inside(type, x, y, z, fx, fz) : d < 3.2))) return;
       let paint = PAINTS[type][(seed >>> 8) % PAINTS[type].length];
       if (d < near) {
         this.sph.center.set(x, y + 1.5, z); this.sph.radius = 7; if (!this.frustum.intersectsSphere(this.sph)) return;
@@ -435,6 +458,7 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
         const room = (r + .25) * Math.min(1, (r + 2 - Math.abs(along)) / 1.6), way = lat < 0 ? -1 : 1;
         if (room > 0 && Math.abs(lat) < room) { x += -fz / l * way * (room - Math.abs(lat)); z += fx / l * way * (room - Math.abs(lat)); }
       }
+      if (pl) { const w = game.person(seed, x, y, z, fx, fz, mode, walked, as !== undefined, pl); x = w.x; z = w.z; fx = w.fx; fz = w.fz; mode = w.mode; walked = w.walked; }
       this.sph.center.set(x, y + 1, z); this.sph.radius = 2.5; if (this.frustum.intersectsSphere(this.sph)) folk.add(seed, x, y, z, fx, fz, mode, walked, as);
     }, inView = { add: (seed, x, y, z, fx, fz, mode, walked = 0, as = -1) => person(seed, x, y, z, fx, fz, mode, walked, as) };              // sellers and buyers stand where their stall puts them
     // what stands still is looked through only when the viewer has moved a little; SLACK is what may come into reach before that
@@ -458,7 +482,7 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
     const sample = (P, C, a, n, s) => {                          // the point and heading at s metres along a line
       let lo = a, hi = a + n - 1; while (hi - lo > 1) { const m = lo + hi >> 1; if (C[m] > s) hi = m; else lo = m; }
       const l = C[hi] - C[lo] || 1, f = (s - C[lo]) / l, dx = (P[hi * 3] - P[lo * 3]) / l, dy = (P[hi * 3 + 1] - P[lo * 3 + 1]) / l, dz = (P[hi * 3 + 2] - P[lo * 3 + 2]) / l;
-      out[0] = P[lo * 3] + dx * l * f; out[1] = P[lo * 3 + 1] + dy * l * f; out[2] = P[lo * 3 + 2] + dz * l * f; out[3] = dx; out[4] = pitch(P, C, a, n, s); out[5] = dz;
+      out[0] = P[lo * 3] + dx * l * f; out[1] = P[lo * 3 + 1] + dy * l * f; out[2] = P[lo * 3 + 2] + dz * l * f; out[3] = dx; out[5] = dz;
     };
     const seen = (S, i, limit) => {
       const x = S[i * 4], y = S[i * 4 + 1], z = S[i * 4 + 2], r = S[i * 4 + 3];
@@ -477,21 +501,23 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
         const a = L[i], n = L[i + 1], len = L[i + 2], v = L[i + 3], count = Math.floor(len / L[i + 4] + (L[i + 7] % 100) / 100); if (!count) continue;
         const junction = L[i + 6], seed = L[i + 7], gap = len / count;
         const share = busy * (cls < 3 ? 1 : .9), speed = v * (1.5 - .6 * busy);
-        const zone = cls < 2 ? this.tables.highway : P[a * 3 + 2] > this.noAuto ? this.tables.island : this.tables.suburb;
+        const sim = T.sim && T.sim[j], zone = cls < 2 ? this.tables.highway : P[a * 3 + 2] > this.noAuto ? this.tables.island : this.tables.suburb;
         for (let q = 0; q < count; q++) {
           const r = hash(seed, q); if ((r & 1023) / 1024 >= share) continue;
           let s = (q * gap + (r >>> 10 & 255) / 255 * gap * .35 + speed * t) % len;
           if (cls > 0) s -= .8 * 41 * Math.sin((s - junction) / 41);       // slow and bunched at every 260 m, quick between
           s = s < 0 ? s + len : s >= len ? s - len : s;
-          sample(P, C, a, n, s);
-          const d = Math.hypot(out[0] - cam.x, out[1] - cam.y, out[2] - cam.z); if (d > reach) continue;
+          const held = sim && sim.st.get(q);                    // near the player: where it really is, not where the clock has it
+          if (held) s = held.p;
           const fade = Math.min(1, s / 6, (len - s) / 6); if (fade < .15) continue;
-          let type = zone[r >>> 20 & 511];
-          vehicle(type, r, out[0], out[1], out[2], out[3], out[4], out[5], d, true, s, cls > 0 && Math.sin((s - junction) / 41) < -.3);
+          let x, y, z, fx, fz;
+          if (held) { ({ x, y, z, fx, fz } = held); } else { sample(P, C, a, n, s); x = out[0]; y = out[1]; z = out[2]; fx = out[3]; fz = out[5]; }
+          const d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > reach) continue;
+          vehicle(zone[r >>> 20 & 511], r, x, y, z, fx, d < near ? pitch(P, C, a, n, s) : 0, fz, d, true, s, held ? held.brake : cls > 0 && Math.sin((s - junction) / 41) < -.3);
         }
       }
       if (d0 < PEOPLE * 1.2) for (const j of T.still.walks) {
-        const i = j * 5; if (!seen(T.walks, j, PEOPLE)) continue;
+        const i = j * 5; if (!seen(T.walks, j, PEOPLE) && !(pl && Math.hypot(T.walks[j * 4] - pl.x, T.walks[j * 4 + 2] - pl.z) - T.walks[j * 4 + 3] < 30)) continue;   // behind the player too, for people()
         const a = W[i], n = W[i + 1], len = W[i + 2], seed = W[i + 3], cls = W[i + 4], count = Math.floor(len / (cls <= 4 ? 9 : 17));
         const pace = .85 + (seed % 40) / 100;                    // one pace for a whole line, so nobody walks through anybody
         for (let q = 0; q < count; q++) {
@@ -506,6 +532,7 @@ void main() { float a = max(0.0, 1.0 - abs(vQ.y)) * (1.0 - .3 * abs(vQ.x)); gl_F
       // twos and threes talking at the back of a wide footpath
       if (d0 < PEOPLE) for (const i of T.still.folk) if (Math.hypot(F[i] - cam.x, F[i + 2] - cam.z) < PEOPLE && (F[i + 5] & 255) / 255 < busy + .1) person(F[i + 5], F[i], F[i + 1], F[i + 2], F[i + 3], F[i + 4], 3);
       if (d0 < mid * .6) for (const i of whole ? T.still.parked : T.still.parkedNear) {
+        if (T.gone?.has(i)) continue;                            // borrowed
         const x = parked[i], y = parked[i + 1], z = parked[i + 2], d = Math.hypot(x - cam.x, y - cam.y, z - cam.z); if (d > mid * .5) continue;
         this.sph.center.set(x, y, z); this.sph.radius = 4; if (!this.frustum.intersectsSphere(this.sph)) continue;
         vehicle(parked[i + 5], hash(parked[i + 6], 3), x, y, z, parked[i + 3], 0, parked[i + 4], d, false);

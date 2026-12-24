@@ -5,7 +5,7 @@
 import { S as TREE } from './layers/trees.species.js';
 
 const CELL = 16, MAX = 24, UP = 1, UP_PLAT = 1.25, DS = 15, OS = 9, FIRST = 1, LAST = 2, LOW = 4, SEA = 8, PLAT = 16, RAIL = 32;
-const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), LIFT = (cls) => .14 - cls * .007, KINDS = ['wall', 'pole'];
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v), LIFT = (cls) => .14 - cls * .007, KINDS = ['wall', 'pole', 'hedge'];
 
 export async function makeWorld(ctx) {
   const { geo } = ctx, T = geo.TILE, tiles = new Map(), live = [];
@@ -149,8 +149,8 @@ export async function makeWorld(ctx) {
   let ox = 0, oz = 0, oy = 0, own = 0, open = false;
   function covers(P, i) {
     const A = P.a, k = i * DS; if (A[k + 7] === own || open) return;
-    const ax = A[k], az = A[k + 1], dx = A[k + 2] - ax, dz = A[k + 3] - az, t = ((ox - ax) * dx + (oz - az) * dz) / (dx * dx + dz * dz);
-    if (t < -.02 || t > 1.02 || A[k + 8] & PLAT) return;
+    const ax = A[k], az = A[k + 1], dx = A[k + 2] - ax, dz = A[k + 3] - az, t = clamp(((ox - ax) * dx + (oz - az) * dz) / (dx * dx + dz * dz || 1), 0, 1);   // round at its ends, so a corner is open too
+    if (A[k + 8] & PLAT) return;
     if (Math.abs(A[k + 4] + (A[k + 5] - A[k + 4]) * t - oy) < 1.2 && Math.hypot(ox - ax - dx * t, oz - az - dz * t) < A[k + 6] - .55) open = true;
   }
   function parapet(P, i) {
@@ -251,7 +251,7 @@ export async function makeWorld(ctx) {
     if (bh && !up) { pierOnly = true; scan('o', x, z, r + 1, solid); pierOnly = false; }
     W.d = bd; W.nx = bnx; W.nz = bnz; return W;
   }
-  /* the nearest of anything solid; kind: wall trunk pole parked moving parapet, or null when nothing is within r + 1 */
+  /* the nearest of anything solid; kind: wall trunk pole hedge parked moving parapet, or null when nothing is within r + 1 */
   function hit(x, z, r, y) {
     if (y === undefined || y === null) y = floor(x, z);
     const up = walls(x, z, r, y);

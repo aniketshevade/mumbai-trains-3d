@@ -2,7 +2,7 @@
    (ballast, rails, sleepers, masts, wires, signals, walls, platform furniture). Everything is merged into a few buffers;
    the aK attribute says which surface a vertex is (see rail.js). */
 import * as geo from '../geo.js';
-import { deckIndex, resample, onSeaLink, KX, KY, SLAB, SEALINK } from './rail.deck.js';
+import { deckIndex, resample, onSeaLink, KX, KY, SLAB, SEALINK, WALLED } from './rail.deck.js';
 
 const RT = 0.35, PF = 1.15;                                   // rail top and platform top above the ground
 const CH = 12, CE = 15;                                      // static chunk zoom, streamed cell zoom
@@ -101,10 +101,11 @@ function load(base) {
   return D || (D = (async () => {
     const asset = (p) => new URL(p, base).href;
     const json = (p) => fetch(asset(p)).then((r) => r.json());
-    const [, rail, bridges, tunnels] = await Promise.all([geo.loadHeight(asset),
+    const [, rail, bridges, tunnels, posts] = await Promise.all([geo.loadHeight(asset),
       geo.gunzip(asset('data/3d/rail/rail.json.gz')).then((b) => JSON.parse(new TextDecoder().decode(b))),
-      json('data/bridges.json'), json('data/tunnels.json')]);
-    const d = { rail, idx: deckIndex(bridges, tunnels), chunks: new Map(), cells: new Map() };
+      json('data/3d/bridges.json'), json('data/tunnels.json'), json('data/3d/posts.json')]);
+    for (const [kind, list] of [['metro', rail.metro], ['stations', rail.mstations], ['fobs', rail.fobs]]) for (const k in posts[kind]) list[k].posts = posts[kind][k];   // pillars moved out of a lane (build_3d_bridges.mjs piers)
+    const d = { rail, idx: deckIndex(bridges, tunnels), chunks: new Map(), cells: new Map(), decks: new Map() };
     const chunk = (x, z) => { const key = cellKey(CH, x, z); let c = d.chunks.get(key); if (!c) d.chunks.set(key, c = { far: [], platforms: [], halls: [], fobs: [], mseg: [], mstations: [], bridges: [], special: [] }); return c; };
     const cell = (x, z) => { const key = cellKey(CE, x, z); let c = d.cells.get(key); if (!c) d.cells.set(key, c = { seg: [], portals: [], signals: [], walls: [], furn: [] }); return c; };
     const rg = new Map();                                     // surface track points, so no pier stands on a track
@@ -161,7 +162,7 @@ function load(base) {
     for (const f of rail.fobs) { f.s.sort((a, b) => a[0] - b[0]); chunk(f.p[0] / 10, f.p[1] / 10).fobs.push(f); }
     for (const o of rail.portals) cell(o[0] / 10, o[1] / 10).portals.push(o);
     for (const o of rail.signals) cell(o[0] / 10, o[1] / 10).signals.push(o);
-    for (const w of rail.walls) { const p = pts(w); for (let i = 1; i < p.length; i++) cell(p[i][0], p[i][1]).walls.push([p[i - 1], p[i]]); }
+    for (const [k, w] of rail.walls.entries()) { const p = pts(w); for (let i = 1; i < p.length; i++) { const a = p[i - 1], b = p[i], at = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]; for (const [t, u] of posts.walls[k]?.[i] || [[0, 1]]) cell(b[0], b[1]).walls.push([at(t), at(u)]); } }
     for (const m of rail.metro) {
       const c = pts(m.c); let s = 0;
       for (let i = 1; i < c.length; i++) {
@@ -214,10 +215,10 @@ function joins(F, width) {
 }
 
 function bridgeSegments(d, list, chunk) {
-  for (const [kind, w, peak, enc, cross, , joined] of list) {
+  for (const [kind, w, peak, enc, cross, , joined, heights, posts] of list) {
     const line = geo.decode(enc, 1e5);
     if (peak <= 0.3 || line[0][0] < 72.72 || line[0][0] > 73.25 || line[0][1] < 18.8 || line[0][1] > 19.5) continue;
-    const all = resample(line, peak, cross || [], SLAB[kind], 8, joined), sea = !kind && onSeaLink(line);
+    const all = resample(line, peak, cross || [], SLAB[kind], 8, joined, heights), sea = !kind && onSeaLink(line);
     // Road polylines are rounded to whole metres. Remove that chatter before offsetting the two parapets.
     const P = all.pts.map((p, i, a) => {
       if (kind || !i || i === a.length - 1) return p;
@@ -233,59 +234,99 @@ function bridgeSegments(d, list, chunk) {
     }
     fine.push(P[P.length - 1]);
     const mid = P[P.length >> 1].at;
-    const br = { kind, peak, sea, atal: all.L > 7000 && mid[0] > 72.85 && mid[0] < 73.03 && mid[1] > 18.94 && mid[1] < 19.01,
+    const br = { kind, peak, sea, posts, cross: kind ? [] : cross || [], atal: all.L > 7000 && mid[0] > 72.85 && mid[0] < 73.03 && mid[1] > 18.94 && mid[1] < 19.01,
       hw: sea ? SEALINK.deckHW : kind ? w / 2 : w / 2 + 0.5, aw: sea ? SEALINK.asphaltHW : w / 2 - 0.1, pt: fine.map((p) => { const [x, z] = geo.toLocal(...p.at); return { x, z, h: p.h, s: p.s, g: G(x, z) }; }) };
     br.pt = br.pt.filter((p, i, a) => !i || Math.hypot(p.x - a[i - 1].x, p.z - a[i - 1].z) > 0.05);
     if (br.pt.length < 2) continue;
     joins(br.pt, br.hw);
+    if (!kind) for (let i = 0; i < br.pt.length - 1; i++) {
+      const a = br.pt[i], b = br.pt[i + 1]; if (a.h < 0.02 && b.h < 0.02) continue;
+      for (let x = Math.floor((Math.min(a.x, b.x) - 8) / 64); x <= Math.floor((Math.max(a.x, b.x) + 8) / 64); x++) for (let z = Math.floor((Math.min(a.z, b.z) - 8) / 64); z <= Math.floor((Math.max(a.z, b.z) + 8) / 64); z++) { const k = `${x}_${z}`; (d.decks.get(k) || d.decks.set(k, []).get(k)).push([br, a, b]); }
+    }
     for (let i = 0; i < br.pt.length - 1; i++) chunk((br.pt[i].x + br.pt[i + 1].x) / 2, (br.pt[i].z + br.pt[i + 1].z) / 2).bridges.push([br, i]);
   }
 }
 
+/* the stretches [from, to] of 0..1 of a deck's side that keep their wall: where another deck lies at the same height the way is
+   open (ramps joining, twin decks), as in covers() of city3d/street.world.js */
+const WHOLE = [[0, 1]];
+function walls(d, br, a, b, o) {
+  if (br.kind) return WHOLE;
+  const ax = a.x + a.nx * o, az = a.z + a.nz * o, bx = b.x + b.nx * o, bz = b.z + b.nz * o, near = new Set();
+  for (const [x, z] of [[ax, az], [(ax + bx) / 2, (az + bz) / 2], [bx, bz]]) for (const s of d.decks.get(`${Math.floor(x / 64)}_${Math.floor(z / 64)}`) || []) if (s[0] !== br) near.add(s);
+  if (!near.size) return WHOLE;
+  const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az))), out = []; let from = -1;
+  for (let k = 0; k < n; k++) {
+    const t = (k + 0.5) / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t, y = a.g + a.h + (b.g + b.h - a.g - a.h) * t; let open = false;
+    for (const [c, p, q] of near) {
+      const dx = q.x - p.x, dz = q.z - p.z, u = Math.max(0, Math.min(1, ((x - p.x) * dx + (z - p.z) * dz) / (dx * dx + dz * dz || 1)));   // round at its ends, so a corner is open too
+      if (Math.abs(p.g + p.h + (q.g + q.h - p.g - p.h) * u - y) < 1.2 && Math.hypot(x - p.x - dx * u, z - p.z - dz * u) < c.hw - 0.55) { open = true; break; }
+    }
+    if (!open && from < 0) from = k; if (open && from >= 0) { out.push([from / n, k / n]); from = -1; }
+  }
+  if (from >= 0) out.push([from / n, 1]);
+  return out;
+}
+
+// is there a road deck over a point, less than `tall` metres up
+function underDeck(d, [x, y, z], tall) {
+  for (const [c, p, q] of d.decks.get(`${Math.floor(x / 64)}_${Math.floor(z / 64)}`) || []) {
+    const dx = q.x - p.x, dz = q.z - p.z, u = Math.max(0, Math.min(1, ((x - p.x) * dx + (z - p.z) * dz) / (dx * dx + dz * dz || 1))), up = p.g + p.h + (q.g + q.h - p.g - p.h) * u - y;
+    if (up > 1 && up < tall && Math.hypot(x - p.x - dx * u, z - p.z - dz * u) < c.hw + 0.3) return true;
+  }
+  return false;
+}
+
 function bridge(M, N, lamps, br, i, d) {
   const a = br.pt[i], b = br.pt[i + 1], k = br.kind, hw = br.hw, aw = br.aw;
-  if (a.h < 0.05 && b.h < 0.05) return;
+  if (k && a.h < 0.05 && b.h < 0.05) return;
   const at = (p, o, y) => [p.x + p.nx * o, y, p.z + p.nz * o];
   const ta = a.g + a.h, tb = b.g + b.h, slab = SLAB[k], up = [0, 1, 0], down = [0, -1, 0];
-  const strip = (o1, o2, e, col, kk, q) => M.quad(at(a, o1, ta + e), at(b, o1, tb + e), at(b, o2, tb + e), at(a, o2, ta + e), up, col, kk, [[o1, a.s], [o1, b.s], [o2, b.s], [o2, a.s]], q);
-  const low = Math.max(a.h, b.h) < 3.6;                       // ramp ends stand on solid walls
+  const foot = (p) => (k ? 0 : Math.max(0, 0.08 - p.h));     // a road is 11 cm thick: the deck's asphalt meets it at that height
+  const fa = foot(a), fb = foot(b), strip = (o1, o2, e, col, kk, q) => M.quad(at(a, o1, ta + e + fa), at(b, o1, tb + e + fb), at(b, o2, tb + e + fb), at(a, o2, ta + e + fa), up, col, kk, [[o1, a.s], [o1, b.s], [o2, b.s], [o2, a.s]], q);
+  const low = Math.max(a.h, b.h) < WALLED, rails = br.cross.some((c) => c > a.s - 5 && c < b.s + 5), deep = (p) => Math.min(slab + 0.4, Math.max(0.7, p.h - (rails ? 5 : 2.4)));   // ramp ends stand on solid walls; just above that, and over a railway, the deck is thin, so cars and trains fit under
   const face = br.atal || br.sea ? C.atal : k ? C.girder : C.barrier;
   if (k === 0) { strip(-aw, aw, 0.03, C.asphalt, K.asphalt, aw); strip(-hw, -aw, 0.02, C.barrier, K.conc); strip(aw, hw, 0.02, C.barrier, K.conc); }
   else strip(-hw, hw, -0.02, C.conc2, K.conc);
+  if (a.h < 0.05 && b.h < 0.05) return;                       // the last metres are plain road, without walls
   for (const sd of [1, -1]) {
     const sn = [(a.z - b.z) * sd, 0, (b.x - a.x) * sd], o = sd * hw, og = sd * Math.max(0.6, hw - 0.9);
     const length = Math.hypot(sn[0], sn[2]); sn[0] /= length; sn[2] /= length;
     const wall = k ? 0.25 : 1;
     const uv = [[a.s, 0], [b.s, 0], [b.s, 1], [a.s, 1]];
-    const foot = (p, t) => (low ? p.g - 0.2 : t - 0.55);
-    M.quad(at(a, o, foot(a, ta)), at(b, o, foot(b, tb)), at(b, o, tb + wall), at(a, o, ta + wall), sn, face, K.conc, uv);
-    // crash barrier: a top and a sloped inner face
-    const oi = sd * (hw - 0.22), ob = sd * (hw - 0.45);
-    N.quad(at(a, o, ta + wall), at(b, o, tb + wall), at(b, oi, tb + wall), at(a, oi, ta + wall), up, C.barrier, K.conc, uv);
-    N.quad(at(a, ob, ta), at(b, ob, tb), at(b, oi, tb + wall), at(a, oi, ta + wall), [-sn[0], 0.3, -sn[2]], C.barrier, K.conc, uv);
+    const foot = (p, t) => (low ? p.g - 0.2 : t - 0.55), oi = sd * (hw - 0.22), ob = sd * (hw - 0.45);
+    const mix = (o, t, ya, yb) => { const p = at(a, o, ya), q = at(b, o, yb); return [p[0] + (q[0] - p[0]) * t, ya + (yb - ya) * t, p[2] + (q[2] - p[2]) * t]; };
+    for (const [t0, t1] of walls(d, br, a, b, sd * (hw - 0.15))) {
+      const s0 = a.s + (b.s - a.s) * t0, s1 = a.s + (b.s - a.s) * t1, uv = [[s0, 0], [s1, 0], [s1, 1], [s0, 1]];
+      M.quad(mix(o, t0, foot(a, ta), foot(b, tb)), mix(o, t1, foot(a, ta), foot(b, tb)), mix(o, t1, ta + wall, tb + wall), mix(o, t0, ta + wall, tb + wall), sn, face, K.conc, uv);
+      // crash barrier: a top and a sloped inner face
+      N.quad(mix(o, t0, ta + wall, tb + wall), mix(o, t1, ta + wall, tb + wall), mix(oi, t1, ta + wall, tb + wall), mix(oi, t0, ta + wall, tb + wall), up, C.barrier, K.conc, uv);
+      N.quad(mix(ob, t0, ta, tb), mix(ob, t1, ta, tb), mix(oi, t1, ta + wall, tb + wall), mix(oi, t0, ta + wall, tb + wall), [-sn[0], 0.3, -sn[2]], C.barrier, K.conc, uv);
+    }
     if (br.sea || br.atal) M.quad(at(a, o + sd * 0.02, ta - 0.1), at(b, o + sd * 0.02, tb - 0.1), at(b, o + sd * 0.02, tb + 0.15), at(a, o + sd * 0.02, ta + 0.15), sn, br.sea ? C.cool : C.warm, K.flood);
     if (!low) {
       N.quad(at(a, o, ta - 0.55), at(b, o, tb - 0.55), at(b, og, tb - 0.7), at(a, og, ta - 0.7), down, C.soffit, K.conc, uv);
-      const sa = Math.max(a.g, ta - slab - 0.4), sb = Math.max(b.g, tb - slab - 0.4);
+      const sa = Math.max(a.g, ta - deep(a)), sb = Math.max(b.g, tb - deep(b));
       M.quad(at(a, og, sa), at(b, og, sb), at(b, og, tb - 0.7), at(a, og, ta - 0.7), sn, k ? C.dark : br.atal ? C.atal : C.conc2, k ? K.steel : K.conc, [[a.s, 0], [b.s, 0], [b.s, 2], [a.s, 2]]);
     }
   }
   if (!low) {
-    const og = Math.max(0.6, hw - 0.9), ya = Math.max(a.g, ta - slab - 0.4), yb = Math.max(b.g, tb - slab - 0.4);
+    const og = Math.max(0.6, hw - 0.9), ya = Math.max(a.g, ta - deep(a)), yb = Math.max(b.g, tb - deep(b));
     M.quad(at(a, -og, ya), at(b, -og, yb), at(b, og, yb), at(a, og, ya), down, C.soffit, K.conc);
   }
   const every = br.sea ? 50 : 32;
   if (a.h > 3 && Math.floor(a.s / every) !== Math.floor(b.s / every) || br.atal && a.h > 2 && Math.floor(a.s / 32) !== Math.floor(b.s / 32)) {
     const soff = ta - slab - 0.4, capH = Math.min(1.4, (soff - a.g) * 0.3), r = br.sea ? 1.7 : br.atal ? 1.5 : Math.min(0.95, hw * 0.28);
-    const cols = hw > 6 && !br.atal ? [hw * 0.45, -hw * 0.45] : [0];
+    const cols = br.posts?.[Math.floor(b.s / every)] || (hw > 6 && !br.atal ? [hw * 0.45, -hw * 0.45] : [0]);
     let clear = true; for (const off of cols) if (d.onTrack(a.x + a.nx * off, a.z + a.nz * off, r + 2.2)) clear = false;
     const ang = Math.atan2(a.nz, a.nx);
-    if (clear && soff - capH > a.g) {
+    if (clear && cols.length && soff - capH > a.g) {
       for (const off of cols) {
         M.column(a.x + a.nx * off, a.z + a.nz * off, a.g - 0.5, soff - capH, r, r * 0.92, br.sea || br.atal ? 8 : 6, br.atal || br.sea ? C.atal : C.conc, K.conc);
         if (br.sea || br.atal) N.column(a.x + a.nx * off, a.z + a.nz * off, a.g - 1, a.g + 1.8, r * 2.3, r * 2.1, 10, C.conc2, K.conc);
       }
-      M.box(a.x, a.z, soff - capH, soff, ang, Math.max(1.2, hw - 0.9), 1.1, C.conc2, K.conc, true);
+      const most = Math.max(1.2, hw - 0.9), lo = Math.min(-most, ...cols.map((o) => o - r)), hi = Math.max(most, ...cols.map((o) => o + r)), c = (lo + hi) / 2;
+      M.box(a.x + a.nx * c, a.z + a.nz * c, soff - capH, soff, ang, (hi - lo) / 2, 1.1, C.conc2, K.conc, true);
     }
   }
   // lamp posts on road decks, one side every 30 m; none on the Sea Link's inner edge
@@ -525,7 +566,8 @@ function fob(M, N, lamps, f) {
     }
     s += L;
   }
-  if (!f.steps) for (const [x, z] of pts(f.piers)) {
+  if (!f.steps) for (const [i, [x, z]] of pts(f.piers).entries()) {
+    if (f.posts?.includes(i)) continue;
     const g = G(x, z);
     M.column(x, z, g - 0.3, g + 7.64, 0.34, 0.39, 6, C.conc2, K.conc);
   }
@@ -640,8 +682,13 @@ function viaduct(M, N, q, d) {
   // a pier every 28 m: round column in the median, hammerhead cap
   if (Math.floor(q.s / 28) !== Math.floor((q.s + L) / 28)) {
     const x = a[0], z = a[1], g = G(x, z);
-    if (d.onTrack(x, z, mono ? 3 : 3.8)) return;
+    const cols = m.posts?.[i] || [0]; if (!cols.length || cols.some((o) => d.onTrack(x + na[0] * o, z + na[1] * o, mono ? 3 : 3.8))) return;
     const soff = ya - (mono ? 1.5 : 1.95), ang = Math.atan2(na[1], na[0]), sep = sa, r = mono ? 0.55 : 0.95, capW = mono ? sep / 2 + 0.6 : sep / 2 + 1.8;
+    if (cols.length > 1 || cols[0]) {                       // moved aside: columns under one straight beam
+      for (const o of cols) M.column(x + na[0] * o, z + na[1] * o, g - 0.3, soff - 1.2, r, r, 8, C.conc, K.conc);
+      const lo = Math.min(-capW, ...cols.map((o) => o - r)), hi = Math.max(capW, ...cols.map((o) => o + r)), mid = (lo + hi) / 2;
+      M.box(x + na[0] * mid, z + na[1] * mid, soff - 1.2, soff, ang, (hi - lo) / 2, r * 0.95, C.conc, K.conc, true); return;
+    }
     M.column(x, z, g - 0.3, soff - 1.3, r, r, 8, C.conc, K.conc);
     const P = (o, l, h) => [x + na[0] * o - na[1] * l, h, z + na[1] * o + na[0] * l];
     for (const l of [r * 0.95, -r * 0.95]) M.quad(P(-r, l, soff - 1.3), P(r, l, soff - 1.3), P(capW, l, soff - 0.45), P(-capW, l, soff - 0.45), [-na[1] * Math.sign(l), 0, na[0] * Math.sign(l)], C.conc, K.conc);
@@ -696,7 +743,11 @@ function metroStation(M, N_, lamps, boards, s) {
     for (let k = 0; k < N; k += 2) M.quad(at(f, 0, 4.3), arc(k), arc(k + 1), arc(k + 2), nn, col, K.steel);
   }
   // supports and stairs to the pavement at both ends
-  for (let i = 1; i < n; i += 2) { const f = F[i], g = G(f.x, f.z); M.column(f.x, f.z, g, y - 6.2, 1.0, 1.0, 10, C.conc, K.conc); }
+  for (let i = 1; i < n; i += 2) {
+    const f = F[i], g = G(f.x, f.z), cols = s.posts?.[i] || [0];
+    for (const o of cols) M.column(f.x - f.uz * o, f.z + f.ux * o, g, y - 6.2, 1.0, 1.0, 10, C.conc, K.conc);
+    if (cols.length > 1) { const lo = Math.min(...cols) - 1, hi = Math.max(...cols) + 1, c = (lo + hi) / 2; M.box(f.x - f.uz * c, f.z + f.ux * c, y - 7.4, y - 6.2, Math.atan2(f.ux, -f.uz), (hi - lo) / 2, 0.9, C.conc, K.conc, true); }
+  }
   for (const [i, dir] of [[2, -1], [n - 3, 1]]) for (const sd of [1, -1]) {
     const f = F[i], g = G(f.x, f.z), o = sd * (hw - 1.4), run = 16;
     const top = (w, l) => { const p = at(f, o + w, 0); return [p[0] + f.ux * dir * l, y - 5.4 - (y - 5.4 - g) * l / run, p[2] + f.uz * dir * l]; };
@@ -786,6 +837,7 @@ export async function cell(base, key, ox, oz, size, lod) {
     if (l < 0) continue;
     const y = G(x, z) + l + RT, P = (off, h) => [x + nx * off, y + h, z + nz * off];
     const lo = o[0] - 2.5, hi = o[o.length - 1] + 2.5;
+    if ([lo, (lo + hi) / 2, hi].some((q) => underDeck(d, P(q, 0), 8))) continue;   // no room for a mast there: the wires hang from the bridge
     const post = (off) => { const p = P(off, 0); M.box(p[0], p[2], p[1] - RT - (l > 0.2 ? 0 : 0.1), p[1] + 7.6, a, 0.11, 0.14, C.post, K.steel); if (l < 0.2) M.box(p[0], p[2], G(x, z) - 0.1, G(x, z) + 0.45, a, 0.3, 0.3, C.conc, K.conc); };
     if (o.length === 1) {                                        // single track: one mast with a cantilever
       post(lo);

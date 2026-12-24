@@ -79,7 +79,7 @@ export async function makeMissions(G) {
     job = { def, i: 0, clock: false, left: def.time || 0, t: 0, stops: def.stops || null, target: null };
     if (def.fare) pickFare(); const mine = job; aim(); G.emit('mission', { id, state: 'start' });
     if (def.bring && wrongRide(def)) {                             // the job brings its ride, close to where it begins
-      const p = start(def); if (p && dist(p[0], p[1], G.me.x, G.me.z) > (def.drive ? 40 : 400)) { if (G.ride && !G.leave()) G.leave(true); await G.goTo(p[0], p[1]); const s = def.drive && job === mine && kerb(0, p[0], p[1]); if (s) await G.goTo(s.x, s.z, s.head); }
+      const p = start(def); if (p && (def.drive || dist(p[0], p[1], G.me.x, G.me.z) > 400)) { if (G.ride && !G.leave()) G.leave(true); await G.goTo(p[0], p[1]); const s = def.drive && job === mine && kerb(0, p[0], p[1]); if (s) await G.goTo(s.x, s.z, s.head); }
       if (job === mine && def.rings) G.me.head = Math.atan2(job.target.x - G.me.x, G.me.z - job.target.z) / RAD;   // facing the first ring
       if (job === mine) await G.call(def.bring); if (job === mine) { if (def.fare) pickFare(); aim(); }
     } else if (start(def) && dist(...start(def), G.me.x, G.me.z) > 2500) { const p = start(def); if (!G.ride) await G.goTo(p[0], p[1]); }

@@ -133,7 +133,7 @@ footprints. Life draws decorative BEST buses only while `ctx.vehiclesLive` is un
 ### Rail (owner: rail layer: tracks, stations, metro viaducts, every bridge and flyover, road and rail)
 - `ctx.layers.rail.deckHeight(lon, lat, yaw, kind)`: metres of bridge deck ABOVE THE GROUND under a thing at lon/lat heading `yaw` (radians from east,
   counter-clockwise, = `rotation.y` of a model whose front is +x); `kind` 0 road, 1 rail; 0 off a bridge or when crossing one at more than 15 degrees.
-  Same numbers as `MTL.deckH` in `bridges.js`. Stand on `groundHeight + deckHeight`. `inTunnel(...)` likewise. Traffic on roads flagged "along a bridge" uses kind 0.
+  Rail decks have the numbers of `MTL.deckH` in `bridges.js`; road decks their own heights, `data/3d/bridges.json` (`scripts/build_3d_bridges.mjs`). Stand on `groundHeight + deckHeight`. `inTunnel(...)` likewise. Traffic on roads flagged "along a bridge" uses kind 0.
 - Surface rail (tracks on `data/rails.json`): rail TOP is at `groundHeight + deckHeight(.., 1) + ctx.layers.rail.railTop` (0.35 m). Put train wheels there.
   Platform tops are 1.15 m above the ground.
 - Metro and monorail: rail (beam) top at `groundHeight + ELEV[line]` exactly (13, 11, 10 m as in app.js), no railTop added. Line 3 is underground: nothing drawn.
@@ -145,7 +145,7 @@ footprints. Life draws decorative BEST buses only while `ctx.vehiclesLive` is un
   from platform outlines. Stair landings and clear sites for halls are inferred. Signs use station names with Marathi and Hindi where both are available.
 - Static rail chunks use the zoom returned by `rail.worker.js` (12). Subtract that chunk's origin before converting positions to Float32.
   Deck and detail indices are grouped at zoom 14 and 15 for culling. The Sea Link and Atal Setu stay visible at long range.
-- Road bridge decks, their asphalt, markings, barriers, piers and lamp posts are the rail layer's; the roads layer skips pieces flagged 4.
+- Road bridge decks, their asphalt, markings, barriers, piers and lamp posts are the rail layer's; the roads layer skips pieces flagged 4. Pillars of metro lines, stations and footbridges that moved out of a lane, and openings in trackside walls, are in `data/3d/posts.json`; `rail.worker.js` and `street.world.worker.js` both read it.
 
 ### Sound
 - Import `makeSound` from `city3d/sound.js` and call `const sound = makeSound({ ctx })` once with the engine context.

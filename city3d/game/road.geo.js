@@ -6,8 +6,8 @@ import { TYPES } from '../layers/life.models.js';
 
 const lin = (hex) => [1, 3, 5].map((i) => Math.pow(parseInt(hex.slice(i, i + 2), 16) / 255, 2.2));
 const DARK = lin('#1a1b1e'), BLACK = lin('#101113'), TRIM = lin('#2b2c30'), LINER = lin('#8d8a82'), ALLOY = lin('#b4b8bc'), TYRE = lin('#1b1b1d'), STEEL = lin('#777b80'),
-  SEAT = lin('#34302d'), TAN = lin('#4a2f22'), RED = lin('#b01c17'), CREAM = lin('#e3d7b0'), WOOD = lin('#7a5a3a'), WOOD2 = lin('#5b412a'), WHITE = lin('#dcdad2'), FLOOR = lin('#3b3c40'), BLUE = lin('#1f4f8f'), FASCIA = lin('#55534f');
-const PAINT = 6, CHROME = 7, RUBBER = 8;
+  SEAT = lin('#34302d'), TAN = lin('#4a2f22'), RED = lin('#b01c17'), CREAM = lin('#e3d7b0'), WOOD = lin('#7a5a3a'), WOOD2 = lin('#5b412a'), WHITE = lin('#dcdad2'), FLOOR = lin('#3b3c40'), BLUE = lin('#1f4f8f'), FASCIA = lin('#55534f'), DIAL = lin('#8a9296'), NEEDLE = lin('#c8402a');
+const LIT = 5, PAINT = 6, CHROME = 7, RUBBER = 8;                // LIT glows once it is dark: dials
 const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]], sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]], mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], unit = (a) => mul(a, 1 / (Math.hypot(...a) || 1));
 const mid = (v) => [(v.p[0][0] + v.p[1][0] + v.p[2][0]) / 3, (v.p[0][1] + v.p[1][1] + v.p[2][1]) / 3, (v.p[0][2] + v.p[1][2] + v.p[2][2]) / 3];
@@ -197,8 +197,8 @@ function build(THREE, id) {
     const d = gx1 - .2;
     T.box(d, sill - .13, 0, .42, .17, W * .84, FASCIA, RUBBER); T.box(gx1 - .05, sill - .05, 0, .2, .05, W * .8, BLACK, RUBBER, -.05); T.box(d - .2, sill - .2, 0, .06, .07, W * .82, CREAM);
     T.box(d - .2, sill - .025, .36, .1, .045, .34, BLACK, RUBBER, -.2);
-    for (const z of [.29, .43]) { T.disc([d - .253, sill - .075, z], [0, 0, 1], [0, 1, 0], .05, BLACK); T.ring([d - .256, sill - .075, z], [0, 0, 1], [0, 1, 0], .05, .004, ALLOY, CHROME, 18); T.box(d - .262, sill - .06, z, .004, .045, .004, RED); }
-    T.box(d - .23, sill - .09, 0, .025, .11, .2, BLACK, 7); T.box(d - .246, sill - .09, 0, .004, .07, .15, lin('#2a4a63'));
+    for (const z of [.29, .43]) { T.disc([d - .253, sill - .075, z], [0, 0, 1], [0, 1, 0], .05, BLACK); T.ring([d - .256, sill - .075, z], [0, 0, 1], [0, 1, 0], .05, .004, DIAL, LIT, 18); T.box(d - .262, sill - .06, z, .004, .045, .004, NEEDLE, LIT); }
+    T.box(d - .23, sill - .09, 0, .025, .11, .2, BLACK, 7); T.box(d - .246, sill - .09, 0, .004, .07, .15, lin('#2a4a63'), LIT);
     for (const z of [-.6, -.15, .15, .6]) T.box(d - .225, sill - .07, z, .01, .03, .09, STEEL, CHROME);
     T.rod([[dx + .28, .34, 0], [dx + .34, sill - .34, 0]], .014, STEEL, CHROME); T.box(dx + .34, sill - .32, 0, .06, .06, .06, BLACK, RUBBER);
     T.rod([[d - .02, roof - .1, 0], [d - .12, roof - .15, 0]], .01, BLACK); T.box(d - .14, roof - .15, .02, .025, .05, .15, BLACK, RUBBER); T.box(d - .154, roof - .15, .02, .004, .038, .135, ALLOY, CHROME);
@@ -218,7 +218,7 @@ function build(THREE, id) {
     T.box((G.x0 + x1) / 2, (floor + sill) / 2, -w * .95, x1 - G.x0 - .1, sill - floor - .08, .02, TRIM, RUBBER); T.box((G.x0 + x1) / 2, (floor + sill) / 2, w * .95, x1 - G.x0 - .1, sill - floor - .08, .02, TRIM, RUBBER);
     for (const s of [z, -z]) { T.box(dx - .06, seatY - .12, s, .46, .14, .52, TAN); T.box(dx - .32, seatY + .2, s, .13, .56, .52, TAN, 0, .12); }
     T.box(x1 - G.rake - .12, sill - .14, 0, .3, .2, w * 1.86, DARK, RUBBER); T.box(x1 - G.rake - .28, sill - .03, z, .1, .06, .36, BLACK, RUBBER, -.3);
-    for (const s of [z - .08, z + .08]) { T.disc([x1 - G.rake - .335, sill - .07, s], [0, 0, 1], [0, 1, 0], .055, BLACK); T.ring([x1 - G.rake - .338, sill - .07, s], [0, 0, 1], [0, 1, 0], .055, .005, ALLOY, CHROME, 16); T.box(x1 - G.rake - .345, sill - .05, s, .004, .05, .005, RED); }
+    for (const s of [z - .08, z + .08]) { T.disc([x1 - G.rake - .335, sill - .07, s], [0, 0, 1], [0, 1, 0], .055, BLACK); T.ring([x1 - G.rake - .338, sill - .07, s], [0, 0, 1], [0, 1, 0], .055, .005, DIAL, LIT, 16); T.box(x1 - G.rake - .345, sill - .05, s, .004, .05, .005, NEEDLE, LIT); }
     T.rod([[dx + .3, floor, 0], [dx + .38, seatY + .08, 0]], .018, STEEL, CHROME); T.box(dx + .38, seatY + .1, 0, .07, .07, .07, BLACK, RUBBER);
     lining((c) => c[1] > sill - .06 && c[0] > G.x0 - .1, (G.x0 + x1) / 2);
     out.helm = { c: [G.wheel[0], G.wheel[1], z], tilt: .95, r: G.wheel[2] };
@@ -254,7 +254,7 @@ function build(THREE, id) {
     // the driver: front right, on a sprung seat, big flat wheel, dash across
     T.box(4.4, 1.355, .75, .46, .12, .5, BLACK, RUBBER); T.box(4.14, 1.75, .75, .12, .68, .5, BLACK, RUBBER, .1); T.rod([[4.4, .95, .75], [4.4, 1.34, .75]], .06, STEEL, CHROME);
     T.box(5.04, 1.2, 0, .24, .24, 2.3, DARK, RUBBER); T.box(4.96, 1.33, .75, .14, .05, .6, BLACK, RUBBER, -.35);
-    for (const z of [.62, .75, .88]) { T.disc([4.884, 1.31, z], [0, 0, 1], [0, 1, 0], .048, BLACK); T.ring([4.882, 1.31, z], [0, 0, 1], [0, 1, 0], .048, .004, ALLOY, CHROME, 16); T.box(4.875, 1.33, z, .004, .044, .005, RED); }
+    for (const z of [.62, .75, .88]) { T.disc([4.884, 1.31, z], [0, 0, 1], [0, 1, 0], .048, BLACK); T.ring([4.882, 1.31, z], [0, 0, 1], [0, 1, 0], .048, .004, DIAL, LIT, 16); T.box(4.875, 1.33, z, .004, .044, .005, NEEDLE, LIT); }
     T.box(3.92, 1.45, .75, .04, 1.0, .86, TRIM, RUBBER);
     out.helm = { c: [4.84, 1.68, .75], tilt: 1.1, r: .25 };
     out.seat = [4.42, 1.5, .75, 'car']; out.eye = [4.55, 2.2, .75]; out.feet = [[4.95, 1.02, .65], [4.95, 1.02, .85]];

@@ -5,11 +5,11 @@ import { deckIndex } from './rail.deck.js';
 
 // bridge decks, the same heights the rail layer builds them at; read once per worker
 let decks;
-const loadDecks = (root) => (decks ||= Promise.all(['bridges', 'tunnels'].map((n) => fetch(`${root}data/${n}.json`).then((r) => r.json()))).then(([b, t]) => deckIndex(b, t)).catch(() => null));
+const loadDecks = (root) => (decks ||= Promise.all(['3d/bridges', 'tunnels'].map((n) => fetch(`${root}data/${n}.json`).then((r) => r.json()))).then(([b, t]) => deckIndex(b, t)).catch(() => null));
 
 // by road class 0..9: vehicles per km of lane at rush hour, metres a second
 export const CELL = 1.5;                                        // of the carriageway mask
-const GRADE = .08;                                              // the steepest a deck lane climbs
+const GRADE = .125;                                             // the steepest a deck lane climbs
 const DENSITY = [38, 40, 36, 30, 24, 8, 8, 5, 3, 4], SPEED = [17, 13, 10, 9, 8, 5, 5.5, 3.5, 3.5, 5];
 const hash = (a, b) => { let h = Math.imul(a, 374761393) ^ Math.imul(b, 668265263); h = Math.imul(h ^ h >>> 13, 1274126177); return (h ^ h >>> 16) >>> 0; };
 const rnd = (a, b) => hash(a, b) / 4294967296;
@@ -208,6 +208,8 @@ export async function tile(root, tx, ty, grid, ox, oz, spots) {
     }
   }
   const still = []; for (let i = 0; i < folk.length; i += 6) if (!onRoad(folk[i], folk[i + 2])) still.push(...folk.slice(i, i + 6));
-  const value = { road, pts: new Float32Array(pts), lanes: new Float64Array(lanes.flat()), walks: new Float64Array(ways.flat()), parked: new Float32Array(parked), stalls: new Float32Array(stalls), folk: new Float32Array(still) };
+  // a stall stands on the kerb with its back to the footpath: where its back is on a carriageway too it is out in some road
+  const kerbed = []; for (let i = 0; i < stalls.length; i += 6) if (!onRoad(stalls[i] - stalls[i + 3] * 1.8, stalls[i + 2] - stalls[i + 4] * 1.8)) kerbed.push(...stalls.slice(i, i + 6));
+  const value = { road, pts: new Float32Array(pts), lanes: new Float64Array(lanes.flat()), walks: new Float64Array(ways.flat()), parked: new Float32Array(parked), stalls: new Float32Array(kerbed), folk: new Float32Array(still) };
   return { value, transfer: Object.values(value).map((a) => a.buffer) };
 }

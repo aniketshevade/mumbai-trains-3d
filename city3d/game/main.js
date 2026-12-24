@@ -4,6 +4,7 @@
 import { makeWorld } from '../street.world.js';
 import { FLEET, FROM_TRAFFIC, byId } from './fleet.js';
 import { makeInput } from './input.js';
+import { follow } from './path.js';
 
 const RAD = Math.PI / 180, clamp = (v, a, b) => Math.max(a, Math.min(b, v)), turn = (a) => ((a % 360) + 540) % 360 - 180, KEY = 'mtl-game', LEFT = 4;
 const ver = new URL(import.meta.url).search;
@@ -77,9 +78,8 @@ export async function makeGame({ ctx, map, MTL, pad, root }) {
   G.guide = (x, z, label = '') => { G.goal = x === null || x === undefined ? null : { x, z, label }; G.path = null; asked = 0; G.emit('goal', G.goal); };
   function guide() {
     const g = G.goal, me = G.me, now = performance.now(); if (!g) return;
-    let off = 1e9, at = 0; if (G.path) G.path.forEach((p, i) => { const d = Math.hypot(p[0] - me.x, p[1] - me.z); if (d < off) { off = d; at = i; } });
-    if (G.path && at > 0) G.path.splice(0, at);                    // what lies behind is dropped
-    if (world.route && now - asked > (G.path ? 5000 : 2000) && (!G.path || off > 90) && !(G.ride && G.ride.kind !== 'road')) {
+    const off = G.path ? follow(G.path, me.x, me.z) : 1e9;
+    if (world.route && now - asked > (G.path ? 5000 : 2000) && (!G.path || off > 50) && !(G.ride && G.ride.kind !== 'road')) {
       asked = now; Promise.resolve(world.route(me.x, me.z, g.x, g.z)).then((p) => { if (G.goal === g) G.path = p ? [...p, [g.x, g.z]] : null; }, (e) => console.error('game route:', e));
     }
     if (g.label === 'pin' && Math.hypot(g.x - me.x, g.z - me.z) < 30) { G.toast('You have arrived', { kind: 'good' }); G.guide(null); }

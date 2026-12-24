@@ -39,17 +39,17 @@ console.log(`points ${points}, under roofs ${roofs}, open below ${bad}, solid ab
 
 /* 2. forty flyovers and bridges, end to end along the middle, at 60 km/h and 60 frames a second */
 // the drawn centre line, as layers/rail.worker.js has it: every 8 m, a road's smoothed once, then walked in small steps
-const drawn = (line, peak, cross, joined) => {
-  const P = resample(line, peak, cross, SLAB[0], 8, joined).pts.map((p) => ({ at: p.at, h: p.h }));
+const drawn = (line, peak, cross, joined, heights) => {
+  const P = resample(line, peak, cross, SLAB[0], 8, joined, heights).pts.map((p) => ({ at: p.at, h: p.h }));
   const S = P.map((p, i) => (!i || i === P.length - 1 ? p : { h: p.h, at: p.at.map((x, j) => x + (P[i - 1].at[j] + P[i + 1].at[j] - 2 * x) * .25) })).map((p) => ({ at: geo.toLocal(...p.at), h: p.h }));
   const out = [];
   for (let i = 1; i < S.length; i++) { const a = S[i - 1], b = S[i], n = Math.ceil(Math.hypot(b.at[0] - a.at[0], b.at[1] - a.at[1]) / .278) || 1; for (let k = 0; k < n; k++) out.push({ at: [a.at[0] + (b.at[0] - a.at[0]) * k / n, a.at[1] + (b.at[1] - a.at[1]) * k / n], h: a.h + (b.h - a.h) * k / n }); }
   return out;
 };
-const bridges = (await json('data/bridges.json')).map((b) => {
-  const [kind, , peak, enc, cross, , joined] = b, line = geo.decode(enc, 1e5);
+const bridges = (await json('data/3d/bridges.json')).map((b) => {
+  const [kind, , peak, enc, cross, , joined, heights] = b, line = geo.decode(enc, 1e5);
   if (kind || peak < 3 || joined || line[0][0] < 72.72 || line[0][0] > 73.25 || line[0][1] < 18.9 || line[0][1] > 19.3) return null;
-  const pts = drawn(line, peak, cross || [], 0), L = pts.length * .278;
+  const pts = drawn(line, peak, cross || [], 0, heights), L = pts.length * .278;
   return L > 150 ? { pts, L, sea: onSeaLink(line) } : null;
 }).filter(Boolean);
 const some = [...bridges.filter((b) => b.sea).slice(0, 2), ...bridges.sort((a, b) => b.L - a.L).slice(0, 4)];
@@ -57,13 +57,14 @@ while (some.length < 40) { const b = bridges[rnd() * bridges.length | 0]; if (!s
 let worst = 0, steps = 0, fell = 0, blocked = 0, tried = 0, held = 0, off = 0, walked = 0;
 const where = [];
 for (const b of some) {
-  let y = null, was = null;
+  let y = null, was = null, slope = 0;
   for (let i = 0; i < b.pts.length; i++) {
     const [x, z] = b.pts[i].at;
     if (i % 100 === 0) await load(x, z, 60);
     const want = G(x, z) + b.pts[i].h, f = world.floor(x, z, y ?? want);
     walked += .278;
-    if (was !== null) { const d = Math.abs(f - was); worst = Math.max(worst, d); if (d > .05) { steps++; if (where.length < 8) where.push(`step ${d.toFixed(2)} at ${x | 0} ${z | 0} h ${b.pts[i].h.toFixed(1)}`); } }
+    if (was !== null) { const d = Math.abs(f - was - slope); if (Math.abs(f - was) < .08) slope = f - was; worst = Math.max(worst, d); if (d > .05) {   // a step is what the slope before does not explain; a ramp over falling ground may slope 1 in 4
+         steps++; if (where.length < 8) where.push(`step ${d.toFixed(2)} at ${x | 0} ${z | 0} h ${b.pts[i].h.toFixed(1)}`); } }
     if (f < want - 2) { fell++; if (where.length < 16) where.push(`fell ${(want - f).toFixed(1)} at ${x | 0} ${z | 0}`); }
     y = was = f;
     if (i % 25 || b.pts[i].h < 1.5 || i < 20 || i > b.pts.length - 20) continue;

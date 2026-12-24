@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Road centre lines for the three.js city (city3d/layers/roads.js); format in city3d/CONTRACT.md, "Roads".
-Reads raw/city/roads.parquet, raw/city/building.parquet, data/bridges.json, data/tunnels.json.
-    raw/city/venv/bin/python scripts/build_3d_roads.py"""
-import collections, gzip, json, math, os
+Reads raw/city/roads.parquet, raw/city/building.parquet, data/3d/bridges.json (scripts/build_3d_bridges.mjs), data/tunnels.json.
+    raw/city/venv/bin/python scripts/build_3d_roads.py [bridges.json, folder to write]"""
+import collections, gzip, json, math, os, sys
 import numpy as np
 import pyarrow.parquet as pq
 import shapely
@@ -10,7 +10,7 @@ import shapely
 import airfield
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..')
-OUT = f'{ROOT}/data/3d/roads'
+BRIDGES, OUT = sys.argv[1:3] if len(sys.argv) > 2 else (f'{ROOT}/data/3d/bridges.json', f'{ROOT}/data/3d/roads')
 LON0, LAT0, Z = 72.87, 19.08, 14
 WORLD = 40075016.686 * math.cos(math.radians(LAT0)); TILE = WORLD / 2 ** Z; UNIT = TILE / 8192
 mx = lambda lon: (lon + 180) / 360
@@ -102,36 +102,49 @@ def split_at_junctions(segs):
 
 
 def along_lines(edges, lines, flag):
-    """Flag (splitting where needed) the stretches that run along one of `lines` (bridges or tunnels): same place, same heading."""
+    """Flag (splitting where needed) the stretches that run along one of `lines` (bridges or tunnels): same place, same heading, and
+    no other road clearly nearer to that line, or the street beside a flyover would go up with it."""
     grid = collections.defaultdict(list); CELL = 40.0
-    for p in lines:
+    for n, p in enumerate(lines):
+        s = 0.0
         for a, b in zip(p, p[1:]):
             for i in range(int((min(a[0], b[0]) - 6) // CELL), int((max(a[0], b[0]) + 6) // CELL) + 1):
                 for j in range(int((min(a[1], b[1]) - 6) // CELL), int((max(a[1], b[1]) + 6) // CELL) + 1):
                     d = b - a; L = math.hypot(*d)
                     if L > 0.1:
-                        grid[(i, j)].append((a[0], a[1], d[0] / L, d[1] / L, L))
+                        grid[(i, j)].append((a[0], a[1], d[0] / L, d[1] / L, L, n, s))
+            s += math.hypot(*(b - a))
 
-    def hit(q, u):
-        for ax, ay, ux, uy, L in grid.get((int(q[0] // CELL), int(q[1] // CELL)), ()):
+    def near(q, u):                                         # {(line, stretch of 6 m): distance}
+        out = {}
+        for ax, ay, ux, uy, L, n, s in grid.get((int(q[0] // CELL), int(q[1] // CELL)), ()):
             px, py = q[0] - ax, q[1] - ay; t = px * ux + py * uy
             if -2 < t < L + 2 and abs(px * uy - py * ux) < 4.5 and abs(u[0] * ux + u[1] * uy) > 0.95:
-                return True
-        return False
+                k = (n, int((s + t) // 6)); out[k] = min(out.get(k, 9), abs(px * uy - py * ux))
+        return out
 
-    out, n = [], 0
-    for e in edges:
+    best, found = {}, {}
+    for e, (c, f, k0, k1, p) in enumerate(edges):
+        if c < 10:
+            lo, hi = p.min(0) // CELL, p.max(0) // CELL
+            if any((i, j) in grid for i in range(int(lo[0]), int(hi[0]) + 1) for j in range(int(lo[1]), int(hi[1]) + 1)):
+                q, u, t = resample(p, 5); found[e] = [near(q[i], u[i]) for i in range(len(q))], t
+                for m in found[e][0]:
+                    for k, d in m.items():
+                        best[k] = min(best.get(k, 9), d)
+    mine = lambda m: any(d < 1.5 + min(best.get((n, k + i), 9) for i in (-1, 0, 1)) for (n, k), d in m.items())
+
+    out, n, crossed = [], 0, 0; tips = np.array([q for p in lines for q in (p[0], p[-1])])
+    for i, e in enumerate(edges):
         c, f, k0, k1, p = e
-        if c >= 10:
+        if i not in found:
             out.append(e); continue
-        lo, hi = p.min(0), p.max(0)
-        if not any((i, j) in grid for i in range(int(lo[0] // CELL), int(hi[0] // CELL) + 1) for j in range(int(lo[1] // CELL), int(hi[1] // CELL) + 1)):
-            out.append(e); continue
-        q, u, t = resample(p, 5); m = [hit(q[i], u[i]) for i in range(len(q))]
-        if np.mean(m) > 0.75:
+        m, t = found[i]; on = [k for k, d in enumerate(m) if d]; m = [mine(d) for d in m]; L = length(p)
+        whole = np.mean(m) > 0.75
+        if whole and t[on[0]] < 6 and t[on[-1]] > L - 6:
             out.append([c, f | flag, k0, k1, p]); n += 1; continue
-        # runs of at least 20 m
-        cuts, i, L = [], 0, length(p)
+        # runs of at least 20 m; a road that is mostly bridge is one from where the deck begins to where it ends, the rest is on the ground
+        cuts, i = [(max(0, t[on[0]] - 2.5), min(L, t[on[-1]] + 2.5))] if whole else [], len(m) if whole else 0
         while i < len(m):
             j = i
             while j < len(m) and m[j] == m[i]:
@@ -143,6 +156,12 @@ def along_lines(edges, lines, flag):
             out.append(e); continue
         s = np.concatenate(([0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))))
         at = lambda v: np.array([np.interp(v, s, p[:, 0]), np.interp(v, s, p[:, 1])])
+        # a road joins a bridge or tunnel where that ends; one that only crosses it at a narrow angle stays what it is
+        turns = lambda cut: [v for v in cut if 3 < v < L - 3]
+        real = [c for c in cuts if c[1] - c[0] > 120 or not turns(c) or any(np.hypot(*(tips - at(v)).T).min() < 20 for v in turns(c))]
+        crossed += len(cuts) - len(real); cuts = real
+        if not cuts:
+            out.append(e); continue
         marks = sorted({0.0, L, *[min(L, max(0, v)) for cut in cuts for v in cut]})
         marks = [v for v in marks if v in (0.0, L) or 3 < v < L - 3]
         for i, (a, b) in enumerate(zip(marks, marks[1:])):
@@ -152,7 +171,21 @@ def along_lines(edges, lines, flag):
             if i:
                 ka = out[-1][3]
             out.append([c, f | (flag if inside else 0), ka, kb, part]); n += inside
-    print('flag', flag, n)
+    # a street right under a flyover for most of its length: the bigger road has the deck, the street stays on the ground
+    up = [i for i, e in enumerate(out) if e[1] & flag and e[0] < 8]; put = collections.defaultdict(list); under = 0
+    pos = {i: resample(out[i][4], 3) for i in up}
+    for i in up:
+        for q, u in zip(*pos[i][:2]):
+            put[(int(q[0] // 5), int(q[1] // 5))].append((out[i][0], q[0], q[1], u[0], u[1]))
+    for i in up:
+        c, on = out[i][0], 0
+        for q, u in zip(*pos[i][:2]):
+            a, b = int(q[0] // 5), int(q[1] // 5)
+            on += any(o[0] < c and math.hypot(o[1] - q[0], o[2] - q[1]) < 3 and abs((o[1] - q[0]) * u[1] - (o[2] - q[1]) * u[0]) < 2.2 and abs(o[3] * u[0] + o[4] * u[1]) > 0.97
+                      for x in (a - 1, a, a + 1) for y in (b - 1, b, b + 1) for o in put.get((x, y), ()))
+        if on * 3 > 25 and on > 0.5 * len(pos[i][0]):
+            out[i][1] &= ~flag; under += 1
+    print('flag', flag, n, 'only crossed', crossed, 'right under one', under)
     return out
 
 
@@ -396,7 +429,7 @@ def write(roads, nodes):
 def main():
     segs = load(); print('segments', len(segs))
     edges = split_at_junctions(segs); print('edges', len(edges))
-    br = [polyline(b[3]) for b in json.load(open(f'{ROOT}/data/bridges.json')) if b[0] == 0]
+    br = [polyline(b[3]) for b in json.load(open(BRIDGES)) if b[0] == 0]
     tn = [polyline(b[1]) for b in json.load(open(f'{ROOT}/data/tunnels.json')) if b[0] == 0]
     print('road bridges', len(br), 'road tunnels', len(tn))
     edges = along_lines(edges, br, BRIDGE)

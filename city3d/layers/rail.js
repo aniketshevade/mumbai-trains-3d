@@ -218,7 +218,7 @@ export default {
   async init(ctx) {
     base = new URL(ctx.asset('./'), location.href).href;
     const json = (p) => fetch(ctx.asset(p)).then((r) => r.json());
-    const [bridges, tunnels] = await Promise.all([json('data/bridges.json'), json('data/tunnels.json')]);
+    const [bridges, tunnels] = await Promise.all([json('data/3d/bridges.json'), json('data/tunnels.json')]);
     deck = deckIndex(bridges, tunnels);
     const t = (n) => ctx.tex(n);
     const uniforms = { tGravel: { value: t('gravel_floor').c }, tGravelN: { value: t('gravel_floor').n }, tConc: { value: t('concrete_wall_008').c },

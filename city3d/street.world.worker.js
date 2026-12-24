@@ -2,8 +2,9 @@
    centre lines, things one stands on (bridge decks, footbridges, platforms, jetties) and small solid things. Each set comes
    with its own grid so the main thread only looks up. Deck shapes repeat rail.worker.js bridge(), lamps roads.worker.js. */
 import * as geo from './geo.js';
-import { roadsOf } from './layers/roads.data.js';
-import { deckIndex, resample, onSeaLink, KX, KY, SLAB, SEALINK } from './layers/rail.deck.js';
+import { roadsOf, carriageways } from './layers/roads.data.js';
+import { hedges } from './layers/roads.worker.js';
+import { deckIndex, resample, onSeaLink, KX, KY, SLAB, SEALINK, WALLED } from './layers/rail.deck.js';
 
 const T = geo.TILE, CELL = 16;
 /* deck stride and flags (read in street.world.js) */
@@ -37,9 +38,9 @@ function statics(root) {
   return S || (S = (async () => {
     const asset = (p) => new URL(p, root).href, json = (p) => fetch(asset(p)).then((r) => r.json());
     const maybe = (p) => p.catch((e) => { console.warn('street world:', e.message); return null; });
-    const [, rail, bridges, tunnels, harbour, city, onroad] = await Promise.all([geo.loadHeight(asset),
+    const [, rail, bridges, tunnels, harbour, city, onroad, posts] = await Promise.all([geo.loadHeight(asset),
       maybe(geo.gunzip(asset('data/3d/rail/rail.json.gz')).then((b) => JSON.parse(new TextDecoder().decode(b)))),
-      json('data/bridges.json'), json('data/tunnels.json'), maybe(json('data/3d/harbour/harbour.json')), json('data/city/index.json'), maybe(json('data/3d/onroad.json'))]);
+      json('data/3d/bridges.json'), json('data/tunnels.json'), maybe(json('data/3d/harbour/harbour.json')), json('data/city/index.json'), maybe(json('data/3d/onroad.json')), maybe(json('data/3d/posts.json'))]);
     const by = new Map(), at = (x, z) => { const k = tileKey(x, z); let t = by.get(k); if (!t) by.set(k, t = { d: [], o: [] }); return t; };
     let id = 0;
     const deck = (ax, az, bx, bz, ya, yb, hw, n, flags, ga, gb, na, nb) => { if (Math.hypot(bx - ax, bz - az) > .05) at((ax + bx) / 2, (az + bz) / 2).d.push(ax, az, bx, bz, ya, yb, hw, n, flags, ga, gb, na[0], na[1], nb[0], nb[1]); };
@@ -63,10 +64,10 @@ function statics(root) {
 
     /* bridges: road decks to stand on, piers of road and rail ones */
     const piers = [], decks = new Map();                      // decks by 64 m cell, to drop piers that would stand on a lower deck
-    for (const [kind, w, peak, enc, cross, , joined] of bridges) {
+    for (const [kind, w, peak, enc, cross, , joined, heights, posts] of bridges) {
       const line = geo.decode(enc, 1e5);
       if (peak <= .3 || line[0][0] < 72.72 || line[0][0] > 73.25 || line[0][1] < 18.8 || line[0][1] > 19.5) continue;
-      const all = resample(line, peak, cross || [], SLAB[kind], 8, joined), sea = !kind && onSeaLink(line);
+      const all = resample(line, peak, cross || [], SLAB[kind], 8, joined, heights), sea = !kind && onSeaLink(line);
       const P = all.pts.map((p, i, a) => (kind || !i || i === a.length - 1 ? p : { ...p, at: p.at.map((x, j) => x + (a[i - 1].at[j] + a[i + 1].at[j] - 2 * x) * .25) })), fine = [P[0]];
       for (let i = 1; i < P.length - 1; i++) {
         const a = fine[fine.length - 1], p = P[i], q = P[i + 1];
@@ -85,13 +86,13 @@ function statics(root) {
         if (!kind && (a.h >= .02 || b.h >= .02)) {
           // the asphalt is 3 cm over the deck line; at the very foot it meets the road's own 11 cm
           const top = (p) => p.g + Math.max(p.h + .03, .11);
-          deck(a.x, a.z, b.x, b.z, top(a), top(b), hw, id, (i ? 0 : FIRST) | (i === F.length - 2 ? LAST : 0) | (Math.max(a.h, b.h) < 3.6 ? LOW : 0) | SEA, a.g, b.g, [a.nx, a.nz], [b.nx, b.nz]);
+          deck(a.x, a.z, b.x, b.z, top(a), top(b), hw, id, (i ? 0 : FIRST) | (i === F.length - 2 ? LAST : 0) | (Math.max(a.h, b.h) < WALLED ? LOW : 0) | SEA, a.g, b.g, [a.nx, a.nz], [b.nx, b.nz]);
           const key = `${Math.floor(a.x / 64)}_${Math.floor(a.z / 64)}`; (decks.get(key) || decks.set(key, []).get(key)).push([a.x, a.z, b.x, b.z, a.g + a.h, hw]);
         }
         const every = sea ? 50 : 32;
         if (a.h > 3 && Math.floor(a.s / every) !== Math.floor(b.s / every) || atal && a.h > 2 && Math.floor(a.s / 32) !== Math.floor(b.s / 32)) {
           const soff = a.g + a.h - SLAB[kind] - .4, capH = Math.min(1.4, (soff - a.g) * .3), r = sea ? 1.7 : atal ? 1.5 : Math.min(.95, hw * .28);
-          const cols = hw > 6 && !atal ? [hw * .45, -hw * .45] : [0];
+          const cols = posts?.[Math.floor(b.s / every)] || (hw > 6 && !atal ? [hw * .45, -hw * .45] : [0]);
           if (soff - capH > a.g && !cols.some((o) => onTrack(a.x + a.nx * o, a.z + a.nz * o, r + 2.2))) for (const o of cols) piers.push([a.x + a.nx * o, a.z + a.nz * o, r, a.g - .5, soff - capH]);
         }
       }
@@ -119,7 +120,7 @@ function statics(root) {
         }
       }
       /* footbridges and skywalks at 8.1 m, with their stairs */
-      for (const f of rail.fobs) {
+      for (const [k, f] of rail.fobs.entries()) {
         const F = pts(f.p).map(([x, z]) => ({ x, z, g: G(x, z) })), W = f.w; if (F.length < 2) continue;
         mitres(F); const main = ++id;
         const length = f.steps ? F.reduce((l, a, i) => (i ? l + Math.hypot(a.x - F[i - 1].x, a.z - F[i - 1].z) : 0), 0) : 0;
@@ -137,19 +138,20 @@ function statics(root) {
           }
           s += L;
         }
-        if (!f.steps) for (const [x, z] of pts(f.piers)) { const g = G(x, z); solid(x, z, 1, 0, 0, .39, g - .3, g + 7.6, 0); }
+        if (!f.steps) for (const [i, [x, z]] of pts(f.piers).entries()) { if (posts?.fobs[k]?.includes(i)) continue; const g = G(x, z); solid(x, z, 1, 0, 0, .39, g - .3, g + 7.6, 0); }
       }
       /* walls beside the lines, metro piers and station columns */
-      for (const w of rail.walls) { const p = pts(w); for (let i = 1; i < p.length; i++) { const [ax, az] = p[i - 1], [bx, bz] = p[i], L = Math.hypot(bx - ax, bz - az); if (L < .1) continue; const x = (ax + bx) / 2, z = (az + bz) / 2, g = G(x, z); solid(x, z, (bx - ax) / L, (bz - az) / L, L / 2 + .05, .11, g - .2, g + 1.7, 0); } }
-      for (const m of rail.metro) {
+      for (const [n, w] of rail.walls.entries()) { const p = pts(w); for (let i = 1; i < p.length; i++) for (const [t, u] of posts?.walls[n]?.[i] || [[0, 1]]) { const [a, b] = [t, u].map((v) => [0, 1].map((j) => p[i - 1][j] + (p[i][j] - p[i - 1][j]) * v)), [ax, az] = a, [bx, bz] = b, L = Math.hypot(bx - ax, bz - az); if (L < .1) continue; const x = (ax + bx) / 2, z = (az + bz) / 2, g = G(x, z); solid(x, z, (bx - ax) / L, (bz - az) / L, L / 2 + .05, .11, g - .2, g + 1.7, 0); } }
+      const aside = (c, i) => { const a = c[Math.max(0, i - 1)], b = c[Math.min(c.length - 1, i + 1)], l = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1; return (o) => [c[i][0] - (b[1] - a[1]) / l * o, c[i][1] + (b[0] - a[0]) / l * o]; };
+      for (const [k, m] of rail.metro.entries()) {
         const c = pts(m.c), mono = m.id === 'MONO'; let s = 0;
         for (let i = 1; i < c.length; i++) {
-          const L = Math.hypot(c[i][0] - c[i - 1][0], c[i][1] - c[i - 1][1]), [x, z] = c[i - 1];
-          if (Math.floor(s / 28) !== Math.floor((s + L) / 28) && !onTrack(x, z, mono ? 3 : 3.8)) { const g = G(x, z); solid(x, z, 1, 0, 0, mono ? .55 : .95, g - .3, g + m.y - 3.2, 0); }
+          const L = Math.hypot(c[i][0] - c[i - 1][0], c[i][1] - c[i - 1][1]);
+          if (Math.floor(s / 28) !== Math.floor((s + L) / 28)) { const at = (posts?.metro[k]?.[i] || [0]).map(aside(c, i - 1)), g = G(...c[i - 1]); if (!at.some(([x, z]) => onTrack(x, z, mono ? 3 : 3.8))) for (const [x, z] of at) solid(x, z, 1, 0, 0, mono ? .55 : .95, g - .3, g + m.y - 3.2, 0); }
           s += L;
         }
       }
-      for (const m of rail.mstations) { const c = pts(m.c); for (let i = 1; i < c.length; i += 2) { const g = G(...c[i]); solid(c[i][0], c[i][1], 1, 0, 0, 1, g, g + m.y - 6.2, 0); } }
+      for (const [k, m] of rail.mstations.entries()) { const c = pts(m.c); for (let i = 1; i < c.length; i += 2) { const g = G(...c[i]); for (const [x, z] of (posts?.stations[k]?.[i] || [0]).map(aside(c, i))) solid(x, z, 1, 0, 0, 1, g, g + m.y - 6.2, 0); } }
     }
     /* quays and jetties: harbour.js scales a unit box by (length, 1, depth) */
     for (const [kind, hw, top] of [['jetty', 3, .96], ['plain', 1.75, .56], ['wall', 1.75, .56], ['rail', 1.75, .56]]) for (const [x, z, a, len, deep] of harbour?.items[kind] || []) {
@@ -198,7 +200,8 @@ const h1 = (n) => { const s = Math.sin(n * 12.9898 + 4.1) * 43758.5453; return s
 const hashAt = (x, z) => h1(Math.round(x * 3.1) * .137 + Math.round(z * 2.7) * .731);
 async function streets(s, tx, ty, solids) {
   const { pieces } = await roadsOf(s.root, tx, ty), [ox, oz] = geo.cellOrigin(14, tx, ty), out = [];
-  const post = (x, z, r, h) => { const g = G(x, z); solids.push(x, z, 1, 0, 0, r, g - .3, g + h, 1); };
+  const around = await Promise.all([-1, 0, 1].flatMap((i) => [-1, 0, 1].map((j) => roadsOf(s.root, tx + i, ty + j).then((t) => ({ t, dx: i * geo.TILE, dz: j * geo.TILE }))))), on = carriageways(around);
+  const post = (x, z, r, h, p) => { if (on(x - ox, z - oz, r, p)) return; const g = G(x, z); solids.push(x, z, 1, 0, 0, r, g - .3, g + h, 1); };
   for (const p of pieces) {
     if (p.flags & 8) continue;
     const q = p.pts;
@@ -216,16 +219,17 @@ async function streets(s, tx, ty, solids) {
       const tall = c <= 4, gap = tall ? 32 : 36, onMedian = div && p.sep, o = onMedian ? p.sep / 2 : p.hw + (p.pave ? .5 : .25);
       for (let k = Math.ceil((s0 - gap / 2) / gap), v = k * gap + gap / 2; v < s1; v = ++k * gap + gap / 2) {
         let d = div ? med : (k & 1 ? 1 : -1); if (!div && c >= 5) d = hash < .4 ? 1 : -1;
-        at(v, (x, z, ux, uz) => { if (!(onMedian && (Math.abs(ux) > .5 ? ux : uz) < 0)) post(x - uz * o * d, z + ux * o * d, .14, tall ? 9 : 6.2); });
+        at(v, (x, z, ux, uz) => { if (!(onMedian && (Math.abs(ux) > .5 ? ux : uz) < 0)) post(x - uz * o * d, z + ux * o * d, .14, tall ? 9 : 6.2, p); });
       }
     }
     if (c <= 3) for (const e of [0, 1]) {
       const end = line[e ? line.length - 1 : 0];
       if (p.end[e] !== 2 || (e === 0 && p.flags & 1) || hashAt(end[0], end[1]) > .75) continue;
       const v = e ? s1 - 1e-3 : s0;
-      at(v, (x, z, ux, uz) => { const k = e ? 1 : -1, dx = ux * k, dz = uz * k; post(x - dx * .6 + dz * (p.hw + .4), z - dz * .6 - dx * (p.hw + .4), .12, 3.9); });
+      at(v, (x, z, ux, uz) => { const k = e ? 1 : -1, dx = ux * k, dz = uz * k; post(x - dx * .6 + dz * (p.hw + .4), z - dz * .6 - dx * (p.hw + .4), .12, 3.9, p); });
     }
   }
+  for (const p of pieces) for (const [x, z, ux, uz, hl, hw, top] of hedges(p, tx, ty, on)) { const g = G(x, z); solids.push(x, z, ux, uz, hl, hw, g - .3, g + top, 2); }
   const A = new Float32Array(out);
   return { segs: A, grid: grid(A.length / 9, segBox(A, 9, (i) => A[i * 9 + 4] + Math.max(A[i * 9 + 5], Math.abs(A[i * 9 + 8])))) };
 }

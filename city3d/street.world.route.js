@@ -3,7 +3,7 @@
 import * as geo from './geo.js';
 import { roadsOf } from './layers/roads.data.js';
 
-const X0 = 11400, Y0 = 7200, U = geo.TILE / 8192, SPAN = 4194304, WRONG = 1;
+const X0 = 11400, Y0 = 7200, U = geo.TILE / 8192, SPAN = 4194304, WRONG = 6;
 const local = (x, z) => [(x / 8192 + X0) / 16384 * geo.WORLD - geo.MX0 * geo.WORLD, (z / 8192 + Y0) / 16384 * geo.WORLD - geo.MY0 * geo.WORLD];
 const units = (x, z) => [((x / geo.WORLD + geo.MX0) * 16384 - X0) * 8192, ((z / geo.WORLD + geo.MY0) * 16384 - Y0) * 8192];
 
@@ -126,6 +126,8 @@ export async function route(root, x0, z0, x1, z1) {
   const run = async (withMain) => {
     const g = graph(withMain ? [...lists, await loadMain(root)] : lists), near = g.edges.slice(0, lists.reduce((n, l) => n + l.length, 0)), from = snaps(near, ...a), to = snaps(near, ...b);
     if (!from.length || !to.length) return null;
+    // who stands on a carriageway starts on it: the one beside it is behind a hedge or a railing
+    if (from[0].d < 6 / U) for (const c of from) if (c.d > from[0].d + 4 / U) c.d += 125 / U;   // search() counts 8 m for one
     const legal = search(g, from, to, b, Infinity), p = legal && trace(legal);
     if (p && lengthOf(p) < straight * 1.7 + 400 / U) return p;
     // one-ways are only inferred: where obeying them means a long way round, or none, ignore them

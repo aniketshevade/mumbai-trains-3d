@@ -1,7 +1,7 @@
 /* Road meshes for one cell, built off the main thread. near(): joined ribbons, junctions, footpaths, medians, lamp places.
    far(): flat ribbons that the shader widens with distance. All positions are relative to the cell's north-west corner. */
 import { TILE, WORLD, MX0, MY0, gridAt } from '../geo.js';
-import { roadsOf } from './roads.data.js';
+import { roadsOf, carriageways } from './roads.data.js';
 
 const h1 = (n) => { const s = Math.sin(n * 12.9898 + 4.1) * 43758.5453; return s - Math.floor(s); };
 const hashAt = (x, z) => h1(Math.round(x * 3.1) * 0.137 + Math.round(z * 2.7) * 0.731);
@@ -171,9 +171,38 @@ function lineOf(p, dx, dz) {
   return out;
 }
 
+/* The lengths of a line along which a hedge stands: not where that would be on another carriageway. off: from the centre, w: half width */
+function planting(part, off, w, p, on) {
+  const out = []; let a = null;
+  every(part, 1.5, 0.75, (x, z, ux, uz, s) => { const free = !on(x - uz * off, z + ux * off, w + 0.5, p, 90); if (free && a === null) a = Math.max(part[0][2], s - 0.75); if (!free && a !== null) { out.push([a, s - 0.75]); a = null; } });
+  if (a !== null) out.push([a, part[part.length - 1][2]]);
+  return out.map(([a, b]) => cut(part, a, b)).filter(Boolean);
+}
+
+/* The clipped hedges of one piece as near() below draws them, for the street game to bump into: [x, z, ux, uz, half length,
+   half width, top] in metres of the region. p: a piece of z14 tile (tx, ty); on: carriageways() in metres of that tile. Keep in step with the median in near(). */
+export function hedges(p, tx, ty, on) {
+  const out = [], w = Math.max(0.3, Math.min(4, (p.sep - 2 * p.hw) / 2));
+  if (!(p.flags & 32) || !p.sep || p.flags & 12 || p.pts.length < 4 || w <= 0.9) return out;
+  const S = TILE / 2, med = p.flags & 64 ? 1 : -1, q = p.pts, X = q.filter((_, i) => !(i & 1)), Z = q.filter((_, i) => i & 1);
+  for (let j = Math.floor(Math.min(...Z) / S); j <= Math.floor(Math.max(...Z) / S); j++) for (let i = Math.floor(Math.min(...X) / S); i <= Math.floor(Math.max(...X) / S); i++) {
+    const ox = ((tx * 2 + i) / 32768 - MX0) * WORLD, oz = ((ty * 2 + j) / 32768 - MY0) * WORLD, raw = lineOf(p, -i * S, -j * S);
+    const s0 = raw[0][2] + p.trim[0], s1 = raw[raw.length - 1][2] - p.trim[1], line = s1 - s0 < 0.3 ? null : cut(raw, s0, s1); if (!line) continue;
+    for (const whole of clip(round(line), S)) {
+      if (hashAt(Math.floor((whole[0][0] + ox) / 400), Math.floor((whole[0][1] + oz) / 400)) >= 0.6) continue;
+      const off = (p.hw + (w + 0.3) / 2) * med;
+      for (const part of planting(whole, off, (w - 0.3) / 2, p, (x, z, ...a) => on(x + i * S, z + j * S, ...a))) for (let k = 0; k + 1 < part.length; k++) {
+        const [ax, az] = part[k], [bx, bz] = part[k + 1], l = Math.hypot(bx - ax, bz - az); if (l < 0.05) continue; const ux = (bx - ax) / l, uz = (bz - az) / l;
+        out.push([ox + (ax + bx) / 2 - uz * off, oz + (az + bz) / 2 + ux * off, ux, uz, l / 2, (w - 0.3) / 2, LIFT(p.cls) + 0.74]);
+      }
+    }
+  }
+  return out;
+}
+
 /* ---------- near ---------- */
 export async function near(root, cell, grid, lod) {
-  const S = cell.size, ground = groundOf(cell, grid, 16), M = new Mesh(ground), tiles = await gather(root, cell, 430);
+  const S = cell.size, ground = groundOf(cell, grid, 16), M = new Mesh(ground), tiles = await gather(root, cell, 430), on = carriageways(tiles);
   const lamps = [], signals = [], gantries = [];
   const inCell = (x, z) => x >= 0 && z >= 0 && x < S && z < S;
   const lift = lod ? 0.14 : 0;                                // the further level sits a little higher, against depth noise
@@ -206,8 +235,10 @@ export async function near(root, cell, grid, lod) {
         m[10] = planted ? 6 : 8; strip(M, part, side, lo, top, hi, top, m);
         if (planted) {                                        // a clipped hedge
           const e0 = lo + (medSide > 0 ? 0.3 : 0), e1 = hi - (medSide > 0 ? 0 : 0.3); m[10] = 6;
-          strip(M, part, side, e0, top + 0.5, e1, top + 0.5, m);
-          if (medSide > 0) strip(M, part, side, e0, top, e0, top + 0.5, m, -1); else strip(M, part, side, e1, top + 0.5, e1, top, m, 1);
+          for (const run of planting(part, (e0 + e1) / 2, (w - 0.3) / 2, p, on)) {
+            const side = sides(run); strip(M, run, side, e0, top + 0.5, e1, top + 0.5, m);
+            if (medSide > 0) strip(M, run, side, e0, top, e0, top + 0.5, m, -1); else strip(M, run, side, e1, top + 0.5, e1, top, m, 1);
+          }
         }
         else if (w > 0.45) {                                  // a steel railing along the middle
           const r = (hw + w - 0.06) * medSide; m[10] = 9;
@@ -236,7 +267,7 @@ export async function near(root, cell, grid, lod) {
           let d = div ? medSide : (k & 1 ? 1 : -1); if (!div && c >= 5) d = hash < 0.4 ? 1 : -1;
           const onMedian = div && p.sep && !(p.flags & 2), o = onMedian ? p.sep / 2 : hw + (p.pave ? 0.5 : 0.25);
           if (onMedian && (Math.abs(ux) > 0.5 ? ux : uz) < 0) return;   // the twin places the double-armed lamp
-          const lx = x - uz * o * d, lz = z + ux * o * d; if (!inCell(lx, lz)) return;
+          const lx = x - uz * o * d, lz = z + ux * o * d; if (!inCell(lx, lz) || on(lx, lz, 0.14, p)) return;
           // yaw turns the model's +x (the arm) towards the road
           lamps.push(lx, ground.at(lx, lz), lz, Math.atan2(ux * d, uz * d), onMedian ? 1 : tall ? 0 : 2, warm);
         });
@@ -247,7 +278,7 @@ export async function near(root, cell, grid, lod) {
       if (p.end[e] !== 2 || (e === 0 && p.flags & 1) || hashAt(raw[e ? raw.length - 1 : 0][0] + cell.ox, raw[e ? raw.length - 1 : 0][1] + cell.oz) > 0.75) continue;
       const L = cut(raw, s0, s1), a = e ? L[L.length - 1] : L[0], b = e ? L[L.length - 2] : L[1], l = Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, ux = (a[0] - b[0]) / l, uz = (a[1] - b[1]) / l;
       const x = a[0] - ux * 0.6 + uz * (hw + 0.4), z = a[1] - uz * 0.6 - ux * (hw + 0.4);
-      if (inCell(x, z)) signals.push(x, ground.at(x, z), z, Math.atan2(uz, -ux), h1(x * 0.31 + z * 0.17));
+      if (inCell(x, z) && !on(x, z, 0.12, p)) signals.push(x, ground.at(x, z), z, Math.atan2(uz, -ux), h1(x * 0.31 + z * 0.17));
     }
   }
   for (const { t, dx, dz } of tiles) for (const n of t.nodes) {

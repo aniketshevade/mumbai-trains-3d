@@ -44,7 +44,7 @@ export async function make(G, id, spot) {
   const S = makeDrive(id, { x0: P.x0, x1: P.x1, W: P.two ? .6 : P.W * (P.W < 2.3 ? .9 : 1), xf: P.front, xr: P.rear, two: P.two }, spot, {
     floor: (x, z, y, head) => G.floor(x, z, y, head), hit: (x, z, r, y) => G.hit(x, z, r, y),
     wet: (x, z, y) => G.world.sea(x, z) && G.floor(x, z, y) < ctx.groundHeight(x, z) + 1.5,
-    people: (x, z, r) => ctx.layers.life?.game?.people?.(x, z, r),
+    people: (x, z, r) => { const l = ctx.layers.life?.game?.people?.(x, z, r); if (l) for (const p of l) p.y = ctx.groundHeight(p.x, p.z); return l; },   // they walk on the ground: one on a bridge drives on over them
   });
 
   // every part is a set of instances of one, so the traffic's material can draw it; the arrays are shared, only paint and state are its own

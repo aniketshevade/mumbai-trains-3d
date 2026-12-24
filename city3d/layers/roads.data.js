@@ -32,3 +32,36 @@ export function decodeRoads(buf) {
   }
   return { pieces, nodes };
 }
+
+/* Is a point on the carriageway of some road other than p? Lamps, signals and hedges beside one road are left out there, both
+   as drawn (roads.worker.js) and as solid (../street.world.worker.js). tiles: [{ t, dx, dz }], a decoded tile and its place;
+   the answer is on(x, z, r, p, foot). A bridge counts along its whole length for what is tall, and with foot only so many metres from its
+   ends, where its deck is still low. */
+const CELL = 48;
+function indexOf(t) {
+  if (t.near) return t.near;
+  const m = new Map();
+  for (const p of t.pieces) {
+    if (p.flags & 8 || p.cls > 9) continue;
+    const q = p.pts, n = q.length; let L = 0, s = 0; for (let j = 2; j < n; j += 2) L += Math.hypot(q[j] - q[j - 2], q[j + 1] - q[j - 1]);
+    for (let j = 0; j + 3 < n; j += 2) {
+      const [ax, az, bx, bz] = [q[j], q[j + 1], q[j + 2], q[j + 3]], seg = [ax, az, bx, bz, p, s, L], R = p.hw + 2; s += Math.hypot(bx - ax, bz - az);
+      for (let a = Math.floor((Math.min(ax, bx) - R) / CELL); a <= Math.floor((Math.max(ax, bx) + R) / CELL); a++) for (let b = Math.floor((Math.min(az, bz) - R) / CELL); b <= Math.floor((Math.max(az, bz) + R) / CELL); b++) { const k = a * 4096 + b; let l = m.get(k); if (!l) m.set(k, l = []); l.push(seg); }
+    }
+  }
+  return t.near = m;
+}
+export function carriageways(tiles) {
+  return (X, Z, r, self, foot) => {
+    for (const { t, dx: tx, dz: tz } of tiles) {
+      const x = X - tx, z = Z - tz; if (x < -12 || z < -12 || x > TILE + 12 || z > TILE + 12) continue;
+      for (const [ax, az, bx, bz, p, s, L] of indexOf(t).get(Math.floor(x / CELL) * 4096 + Math.floor(z / CELL)) || []) {
+        if (p === self) continue;
+        const dx = bx - ax, dz = bz - az, l = Math.hypot(dx, dz), u = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (l * l || 1)));
+        if (Math.hypot(x - ax - dx * u, z - az - dz * u) >= p.hw + r - .3) continue;
+        if (!(foot && p.flags & 4) || Math.min(s + u * l, L - s - u * l) < foot) return true;
+      }
+    }
+    return false;
+  };
+}
